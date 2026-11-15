@@ -41,6 +41,9 @@ PYTHONPATH=. ./.venv/bin/python -m mesh.cli demo --native iphone --native-quanti
 
 ## MVP over the internet (your devices + friends)
 
+Full runbook: [docs/INSTALL.md](docs/INSTALL.md) — what to install on each machine,
+how to make the PC reachable, the exact layer split, and the order to test in.
+
 ```bash
 # on each friend's machine
 python -m mesh.worker --model models/Qwen3-0.6B --layers 13:28 --device cuda \
@@ -158,7 +161,7 @@ swift/
   ios/            SwiftUI app, Info.plist, XcodeGen project (generated, not built)
 tests/            protocol, block, distributed and native Metal tests
 docs/             PROTOCOL.md, STATUS.md, AUDIT.md, IOS-BUILD.md, SPECULATION.md,
-                  PODS.md, MVP.md, CAPACITY.md
+                  PODS.md, MVP.md, CAPACITY.md, INSTALL.md
 configs/          config.json for the model ladder (planning needs no weights)
 evidence/         machine-readable results for every number above
 ```

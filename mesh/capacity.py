@@ -30,7 +30,9 @@ DEVICE_MODEL = {
     ("mps", "float32"): {"bandwidth_gbs": 189.0, "overhead_ms": 1.56},
     ("mps", "bfloat16"): {"bandwidth_gbs": 647.0, "overhead_ms": 1.41},
     ("cpu", "bfloat16"): {"bandwidth_gbs": 80.0, "overhead_ms": 0.00},
+    ("cuda", "float32"): {"bandwidth_gbs": 700.0, "overhead_ms": 0.06},
     ("cuda", "bfloat16"): {"bandwidth_gbs": 700.0, "overhead_ms": 0.06},
+    ("cuda", "float16"): {"bandwidth_gbs": 700.0, "overhead_ms": 0.06},
     ("cuda", "int8"): {"bandwidth_gbs": 700.0, "overhead_ms": 0.06},
     ("cuda", "int4"): {"bandwidth_gbs": 700.0, "overhead_ms": 0.06},
 }
@@ -73,7 +75,9 @@ def ms_per_layer(cfg: dict, dtype: str, device: str) -> float:
         # int4 kernels are not implemented in this runtime yet.
         model = DEVICE_MODEL.get((device, "bfloat16"))
     if model is None:
-        model = DEVICE_MODEL[(device, "float32")]
+        model = (DEVICE_MODEL.get((device, "bfloat16"))
+                 or DEVICE_MODEL.get((device, "float32"))
+                 or DEVICE_MODEL[("cpu", "float32")])
     mb = active_layer_bytes(cfg, dtype) / 1e6
     return model["overhead_ms"] + mb / model["bandwidth_gbs"]
 
