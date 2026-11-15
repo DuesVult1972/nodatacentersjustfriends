@@ -258,20 +258,23 @@ def make_handler(state: HostState):
 
             try:
                 with state.chat_lock:
-                    # The browser keeps one KV cache and ignores session ids, so
-                    # every prompt must start from position 0 on every stage.
+                    state.pipeline.check_alive(timeout=5.0)
+                    # Every stage starts each prompt from position 0: the browser
+                    # keeps one KV cache and ignores session ids.
                     state.pipeline.reset_all()
                     coordinator.generate(prompt, max_tokens=max_tokens,
                                          temperature=0.0, on_token=emit)
             except KeyboardInterrupt:
                 return
             except Exception as exc:  # noqa: BLE001 - surface it in the page
+                import traceback
+
+                traceback.print_exc()
+                print(json.dumps({"event": "chat_error", "error": str(exc)}), flush=True)
                 try:
                     self.wfile.write(f"\n[error: {exc}]".encode())
                 except OSError:
                     pass
-            finally:
-                state.pipeline.reset_all()
 
         def log_message(self, *args) -> None:
             return
@@ -342,8 +345,12 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
         from .gpucheck import dequantized_blocks
 
         blocks = dequantized_blocks(model_path, local_start, cfg.layers)
-    stages.append(LocalStage(BlockRunner(cfg, blocks, local_start, device="cpu"),
+    local_device = "mps" if torch.backends.mps.is_available() else "cpu"
+    stages.append(LocalStage(BlockRunner(cfg, blocks, local_start,
+                                         device=local_device),
                              (local_start, cfg.layers)))
+    print(json.dumps({"event": "local_device", "device": local_device,
+                      "layers": [local_start, cfg.layers]}), flush=True)
     pipeline = HostPipeline(stages, cfg)
     state.pipeline = pipeline
     state.model_id = Path(model_path).name
@@ -369,7 +376,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
         if chat:
             from .coordinator import Coordinator as _Coord
 
-            state.coordinator = _Coord(model_path, pipeline, device="cpu",
+            state.coordinator = _Coord(model_path, pipeline, device=local_device,
                                        dtype=torch.float32)
             print(json.dumps({"event": "chat_ready", "url": f"{links[0]}/",
                               "stages": [{"name": st.name, "layers": list(st.layers)}
@@ -381,7 +388,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                 return 0
 
         if generate:
-            coordinator = Coordinator(model_path, pipeline, device="cpu",
+            coordinator = Coordinator(model_path, pipeline, device=local_device,
                                       dtype=torch.float32)
             result = coordinator.generate(prompt, max_tokens=max_tokens, temperature=0.0,
                                           on_token=lambda _t, text: print(text, end="",
@@ -441,7 +448,12 @@ class _Spec:
 
 
 class WSStage:
-    """One remote browser worker, driven over its WebSocket connection."""
+    """One remote browser worker, driven over its WebSocket connection.
+
+    Every request carries an `id` and every reply echoes it. Without that, a late
+    reply (a reset ack, a previous token) can be read as the answer to the next
+    request — which is exactly how a second prompt used to hang.
+    """
 
     spec = None
 
@@ -451,18 +463,41 @@ class WSStage:
         self.layers = layers
         self.last_ms = 0.0
         self.spec = _Spec(name)
+        self._id = 0
+        self._lock = threading.Lock()
+
+    def _call(self, header: dict, blob: bytes = b"", skip: int = 8,
+              timeout: float = 180.0):
+        import socket as _socket
+
+        from .protocol import recv_frame, send_frame
+
+        with self._lock:
+            self._id += 1
+            header = dict(header, id=self._id)
+            send_frame(self.conn.sock, header, blob)
+            self.conn.sock.settimeout(timeout)
+            for _ in range(skip):
+                try:
+                    reply, payload = recv_frame(self.conn.sock)
+                except _socket.timeout:
+                    raise RuntimeError(
+                        f"{self.name} did not answer request {self._id} within "
+                        f"{timeout:.0f}s. A backgrounded browser tab has its GPU "
+                        f"work throttled - bring that tab to the foreground.") from None
+                if reply.get("id") == self._id:
+                    if not reply.get("ok", True):
+                        raise RuntimeError(f"{self.name}: {reply.get('error')}")
+                    return reply, payload
+            raise RuntimeError(f"{self.name}: no reply for request {self._id}")
 
     def forward(self, session: str, start: int, x):
         import numpy as np
-        from .protocol import recv_frame, send_frame
 
         rows, hidden = x.shape
         frame = {"op": "forward", "session": session, "start_pos": int(start),
                  "n": int(rows), "hidden": int(hidden)}
-        send_frame(self.conn.sock, frame, x.detach().cpu().numpy().astype("<f4").tobytes())
-        reply, blob = recv_frame(self.conn.sock)
-        if not reply.get("ok"):
-            raise RuntimeError(f"{self.name}: {reply.get('error')}")
+        reply, blob = self._call(frame, x.detach().cpu().numpy().astype("<f4").tobytes())
         self.last_ms = float(reply.get("ms", 0.0))
         out = np.frombuffer(blob, dtype="<f4")
         if out.size != rows * hidden:
@@ -470,16 +505,10 @@ class WSStage:
         return __import__("torch").from_numpy(out.reshape(rows, hidden).copy())
 
     def reset(self, session: str) -> None:
-        from .protocol import recv_frame, send_frame
-
-        send_frame(self.conn.sock, {"op": "reset", "session": session})
-        recv_frame(self.conn.sock)
+        self._call({"op": "reset", "session": session})
 
     def truncate(self, session: str, keep: int) -> None:
-        from .protocol import recv_frame, send_frame
-
-        send_frame(self.conn.sock, {"op": "truncate", "session": session, "keep": int(keep)})
-        recv_frame(self.conn.sock)
+        self._call({"op": "truncate", "session": session, "keep": int(keep)})
 
     def stats(self) -> dict:
         return {"name": self.name, "layers": list(self.layers), "transport": "websocket",
@@ -544,6 +573,16 @@ class HostPipeline:
 
     def recover(self, suspect=None):
         raise RuntimeError("a browser worker dropped; reload its page")
+
+    def check_alive(self, timeout: float = 5.0) -> None:
+        """Ask every browser stage for its stats with a short deadline.
+
+        Turns "no answer, eventually" into "device gone, now" before a prompt is
+        accepted, which is the difference between a hang and an error message.
+        """
+        for stage in self.stages:
+            if isinstance(stage, WSStage):
+                stage._call({"op": "stats"}, timeout=timeout)
 
     def reset_all(self) -> None:
         for stage in self.stages:

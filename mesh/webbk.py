@@ -498,6 +498,30 @@ export async function createEngine(shardUrl, opts = {}) {
 // Worker loop: dial out to the coordinator, answer frames.
 // One WebSocket binary message == one protocol frame:
 //   [u32 be json_len][u32 be blob_len][json][blob]
+// iOS suspends a background tab, which stops the GPU work this device is
+// responsible for. Holding a screen wake lock keeps the page (and the session)
+// alive while it contributes; it must be re-acquired after a visibility change.
+async function holdWakeLock(say) {
+  if (!('wakeLock' in navigator)) {
+    say('no wake-lock API: keep this tab open and the screen awake', 'muted');
+    return;
+  }
+  const acquire = async () => {
+    try {
+      await navigator.wakeLock.request('screen');
+      say('screen wake lock held', 'ok');
+    } catch (e) {
+      say('wake lock refused: ' + e.message, 'bad');
+    }
+  };
+  await acquire();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') acquire();
+    else say('tab backgrounded: this device is paused until it is visible again',
+             'bad');
+  });
+}
+
 export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
   const say = onStatus || (() => {});
   const enc = new TextEncoder();
@@ -528,7 +552,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
     ws.binaryType = 'arraybuffer';
     let engine = null;
 
-    ws.onopen = () => say('connected to coordinator');
+    ws.onopen = () => {
+      say('connected to coordinator');
+      holdWakeLock(say);
+    };
     ws.onerror = () => { /* close handler reports */ };
     ws.onclose = () => { say('coordinator closed the connection'); resolve({ closed: true }); };
 
@@ -558,7 +585,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             `${shardUrl}?start=${header.start}&end=${header.end}`,
             { onProgress: (got, total) =>
                 say(`downloading ${(got / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB`) });
-          ws.send(encodeFrame({ op: 'hello', ok: true, model: header.model,
+          ws.send(encodeFrame({ op: 'hello', ok: true, id: header.id, model: header.model,
                                 start: header.start, end: header.end,
                                 device: 'webgpu', hidden: engine.manifest.hidden,
                                 layers: engine.manifest.layers }, new Uint8Array(0)));
@@ -580,31 +607,33 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             out.set(y, row * hidden);
           }
           const ms = performance.now() - t0;
-          ws.send(encodeFrame({ op: 'forward', ok: true, ms: +ms.toFixed(2),
+          ws.send(encodeFrame({ op: 'forward', ok: true, id: header.id, ms: +ms.toFixed(2),
                                 position: engine.position }, out));
           return;
         }
         if (header.op === 'reset') {
           if (engine) engine.reset();
-          ws.send(encodeFrame({ op: 'reset', ok: true }, new Uint8Array(0)));
+          ws.send(encodeFrame({ op: 'reset', ok: true, id: header.id }, new Uint8Array(0)));
           return;
         }
         if (header.op === 'truncate') {
           if (engine) engine.truncate(header.keep);
-          ws.send(encodeFrame({ op: 'truncate', ok: true, positions: header.keep },
+          ws.send(encodeFrame({ op: 'truncate', ok: true, id: header.id, positions: header.keep },
                               new Uint8Array(0)));
           return;
         }
         if (header.op === 'stats') {
-          ws.send(encodeFrame({ op: 'stats', ok: true, stats: engine ? engine.stats() : {} },
+          ws.send(encodeFrame({ op: 'stats', ok: true, id: header.id,
+                                stats: engine ? engine.stats() : {} },
                               new Uint8Array(0)));
           return;
         }
-        ws.send(encodeFrame({ op: header.op, ok: false, error: 'unknown op',
+        ws.send(encodeFrame({ op: header.op, ok: false, id: header.id, error: 'unknown op',
                               code: 'bad_request' }, new Uint8Array(0)));
       } catch (e) {
         say('error handling ' + header.op + ': ' + e.message);
-        ws.send(encodeFrame({ op: header.op, ok: false, error: String(e.message) },
+        ws.send(encodeFrame({ op: header.op, ok: false, id: header.id,
+                              error: String(e.message) },
                             new Uint8Array(0)));
       }
     }
