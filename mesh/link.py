@@ -53,6 +53,21 @@ def port_open(host: str, port: int, timeout: float = 1.5) -> bool:
         return False
 
 
+def https_open(host: str, port: int, timeout: float = 2.0) -> bool:
+    """True if the port speaks TLS (the self-signed cert is expected)."""
+    import ssl
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as raw:
+            with context.wrap_socket(raw, server_hostname=host) as tls:
+                return tls.version() is not None
+    except OSError:
+        return False
+
+
 def write_webloc(path: Path, url: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as handle:
@@ -60,10 +75,11 @@ def write_webloc(path: Path, url: str) -> Path:
     return path
 
 
-def build_link(host: str, port: int, path: str = DEFAULT_PATH) -> str:
+def build_link(host: str, port: int, path: str = DEFAULT_PATH,
+               scheme: str = "http") -> str:
     if not path.startswith("/"):
         path = "/" + path
-    return f"http://{host}:{port}{path}"
+    return f"{scheme}://{host}:{port}{path}"
 
 
 def main(argv=None) -> int:
@@ -77,6 +93,10 @@ def main(argv=None) -> int:
     parser.add_argument("--airdrop", action="store_true",
                         help="reveal the link file in Finder so you can AirDrop it")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--https", dest="https", action="store_true", default=None,
+                        help="force an https:// link")
+    parser.add_argument("--no-https", dest="https", action="store_false",
+                        help="force an http:// link")
     args = parser.parse_args(argv)
 
     addresses = lan_addresses()
@@ -85,7 +105,10 @@ def main(argv=None) -> int:
         return 1
 
     host = addresses[0]
-    url = build_link(host, args.port, args.path)
+    # WebGPU needs a secure context, so prefer HTTPS when the server speaks TLS.
+    secure = args.https if args.https is not None else https_open(host, args.port)
+    scheme = "https" if secure else "http"
+    url = build_link(host, args.port, args.path, scheme)
     listening = port_open(host, args.port)
     out = Path(args.out) if args.out else Path.home() / "Desktop" / "Qwen Mesh.webloc"
     write_webloc(out, url)
@@ -100,9 +123,13 @@ def main(argv=None) -> int:
         if len(addresses) > 1:
             print(f"  other addresses:     {', '.join(addresses[1:])}")
         print()
+        if scheme == "https":
+            print("  Safari will warn about the certificate: tap Show Details, then")
+            print("  'visit this website'. That is what makes it a secure context,")
+            print("  which WebGPU requires.")
         if not listening:
             print("  The server is not listening on that address yet. Start it with:")
-            print(f"    python -m mesh.cli web --host 0.0.0.0 --port {args.port}")
+            print(f"    python -m mesh.cli web --host 0.0.0.0 --port {args.port} --tls")
             print("  (0.0.0.0 binds every interface; the default 127.0.0.1 is "
                   "reachable only from this Mac.)")
         else:

@@ -10,3 +10,4 @@ node-snippet.json
 Start-Worker.bat
 install.log
 shards/
+certs/

@@ -84,6 +84,72 @@ async function ask() {
 """
 
 
+
+DIAG_PAGE = """<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Qwen Mesh — device check</title>
+<style>
+ :root { color-scheme: dark; }
+ body { font: 16px/1.55 -apple-system, system-ui, sans-serif; margin: 0;
+        background: #0e1116; color: #e6e9ef; }
+ main { max-width: 640px; margin: 0 auto; padding: 22px 20px 60px; }
+ h1 { font-size: 19px; margin: 0 0 14px; }
+ table { width: 100%; border-collapse: collapse; margin: 0 0 18px; }
+ td { padding: 8px 6px; border-bottom: 1px solid #222836; vertical-align: top; }
+ td:first-child { color: #8b94a7; width: 44%; }
+ .ok { color: #6ee7a8; } .bad { color: #ff8080; } .warn { color: #ffcc66; }
+ p { color: #c3cadb; } code { background:#151a22; padding:1px 5px; border-radius:5px; }
+</style></head>
+<body><main>
+<h1>Device check</h1>
+<table id="t"></table>
+<div id="advice"></div>
+<script>
+const rows = [];
+function row(k, v, cls) {
+  rows.push(`<tr><td>${k}</td><td class="${cls || ''}">${v}</td></tr>`);
+  document.getElementById('t').innerHTML = rows.join('');
+}
+const secure = isSecureContext;
+const gpu = !!navigator.gpu;
+row('secure context', secure ? 'yes' : 'NO', secure ? 'ok' : 'bad');
+row('navigator.gpu', gpu ? 'present' : 'missing', gpu ? 'ok' : 'bad');
+row('address', location.origin);
+row('iOS/OS', (navigator.userAgent.match(/OS (\d+)_(\d+)/) || [])[0] || 'not iOS');
+row('browser', navigator.userAgent.slice(0, 90));
+
+(async () => {
+  try {
+    const t0 = performance.now();
+    const r = await fetch('/status', { cache: 'no-store' });
+    const s = await r.json();
+    row('server', 'reachable, ' + Math.round(performance.now() - t0) + ' ms', 'ok');
+    row('model', s.model);
+  } catch (e) {
+    row('server', 'UNREACHABLE (' + e.message + ')', 'bad');
+  }
+  const advice = [];
+  if (!secure) {
+    advice.push('<p><b>WebGPU is disabled on plain http:// addresses.</b> Browsers only ' +
+                'expose <code>navigator.gpu</code> in a secure context (https, or ' +
+                'localhost). Open the <code>https://</code> address instead — Safari ' +
+                'warns about the self-signed certificate; tap <i>Show Details</i> then ' +
+                '<i>visit this website</i>.</p>');
+  } else if (!gpu) {
+    advice.push('<p><b>Secure context is fine, but WebGPU is missing.</b> That means ' +
+                'Safari/iOS is older than 26, or WebGPU is off. Check Settings &rarr; ' +
+                'Safari &rarr; Advanced &rarr; Feature Flags.</p>');
+  } else {
+    advice.push('<p class="ok">This device can run the model. ' +
+                '<a href="/gpu/selftest?start=0&end=28">Open the 28-layer self-test</a>.</p>');
+  }
+  document.getElementById('advice').innerHTML = advice.join('');
+})();
+</script>
+</main></body></html>
+"""
+
 class Handler(BaseHTTPRequestHandler):
     coordinator = None
     plan: list[dict] = []
@@ -118,6 +184,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, PAGE.encode(), "text/html; charset=utf-8")
             return
         route = self.path.split("?")[0]
+        if route == "/diag":
+            self._send(200, DIAG_PAGE.encode(), "text/html; charset=utf-8")
+            return
         if route == "/gpu/selftest":
             self._send(200, SELFTEST_PAGE.encode(), "text/html; charset=utf-8")
             return
@@ -242,18 +311,28 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(coordinator, model_id: str, plan: list[dict], host: str = "127.0.0.1",
           port: int = 8765, model_path: str = "models/Qwen3-0.6B",
-          hidden: int = 1024) -> None:
+          hidden: int = 1024, tls: bool = False) -> None:
     Handler.coordinator = coordinator
     Handler.model_id = model_id
     Handler.model_path = model_path
     Handler.hidden = hidden
     Handler.plan = plan
     server = ThreadingHTTPServer((host, port), Handler)
-    info = {"event": "web_ready", "url": f"http://{host}:{port}", "model": model_id}
+    scheme = "http"
+    if tls:
+        from .tlscert import ensure_cert, wrap_server
+
+        cert, key, created = ensure_cert()
+        wrap_server(server, cert, key)
+        scheme = "https"
+        print(json.dumps({"event": "tls", "cert": str(cert),
+                          "created": created}), flush=True)
+    info = {"event": "web_ready", "url": f"{scheme}://{host}:{port}",
+            "model": model_id, "tls": tls}
     if host in ("0.0.0.0", "::", ""):
         from .link import lan_addresses
 
-        info["lan_urls"] = [f"http://{address}:{port}" for address in lan_addresses()]
+        info["lan_urls"] = [f"{scheme}://{address}:{port}" for address in lan_addresses()]
     print(json.dumps(info), flush=True)
     try:
         server.serve_forever()

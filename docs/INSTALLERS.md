@@ -84,9 +84,16 @@ but slow to install.
 ## Sending the link to a phone
 
 ```bash
-python -m mesh.cli web --host 0.0.0.0 --port 8765   # bind every interface
-python -m mesh.cli link --airdrop                   # URL + Desktop .webloc, revealed in Finder
+python -m mesh.cli web --host 0.0.0.0 --port 8765 --tls   # HTTPS: required for WebGPU
+python -m mesh.cli link --airdrop                          # URL + Desktop .webloc
 ```
+
+`--tls` matters: browsers only expose WebGPU in a secure context, so plain
+`http://192.168.x.x` gives "WebGPU is not available in this browser" on a device
+that supports it perfectly well. Accept the certificate warning once per device.
+If a device still fails, open `/diag` on it — that page reports the secure-context
+flag, whether `navigator.gpu` exists, the OS version and whether the server is
+reachable, and prints the specific fix.
 
 `--host 127.0.0.1` (the default) is unreachable from a phone. `link` refuses to
 claim success unless the port is actually open on that address, and it writes

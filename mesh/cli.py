@@ -320,7 +320,7 @@ def cmd_web(args) -> int:
         from .webui import serve
 
         serve(coordinator, model_id, pipeline.plan(), host=args.host, port=args.port,
-              model_path=model_path, hidden=cfg.hidden)
+              model_path=model_path, hidden=cfg.hidden, tls=args.tls)
     finally:
         pipeline.close()
     return 0
@@ -558,6 +558,9 @@ def main(argv=None) -> int:
     web.add_argument("--draft-layers", type=int, default=0)
     web.add_argument("--host", default="127.0.0.1")
     web.add_argument("--port", type=int, default=8765)
+    web.add_argument("--tls", action="store_true",
+                     help="serve HTTPS with a self-signed cert (WGPU needs a secure "
+                          "context; plain http on a LAN IP disables WebGPU)")
     web.add_argument("--tls-ca")
     web.add_argument("--tls-insecure", action="store_true")
     web.set_defaults(func=cmd_web)

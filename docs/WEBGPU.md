@@ -10,7 +10,11 @@ exceed the tab's memory limit. Those are the constraints to design around, not b
 
 ## What was verified here
 
-`python -m mesh.cli web --host 0.0.0.0 --port 8765`, then open
+**Serve HTTPS, not HTTP.** WebGPU is only exposed in a *secure context*: on
+`http://192.168.x.x` the browser reports no `navigator.gpu` at all (verified: same
+URL over https gives `isSecureContext: true, gpu: true`). Use
+`python -m mesh.cli web --host 0.0.0.0 --port 8765 --tls`, accept the self-signed
+certificate warning once per device, then open
 `http://<your-ip>:8765/probe` on any device. `python -m mesh.cli link --airdrop`
 prints that address, checks it is reachable, and puts a Safari link file on your
 Desktop you can AirDrop to a phone. Both devices must be on the same Wi-Fi, and the
