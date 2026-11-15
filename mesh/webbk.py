@@ -324,23 +324,24 @@ export async function createEngine(shardUrl, opts = {}) {
     const resp = await fetch(shardUrl);
     if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
     const reader = resp.body.getReader();
-    const parts = [];
+    // Write each chunk straight into one buffer of the known size. Collecting
+    // chunks and joining them held the slice twice, which matters on a phone
+    // (Safari allows a page ~1.5 GB) once slices reach ~400 MB (4B model).
+    bytes = new Uint8Array(total);
     let received = 0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      parts.push(value);
+      if (received + value.byteLength > total) {
+        throw new Error('shard larger than its manifest says');
+      }
+      bytes.set(value, received);
       received += value.byteLength;
       if (opts.onProgress) opts.onProgress(received, total);
     }
     if (received !== total) {
       throw new Error('shard truncated: ' + received + ' of ' + total + ' bytes');
     }
-    // writeBuffer() needs an ArrayBuffer view, not a Blob
-    bytes = new Uint8Array(received);
-    let cursor = 0;
-    for (const part of parts) { bytes.set(new Uint8Array(part), cursor); cursor += part.byteLength; }
-    parts.length = 0;
     if (await sha256(bytes) !== manifest.sha256) {
       throw new Error('downloaded layers failed the checksum');
     }
