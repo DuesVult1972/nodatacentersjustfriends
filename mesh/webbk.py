@@ -251,30 +251,79 @@ export async function createEngine(shardUrl, opts = {}) {
     if (opts.onStatus) opts.onStatus('GPU device lost: ' + info.reason, 'bad');
   });
 
+  const tLoad = performance.now();
   const metaUrl = shardUrl + (shardUrl.includes('?') ? '&' : '?') + 'meta=1';
   const metaResp = await fetch(metaUrl);
   if (!metaResp.ok) throw new Error('shard manifest: HTTP ' + metaResp.status);
   const manifest = await metaResp.json();
   const total = manifest.bytes;
-  const resp = await fetch(shardUrl);
-  if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
-  const reader = resp.body.getReader();
-  const parts = [];
-  let received = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parts.push(value);
-    received += value.byteLength;
-    if (opts.onProgress) opts.onProgress(received, total);
+  // Each device keeps its slice in the browser's Cache API, keyed by the slice's
+  // SHA-256, so a reconnect or a host restart does not download it again. Every
+  // slice, cached or fresh, is checked against the manifest's checksum before use.
+  const CACHE = 'qwenmesh-shards-v1';
+  const cacheKey = `/shard-cache/${encodeURIComponent(manifest.model)}/` +
+                   `${manifest.start}-${manifest.end}/${manifest.sha256}`;
+  const say = opts.onStatus || (() => {});
+  const sha256 = async (buf) => Array.from(new Uint8Array(
+      await crypto.subtle.digest('SHA-256', buf)))
+      .map((b) => b.toString(16).padStart(2, '0')).join('');
+  let bytes = null;
+  let cache = null;
+  try { cache = await caches.open(CACHE); } catch (e) { cache = null; }
+  if (cache) {
+    try {
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        const cached = new Uint8Array(await hit.arrayBuffer());
+        if (cached.byteLength === total && await sha256(cached) === manifest.sha256) {
+          bytes = cached;
+          say(`using saved layers (${(total / 1e6).toFixed(0)} MB, checksum ok)`, 'ok');
+          reportDiag(`layers: saved copy, ${(total / 1e6).toFixed(0)} MB, checksum ok, ${(performance.now() - tLoad).toFixed(0)} ms`);
+        } else {
+          await cache.delete(cacheKey);
+          say('saved layers failed the checksum; downloading again', 'bad');
+        }
+      }
+    } catch (e) { bytes = null; }
   }
-  if (received !== total) {
-    throw new Error('shard truncated: ' + received + ' of ' + total + ' bytes');
+  if (!bytes) {
+    const resp = await fetch(shardUrl);
+    if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
+    const reader = resp.body.getReader();
+    const parts = [];
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      received += value.byteLength;
+      if (opts.onProgress) opts.onProgress(received, total);
+    }
+    if (received !== total) {
+      throw new Error('shard truncated: ' + received + ' of ' + total + ' bytes');
+    }
+    // writeBuffer() needs an ArrayBuffer view, not a Blob
+    bytes = new Uint8Array(received);
+    let cursor = 0;
+    for (const part of parts) { bytes.set(new Uint8Array(part), cursor); cursor += part.byteLength; }
+    parts.length = 0;
+    if (await sha256(bytes) !== manifest.sha256) {
+      throw new Error('downloaded layers failed the checksum');
+    }
+    reportDiag(`layers: downloaded ${(total / 1e6).toFixed(0)} MB + checksum in ${(performance.now() - tLoad).toFixed(0)} ms`);
+    if (cache) {
+      try {
+        // Keep only this slice: older slices for other models/ranges are dropped
+        // so a phone does not fill its storage.
+        for (const key of await cache.keys()) await cache.delete(key);
+        await cache.put(cacheKey, new Response(bytes,
+                        { headers: { 'Content-Type': 'application/octet-stream' } }));
+        say('layers saved on this device for next time', 'ok');
+      } catch (e) {
+        say('could not save layers on this device: ' + e.message, 'muted');
+      }
+    }
   }
-  // writeBuffer() needs an ArrayBuffer view, not a Blob
-  const bytes = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
-  let cursor = 0;
-  for (const part of parts) { bytes.set(new Uint8Array(part), cursor); cursor += part.byteLength; }
   if (opts.onProgress) opts.onProgress(total, total);
   const module = device.createShaderModule({ code: SHADER_SRC });
   const info = await module.getCompilationInfo();
@@ -598,8 +647,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
               header.start + ':' + header.end, 'ok');
           engine = await createEngine(
             `${shardUrl}?start=${header.start}&end=${header.end}`,
-            { onProgress: (got, total) =>
+            { onStatus: say,
+              onProgress: (got, total) =>
                 say(`downloading ${(got / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB`) });
+          reportDiag(`ready: page open ${(performance.now() / 1000).toFixed(1)} s`);
           ws.send(encodeFrame({ op: 'hello', ok: true, id: header.id, model: header.model,
                                 start: header.start, end: header.end,
                                 device: 'webgpu', hidden: engine.manifest.hidden,

@@ -70,11 +70,19 @@ function go() {
     .catch((e) => say('worker stopped: ' + e, 'bad'))
     .then(() => {
       running = false;
-      say('reconnecting in ' + (RETRY_MS / 1000) + ' s', 'muted');
-      setTimeout(go, RETRY_MS);
+      say('host gone; reloading as soon as it is back', 'muted');
+      waitForHostThenReload();
     });
 }
 window.go = go;
+// Reloading (rather than redialling from this page) means a restarted host also
+// hands every device its newest page and engine code. Saved layers survive the
+// reload, so it costs a checksum, not a download.
+function waitForHostThenReload() {
+  fetch('/status', { cache: 'no-store' })
+    .then((r) => { if (r.ok) location.reload(); else throw new Error(); })
+    .catch(() => setTimeout(waitForHostThenReload, RETRY_MS));
+}
 // Some browsers only grant the screen wake lock after a tap; any tap re-asks.
 document.addEventListener('click', () => {
   if ('wakeLock' in navigator) navigator.wakeLock.request('screen').catch(() => {});
@@ -351,23 +359,39 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                       "workers": workers, "worker_page": worker_url, "tls": tls}),
           flush=True)
 
-    print(json.dumps({"event": "waiting_for_workers", "need": workers,
-                      "open": worker_url}), flush=True)
-    if not state.wait_for(workers, timeout=600):
-        print(json.dumps({"event": "check_failed", "error": "not enough workers"}),
-              flush=True)
-        return 1
-
-    names = list(state.workers)
     if phone_layers <= 0:
-        phone_layers = min(cfg.layers - 4, 8 * len(names))
-    ranges = assign_ranges(names, phone_layers, cfg.layers)
-    local_start = ranges[-1][1] if ranges else 0
-    if local_start >= cfg.layers:
-        print(json.dumps({"event": "check_failed",
-                          "error": "the phones would run every layer; reduce "
-                                   "--phone-layers"}), flush=True)
-        return 1
+        phone_layers = min(cfg.layers - 4, 8 * workers)
+    # Wait for the devices, send each its layers, and collect every reply. A
+    # device that drops or fails while loading is removed and the host waits for
+    # it (or another device) to join instead of giving up on the whole run. With
+    # the auto-reconnecting worker page that needs no one to touch the phone.
+    while True:
+        print(json.dumps({"event": "waiting_for_workers", "need": workers,
+                          "open": worker_url}), flush=True)
+        if not state.wait_for(workers, timeout=600):
+            print(json.dumps({"event": "check_failed", "error": "not enough workers"}),
+                  flush=True)
+            return 1
+        names = list(state.workers)[:workers]
+        ranges = assign_ranges(names, phone_layers, cfg.layers)
+        local_start = ranges[-1][1] if ranges else 0
+        if local_start >= cfg.layers:
+            print(json.dumps({"event": "check_failed",
+                              "error": "the phones would run every layer; reduce "
+                                       "--phone-layers"}), flush=True)
+            return 1
+        failed = load_workers(state, names, ranges, token, Path(model_path).name)
+        if not failed:
+            break
+        for name in failed:
+            conn = state.workers.pop(name, None)
+            try:
+                if conn is not None:
+                    conn.sock.close()
+            except OSError:
+                pass
+        print(json.dumps({"event": "worker_lost_during_load", "workers": failed,
+                          "note": "waiting for the device to reconnect"}), flush=True)
 
     from .coordinator import Coordinator
     from .qwen3 import BlockRunner, load_blocks
@@ -396,25 +420,6 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
         {"name": s.name, "layers": list(s.layers)} for s in pipeline.stages]}), flush=True)
 
     try:
-        # Every worker must load its shard before any forward is sent, in both
-        # modes; a forward arriving early fails with "no engine".
-        from .protocol import recv_frame, send_frame
-
-        # Send every device its assignment first, then collect the replies, so all
-        # devices download and build their layers at the same time instead of
-        # one after another.
-        for name, span in zip(names, ranges):
-            send_frame(state.workers[name].sock,
-                       {"op": "hello", "proto": 1, "token": token, "name": name,
-                        "model": Path(model_path).name, "start": span[0],
-                        "end": span[1], "session": "probe"})
-        for name, span in zip(names, ranges):
-            reply, _ = recv_frame(state.workers[name].sock)
-            print(json.dumps({"event": "worker_hello", "name": name, "reply": reply}),
-                  flush=True)
-            if not reply.get("ok"):
-                raise RuntimeError(f"{name}: {reply.get('error')}")
-
         if chat:
             from .coordinator import Coordinator as _Coord
 
@@ -487,6 +492,45 @@ class _Spec:
         self.name = name
         self.latency_ms = 0.0
         self.model_id = "browser"
+
+
+def load_workers(state, names, ranges, token, model_id) -> list[str]:
+    """Send every device its layer range, then collect the replies.
+
+    All assignments go out before any reply is read, so the devices download and
+    build their layers at the same time. Returns the names of devices that
+    dropped or refused; every forward must wait until this returns [].
+    """
+    from .protocol import ProtocolError, recv_frame, send_frame
+    from .wsproto import WSError
+
+    lost = (OSError, ConnectionError, ProtocolError, WSError, ValueError)
+    failed: list[str] = []
+    for name, span in zip(names, ranges):
+        try:
+            send_frame(state.workers[name].sock,
+                       {"op": "hello", "proto": 1, "token": token, "name": name,
+                        "model": model_id, "start": span[0], "end": span[1],
+                        "session": "probe"})
+        except lost as exc:
+            print(json.dumps({"event": "worker_failed", "name": name,
+                              "error": f"{type(exc).__name__}: {exc}"}), flush=True)
+            failed.append(name)
+    for name, span in zip(names, ranges):
+        if name in failed:
+            continue
+        try:
+            reply, _ = recv_frame(state.workers[name].sock)
+        except lost as exc:
+            print(json.dumps({"event": "worker_failed", "name": name,
+                              "error": f"{type(exc).__name__}: {exc}"}), flush=True)
+            failed.append(name)
+            continue
+        print(json.dumps({"event": "worker_hello", "name": name, "reply": reply}),
+              flush=True)
+        if not reply.get("ok"):
+            failed.append(name)
+    return failed
 
 
 class WSStage:
