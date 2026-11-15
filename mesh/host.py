@@ -74,6 +74,7 @@ class HostState:
         self.hidden = hidden
         self.token = token
         self.workers: dict[str, object] = {}
+        self.assigned: dict[str, bool] = {}
         self.lock = threading.Event()
         self.done = threading.Event()
         self.max_workers = 1
@@ -166,25 +167,30 @@ def make_handler(state: HostState):
             )
             self.wfile.flush()
             sock = WSSocket(self.connection, "/ws", dict(self.headers.items()))
-            if name in state.workers or len(state.workers) >= state.max_workers:
-                # One worker per host until Stage-over-WebSocket lands: a second
-                # device would silently take over the first one's connection.
+            if len(state.workers) >= state.max_workers:
                 from .protocol import send_frame as _send
 
                 try:
                     _send(sock, {"op": "hello", "ok": False,
                                  "error": f"this host accepts {state.max_workers} "
                                           f"worker(s) and already has "
-                                          f"{len(state.workers)}; add more with "
-                                          f"--workers N"})
+                                          f"{len(state.workers)}; start the host with "
+                                          f"--workers N for more devices"})
                 finally:
                     sock.close()
-                print(json.dumps({"event": "worker_rejected", "reason": "busy"}),
+                print(json.dumps({"event": "worker_rejected", "reason": "full"}),
                       flush=True)
                 return
+            # Every device opens the same URL, so names collide ("device").
+            # Make each one unique instead of refusing the second phone.
+            base, suffix = name, 2
+            while name in state.workers:
+                name = f"{base}-{suffix}"
+                suffix += 1
             from .protocol import Connection, recv_frame, send_frame
 
             conn = Connection(sock, f"ws:{name}")
+            state.assigned[name] = True
             state.workers[name] = conn
             state.lock.set()
             print(json.dumps({"event": "worker_connected", "name": name}), flush=True)
@@ -279,7 +285,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
 
         for name, span in zip(names, ranges):
             send_frame(state.workers[name].sock,
-                       {"op": "hello", "proto": 1, "token": token,
+                       {"op": "hello", "proto": 1, "token": token, "name": name,
                         "model": Path(model_path).name, "start": span[0],
                         "end": span[1], "session": "probe"})
             reply, _ = recv_frame(state.workers[name].sock)
@@ -321,7 +327,17 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
         Path("evidence").mkdir(exist_ok=True)
         Path("evidence/wire-parity.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps({"event": "wire_parity", "report": report}), flush=True)
-        return 0 if report["quantized"]["relative_l2"] < 1e-3 else 1
+        ok = report["quantized"]["relative_l2"] < 1e-3
+        print(json.dumps({"event": "check_done", "ok": ok,
+                          "note": "staying up so the devices keep their connection; "
+                                  "reload a device page to re-run, Ctrl-C to stop"}),
+              flush=True)
+        try:
+            while True:
+                threading.Event().wait(1.0)
+        except KeyboardInterrupt:
+            return 0
+        return 0 if ok else 1
     finally:
         state.done.set()
 

@@ -14,10 +14,10 @@
     "output_norm": 854.3485717773438
   },
   "per_stage_ms": {
-    "phone-a": 14.3,
-    "phone-b": 11.0,
-    "mac": 49.5
+    "device": 12.5,
+    "device-2": 12.0,
+    "mac": 47.43
   },
-  "total_ms": 76.18,
+  "total_ms": 74.09,
   "transport": "websocket+in-process"
 }

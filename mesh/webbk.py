@@ -534,7 +534,8 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           return;
         }
         if (header.op === 'hello') {
-          say('hello: layers ' + header.start + ':' + header.end);
+          say('assigned "' + (header.name || 'worker') + '" — layers ' +
+              header.start + ':' + header.end, 'ok');
           engine = await createEngine(
             `${shardUrl}?start=${header.start}&end=${header.end}`,
             { onProgress: (got, total) =>
