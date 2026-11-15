@@ -116,9 +116,23 @@ window.go = go;
 // hands every device its newest page and engine code. Saved layers survive the
 // reload, so it costs a checksum, not a download.
 function waitForHostThenReload() {
-  fetch('/status', { cache: 'no-store' })
-    .then((r) => { if (r.ok) location.reload(); else throw new Error(); })
-    .catch(() => setTimeout(waitForHostThenReload, RETRY_MS));
+  // Count quick consecutive reloads; if this page keeps failing right after it
+  // loads (a broken update, a device that cannot run the layers), wait longer
+  // each time instead of reloading every device in a tight loop.
+  let fails = 0;
+  try {
+    const last = +sessionStorage.getItem('qm_last') || 0;
+    fails = (Date.now() - last < 60000) ? (+sessionStorage.getItem('qm_fails') || 0) + 1 : 0;
+    sessionStorage.setItem('qm_fails', String(fails));
+    sessionStorage.setItem('qm_last', String(Date.now()));
+  } catch (e) { fails = 0; }
+  const delay = Math.min(60000, fails < 3 ? RETRY_MS : RETRY_MS * 2 ** (fails - 2));
+  if (fails >= 3) say('failed ' + fails + ' times in a row; next try in ' + Math.round(delay / 1000) + ' s', 'bad');
+  setTimeout(function check() {
+    fetch('/status', { cache: 'no-store' })
+      .then((r) => { if (r.ok) location.reload(); else throw new Error(); })
+      .catch(() => setTimeout(check, RETRY_MS));
+  }, delay);
 }
 // Some browsers only grant the screen wake lock after a tap; any tap re-asks.
 document.addEventListener('click', () => {

@@ -17,40 +17,73 @@ per op so no write races against a submit.
 
 SHADER = r"""
 struct MatvecParams { rows: u32, cols: u32, _pad0: u32, _pad1: u32 };
-@group(0) @binding(0) var<storage, read> w8: array<u32>;
+@group(0) @binding(0) var<storage, read> w8: array<vec4<u32>>;
 @group(0) @binding(1) var<storage, read> scales: array<f32>;
-@group(0) @binding(2) var<storage, read> xin: array<f32>;
+@group(0) @binding(2) var<storage, read> xin: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> yout: array<f32>;
 @group(0) @binding(4) var<uniform> mp: MatvecParams;
 var<workgroup> red: array<f32, 128>;
 
+// Four rows per workgroup, 32 threads per row. Each thread reads whole 32-bit
+// words (4 int8 weights), neighbouring threads read neighbouring words, and a
+// row's partial sums are combined in 5 steps. The previous kernel gave every
+// row its own 128-thread workgroup that did ~2 loads per thread and then 7
+// barrier steps: ~13k such workgroups per layer, ~1.3 GB/s on an iPhone.
+const MV_ROWS: u32 = 4u;
+
+fn i8x4(p: u32) -> vec4<f32> {
+  return vec4<f32>(f32(bitcast<i32>(p << 24u) >> 24u), f32(bitcast<i32>(p << 16u) >> 24u),
+                   f32(bitcast<i32>(p << 8u) >> 24u), f32(bitcast<i32>(p) >> 24u));
+}
+
+fn w_byte(i: u32) -> f32 {          // scalar fallback: weight #i of the tensor
+  let word = w8[i >> 4u][(i >> 2u) & 3u];
+  return f32(bitcast<i32>((word >> ((i & 3u) * 8u)) << 24u) >> 24u);
+}
+
+fn x_at(i: u32) -> f32 { return xin[i >> 2u][i & 3u]; }
+
 @compute @workgroup_size(128)
 fn matvec_i8(@builtin(workgroup_id) wg: vec3<u32>,
              @builtin(local_invocation_id) lid: vec3<u32>) {
-  let row = wg.x;
-  let base = row * mp.cols;
+  let r = lid.x / 32u;
+  let t = lid.x % 32u;
+  let row = wg.x * MV_ROWS + r;
   var acc = 0.0;
-  var i = lid.x;
-  loop {
-    if (i >= mp.cols) { break; }
-    let packed = w8[(base + i) >> 2u];
-    let shift = ((base + i) & 3u) * 8u;
-    var byte = (packed >> shift) & 255u;
-    var signed = i32(byte);
-    if (signed > 127) { signed = signed - 256; }
-    acc = acc + f32(signed) * xin[i];
-    i = i + 128u;
+  if (row < mp.rows) {
+    let base = row * mp.cols;
+    if ((mp.cols & 15u) == 0u) {
+      // 16 weights per load: one vec4<u32> of int8 against four vec4<f32> of x.
+      let n16 = mp.cols >> 4u;
+      let wbase = base >> 4u;
+      var j = t;
+      loop {
+        if (j >= n16) { break; }
+        let p = w8[wbase + j];
+        let xi = j * 4u;
+        acc = acc + dot(i8x4(p.x), xin[xi]) + dot(i8x4(p.y), xin[xi + 1u])
+                  + dot(i8x4(p.z), xin[xi + 2u]) + dot(i8x4(p.w), xin[xi + 3u]);
+        j = j + 32u;
+      }
+    } else {
+      var i = t;
+      loop {
+        if (i >= mp.cols) { break; }
+        acc = acc + w_byte(base + i) * x_at(i);
+        i = i + 32u;
+      }
+    }
   }
   red[lid.x] = acc;
   workgroupBarrier();
-  var stride = 64u;
+  var stride = 16u;
   loop {
     if (stride == 0u) { break; }
-    if (lid.x < stride) { red[lid.x] = red[lid.x] + red[lid.x + stride]; }
+    if (t < stride) { red[lid.x] = red[lid.x] + red[lid.x + stride]; }
     workgroupBarrier();
     stride = stride / 2u;
   }
-  if (lid.x == 0u) { yout[row] = red[0] * scales[row]; }
+  if (t == 0u && row < mp.rows) { yout[row] = red[lid.x] * scales[row]; }
 }
 
 struct NormParams { n: u32, eps: f32, _pad0: u32, _pad1: u32 };
@@ -242,6 +275,7 @@ export async function createEngine(shardUrl, opts = {}) {
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new Error('no WebGPU adapter');
+  const adapterInfo = adapter.info || {};
   const device = await adapter.requestDevice();
   device.addEventListener('uncapturederror', (e) => {
     console.error('GPU error:', e.error.message);
@@ -343,6 +377,7 @@ export async function createEngine(shardUrl, opts = {}) {
   const H = manifest.hidden, HD = manifest.head_dim;
   const QD = manifest.heads * HD, KVD = manifest.kv_heads * HD;
   const INTER = manifest.intermediate;
+  const mvGroups = (rows) => Math.ceil(rows / 4);   // MV_ROWS in the shader
   const MAX_CTX = opts.maxCtx || 1024;
 
   // ---- weights ------------------------------------------------------------
@@ -350,7 +385,7 @@ export async function createEngine(shardUrl, opts = {}) {
   const gpu = new Map();
   for (const t of tensors) {
     const weightBytes = t.quant === 'int8' ? t.rows * t.cols : t.nbytes;
-    const wbuf = device.createBuffer({ size: Math.max(16, Math.ceil(weightBytes / 4) * 4),
+    const wbuf = device.createBuffer({ size: Math.max(16, Math.ceil(weightBytes / 16) * 16),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(wbuf, 0, bytes.subarray(t.weight_offset,
                                                       t.weight_offset + weightBytes));
@@ -452,9 +487,9 @@ export async function createEngine(shardUrl, opts = {}) {
     pass.setBindGroup(0, bindRms(layer, 'in_norm', x, h));
     pass.dispatchWorkgroups(1);
     pass.setPipeline(pipe.matvec_i8);
-    pass.setBindGroup(0, matvec(layer, 'q', h, q)); pass.dispatchWorkgroups(QD);
-    pass.setBindGroup(0, matvec(layer, 'k', h, k)); pass.dispatchWorkgroups(KVD);
-    pass.setBindGroup(0, matvec(layer, 'v', h, v)); pass.dispatchWorkgroups(KVD);
+    pass.setBindGroup(0, matvec(layer, 'q', h, q)); pass.dispatchWorkgroups(mvGroups(QD));
+    pass.setBindGroup(0, matvec(layer, 'k', h, k)); pass.dispatchWorkgroups(mvGroups(KVD));
+    pass.setBindGroup(0, matvec(layer, 'v', h, v)); pass.dispatchWorkgroups(mvGroups(KVD));
     pass.setPipeline(pipe.qk_norm_rope);
     pass.setBindGroup(0, bindRope(layer, 'q', q, manifest.heads));
     pass.dispatchWorkgroups(manifest.heads);
@@ -469,19 +504,19 @@ export async function createEngine(shardUrl, opts = {}) {
     pass.setBindGroup(0, attnBind(layer));
     pass.dispatchWorkgroups(manifest.kv_heads);
     pass.setPipeline(pipe.matvec_i8);
-    pass.setBindGroup(0, matvec(layer, 'o', attn, proj)); pass.dispatchWorkgroups(H);
+    pass.setBindGroup(0, matvec(layer, 'o', attn, proj)); pass.dispatchWorkgroups(mvGroups(H));
     pass.setPipeline(pipe.add_kernel);
     pass.setBindGroup(0, addBind(x, proj, tmp)); pass.dispatchWorkgroups(Math.ceil(H / 128));
     pass.setPipeline(pipe.rmsnorm);
     pass.setBindGroup(0, bindRms(layer, 'post_norm', tmp, h));
     pass.dispatchWorkgroups(1);
     pass.setPipeline(pipe.matvec_i8);
-    pass.setBindGroup(0, matvec(layer, 'gate', h, gate)); pass.dispatchWorkgroups(INTER);
-    pass.setBindGroup(0, matvec(layer, 'up', h, up)); pass.dispatchWorkgroups(INTER);
+    pass.setBindGroup(0, matvec(layer, 'gate', h, gate)); pass.dispatchWorkgroups(mvGroups(INTER));
+    pass.setBindGroup(0, matvec(layer, 'up', h, up)); pass.dispatchWorkgroups(mvGroups(INTER));
     pass.setPipeline(pipe.swiglu);
     pass.setBindGroup(0, swigluBind(gate, up, act)); pass.dispatchWorkgroups(Math.ceil(INTER / 128));
     pass.setPipeline(pipe.matvec_i8);
-    pass.setBindGroup(0, matvec(layer, 'down', act, proj)); pass.dispatchWorkgroups(H);
+    pass.setBindGroup(0, matvec(layer, 'down', act, proj)); pass.dispatchWorkgroups(mvGroups(H));
     pass.setPipeline(pipe.add_kernel);
     pass.setBindGroup(0, addBind(tmp, proj, x)); pass.dispatchWorkgroups(Math.ceil(H / 128));
     pass.end();
@@ -521,6 +556,7 @@ export async function createEngine(shardUrl, opts = {}) {
   const readback = device.createBuffer({ size: H * 4,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
 
+  const timing = { n: 0, encode: 0, wait: 0 };
   return {
     manifest,
     get position() { return position; },
@@ -529,13 +565,18 @@ export async function createEngine(shardUrl, opts = {}) {
     stats() { return { position, layers: manifest.layers, start: manifest.start,
                        end: manifest.end, hidden: H }; },
     async forward(input, startPos) {
+      const t0 = performance.now();
       position = startPos;
       device.queue.writeBuffer(x, 0, input);
       const enc = device.createCommandEncoder();
       for (let l = manifest.start; l < manifest.end; l++) runLayer(l, enc);
       enc.copyBufferToBuffer(x, 0, readback, 0, H * 4);
       device.queue.submit([enc.finish()]);
+      const t1 = performance.now();
       await readback.mapAsync(GPUMapMode.READ);
+      timing.encode += t1 - t0;
+      timing.wait += performance.now() - t1;
+      timing.n += 1;
       try {
         const out = new Float32Array(readback.getMappedRange().slice(0));
         return out;
@@ -545,6 +586,67 @@ export async function createEngine(shardUrl, opts = {}) {
       }
     },
     readX() { return x; },
+    timing,
+    adapterInfo,
+    // Times each kind of GPU job on its own (layer = first layer of this slice),
+    // 10 repeats in one pass, minus the empty round trip. Shows which kernel
+    // the per-token time actually goes to.
+    async profileKernels(reps = 10) {
+      const L = manifest.start;
+      const jobs = {
+        rmsnorm: [pipe.rmsnorm, () => bindRms(L, 'in_norm', x, h), 1],
+        matvec_q: [pipe.matvec_i8, () => matvec(L, 'q', h, q), mvGroups(QD)],
+        matvec_k: [pipe.matvec_i8, () => matvec(L, 'k', h, k), mvGroups(KVD)],
+        matvec_o: [pipe.matvec_i8, () => matvec(L, 'o', attn, proj), mvGroups(H)],
+        matvec_gate: [pipe.matvec_i8, () => matvec(L, 'gate', h, gate), mvGroups(INTER)],
+        matvec_down: [pipe.matvec_i8, () => matvec(L, 'down', act, proj), mvGroups(H)],
+        rope_q: [pipe.qk_norm_rope, () => bindRope(L, 'q', q, manifest.heads), manifest.heads],
+        attention: [pipe.attention, () => attnBind(L), manifest.kv_heads],
+        swiglu: [pipe.swiglu, () => swigluBind(gate, up, act), Math.ceil(INTER / 128)],
+        add: [pipe.add_kernel, () => addBind(x, proj, tmp), Math.ceil(H / 128)],
+      };
+      const run = async (fn) => {
+        const t = performance.now();
+        const e = device.createCommandEncoder();
+        fn(e);
+        e.copyBufferToBuffer(x, 0, readback, 0, 4);
+        device.queue.submit([e.finish()]);
+        await readback.mapAsync(GPUMapMode.READ);
+        readback.unmap();
+        return performance.now() - t;
+      };
+      const empty = await run(() => {});
+      const out = {};
+      for (const [name, [pl, bind, groups]] of Object.entries(jobs)) {
+        const bg = bind();
+        await run((e) => { const p = e.beginComputePass(); p.setPipeline(pl);
+                           p.setBindGroup(0, bg); p.dispatchWorkgroups(groups); p.end(); });
+        const ms = await run((e) => {
+          const p = e.beginComputePass(); p.setPipeline(pl); p.setBindGroup(0, bg);
+          for (let i = 0; i < reps; i++) p.dispatchWorkgroups(groups);
+          p.end();
+        });
+        out[name] = +((ms - empty) / reps).toFixed(2);
+      }
+      return out;
+    },
+    // Fixed cost of one GPU round trip on this device: an almost empty submit
+    // plus the read-back wait, no model work. Separates "the GPU is slow at our
+    // kernels" from "every submit/read-back costs N ms regardless".
+    async probeOverhead(runs = 7) {
+      const times = [];
+      for (let i = 0; i < runs; i++) {
+        const t = performance.now();
+        const e = device.createCommandEncoder();
+        e.copyBufferToBuffer(x, 0, readback, 0, 4);
+        device.queue.submit([e.finish()]);
+        await readback.mapAsync(GPUMapMode.READ);
+        readback.unmap();
+        times.push(performance.now() - t);
+      }
+      times.sort((a, b) => a - b);
+      return times[Math.floor(times.length / 2)];
+    },
   };
 }
 
@@ -654,6 +756,17 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
               onProgress: (got, total) =>
                 say(`downloading ${(got / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB`) });
           reportDiag(`ready: page open ${(performance.now() / 1000).toFixed(1)} s`);
+          try {
+            const info = engine.adapterInfo || {};
+            const over = await engine.probeOverhead();
+            reportDiag(`gpu: empty submit+readback ${over.toFixed(1)} ms (median of 7); ` +
+                       `adapter ${info.vendor || '?'} ${info.architecture || ''} ${info.device || ''}`);
+          } catch (e) { reportDiag('gpu probe failed: ' + e.message); }
+          try {
+            const prof = await engine.profileKernels();
+            reportDiag('kernel ms per dispatch: ' + Object.entries(prof)
+                       .map(([k, v]) => k + '=' + v).join(' '));
+          } catch (e) { reportDiag('kernel profile failed: ' + e.message); }
           ws.send(encodeFrame({ op: 'hello', ok: true, id: header.id, model: header.model,
                                 start: header.start, end: header.end,
                                 device: 'webgpu', hidden: engine.manifest.hidden,
@@ -679,6 +792,13 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           }
           const ms = performance.now() - t0;
           say('forward #' + header.id + ' done in ' + ms.toFixed(1) + ' ms', 'ok');
+          const tm = engine.timing;
+          if (tm.n >= 20) {
+            reportDiag(`timing over ${tm.n} passes (${engine.manifest.layers} layers): ` +
+                       `encode+submit ${(tm.encode / tm.n).toFixed(1)} ms, ` +
+                       `gpu+readback wait ${(tm.wait / tm.n).toFixed(1)} ms per pass`);
+            tm.n = 0; tm.encode = 0; tm.wait = 0;
+          }
           try {
             const frame = encodeFrame({ op: 'forward', ok: true, id: header.id,
                                         ms: +ms.toFixed(2), position: engine.position },
