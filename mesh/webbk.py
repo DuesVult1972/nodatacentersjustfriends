@@ -482,10 +482,13 @@ export async function createEngine(shardUrl, opts = {}) {
       enc.copyBufferToBuffer(x, 0, readback, 0, H * 4);
       device.queue.submit([enc.finish()]);
       await readback.mapAsync(GPUMapMode.READ);
-      const out = new Float32Array(readback.getMappedRange().slice(0));
-      readback.unmap();
-      position += 1;
-      return out;
+      try {
+        const out = new Float32Array(readback.getMappedRange().slice(0));
+        return out;
+      } finally {
+        readback.unmap();
+        position += 1;
+      }
     },
     readX() { return x; },
   };
@@ -529,7 +532,12 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
     ws.onerror = () => { /* close handler reports */ };
     ws.onclose = () => { say('coordinator closed the connection'); resolve({ closed: true }); };
 
-    ws.onmessage = async (event) => {
+    let chain = Promise.resolve();
+    ws.onmessage = (event) => {
+      chain = chain.then(() => handle(event)).catch((e) => say('handler: ' + e, 'bad'));
+    };
+
+    async function handle(event) {
       let header, blob;
       try {
         ({ header, blob } = decodeFrame(event.data));
@@ -599,7 +607,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
         ws.send(encodeFrame({ op: header.op, ok: false, error: String(e.message) },
                             new Uint8Array(0)));
       }
-    };
+    }
   });
 }
 """

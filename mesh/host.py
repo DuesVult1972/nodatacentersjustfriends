@@ -75,6 +75,10 @@ class HostState:
         self.token = token
         self.workers: dict[str, object] = {}
         self.assigned: dict[str, bool] = {}
+        self.pipeline = None
+        self.coordinator = None
+        self.model_id = "model"
+        self.chat_lock = threading.Lock()
         self.lock = threading.Event()
         self.done = threading.Event()
         self.max_workers = 1
@@ -105,6 +109,18 @@ def make_handler(state: HostState):
 
         def do_GET(self) -> None:  # noqa: N802 - stdlib API
             route = self.path.split("?")[0]
+            if route == "/":
+                from .webui import PAGE
+
+                self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+                return
+            if route == "/status":
+                stages = ([{"name": st.name, "layers": list(st.layers)}
+                           for st in state.pipeline.stages] if state.pipeline else [])
+                body = json.dumps({"model": state.model_id,
+                                   "peers": stages}).encode()
+                self._send(200, body, "application/json")
+                return
             if route == "/worker":
                 self._send(200, WORKER_PAGE.encode(), "text/html; charset=utf-8")
                 return
@@ -203,6 +219,60 @@ def make_handler(state: HostState):
                 pass
             print(json.dumps({"event": "worker_released", "name": name}), flush=True)
 
+        def do_POST(self) -> None:  # noqa: N802 - stdlib API
+            if self.path.split("?")[0] != "/chat":
+                self._send(404, b'{"error":"not found"}', "application/json")
+                return
+            coordinator = state.coordinator
+            if coordinator is None:
+                self._send(503, b'{"error":"no workers connected yet"}',
+                           "application/json")
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 64_000:
+                    raise ValueError("bad request size")
+                payload = json.loads(self.rfile.read(length))
+                prompt = payload.get("prompt")
+                if not isinstance(prompt, str) or not prompt.strip():
+                    raise ValueError("prompt required")
+                max_tokens = min(int(payload.get("max_tokens", 96)), 512)
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send(400, json.dumps({"error": str(exc)}).encode(),
+                           "application/json")
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.close_connection = True
+
+            def emit(_token: int, text: str) -> None:
+                try:
+                    self.wfile.write(text.encode())
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    raise KeyboardInterrupt
+
+            try:
+                with state.chat_lock:
+                    # The browser keeps one KV cache and ignores session ids, so
+                    # every prompt must start from position 0 on every stage.
+                    state.pipeline.reset_all()
+                    coordinator.generate(prompt, max_tokens=max_tokens,
+                                         temperature=0.0, on_token=emit)
+            except KeyboardInterrupt:
+                return
+            except Exception as exc:  # noqa: BLE001 - surface it in the page
+                try:
+                    self.wfile.write(f"\n[error: {exc}]".encode())
+                except OSError:
+                    pass
+            finally:
+                state.pipeline.reset_all()
+
         def log_message(self, *args) -> None:
             return
 
@@ -213,7 +283,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                port: int, tls: bool, check: bool, workers: int = 1,
                phone_layers: int = 0, generate: bool = False,
                prompt: str = "In two sentences, what is a peer-to-peer inference pod?",
-               max_tokens: int = 48, rows: int = 1) -> int:
+               max_tokens: int = 48, rows: int = 1, chat: bool = False) -> int:
     from .qwen3 import load_config
 
     cfg, _ = load_config(model_path)
@@ -275,6 +345,8 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
     stages.append(LocalStage(BlockRunner(cfg, blocks, local_start, device="cpu"),
                              (local_start, cfg.layers)))
     pipeline = HostPipeline(stages, cfg)
+    state.pipeline = pipeline
+    state.model_id = Path(model_path).name
     print(json.dumps({"event": "pipeline", "stages": [
         {"name": s.name, "layers": list(s.layers)} for s in pipeline.stages]}), flush=True)
 
@@ -293,6 +365,20 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                   flush=True)
             if not reply.get("ok"):
                 raise RuntimeError(f"{name}: {reply.get('error')}")
+
+        if chat:
+            from .coordinator import Coordinator as _Coord
+
+            state.coordinator = _Coord(model_path, pipeline, device="cpu",
+                                       dtype=torch.float32)
+            print(json.dumps({"event": "chat_ready", "url": f"{links[0]}/",
+                              "stages": [{"name": st.name, "layers": list(st.layers)}
+                                         for st in pipeline.stages]}), flush=True)
+            try:
+                while True:
+                    threading.Event().wait(1.0)
+            except KeyboardInterrupt:
+                return 0
 
         if generate:
             coordinator = Coordinator(model_path, pipeline, device="cpu",
@@ -458,6 +544,13 @@ class HostPipeline:
 
     def recover(self, suspect=None):
         raise RuntimeError("a browser worker dropped; reload its page")
+
+    def reset_all(self) -> None:
+        for stage in self.stages:
+            try:
+                stage.reset("chat")
+            except Exception:  # noqa: BLE001 - a dead phone must not block a prompt
+                pass
 
     def stats(self) -> dict:
         return {"stages": [stage.stats() for stage in self.stages]}

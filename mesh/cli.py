@@ -559,6 +559,8 @@ def main(argv=None) -> int:
     host.add_argument("--prompt", default="In two sentences, what is a peer-to-peer "
                                           "inference pod?")
     host.add_argument("--max-tokens", type=int, default=48)
+    host.add_argument("--chat", action="store_true",
+                      help="serve a chat box that runs prompts through the phones")
     host.add_argument("--rows", type=int, default=1,
                       help="activation rows per check (2 = prefill-like)")
     host.set_defaults(func=None)
@@ -621,7 +623,7 @@ def main(argv=None) -> int:
                           args.host, args.port, args.tls, args.check,
                           workers=args.workers, phone_layers=args.phone_layers,
                           generate=args.generate, prompt=args.prompt,
-                          max_tokens=args.max_tokens, rows=args.rows)
+                          max_tokens=args.max_tokens, rows=args.rows, chat=args.chat)
     if args.command == "link":
         from .link import main as link_main
 
