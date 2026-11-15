@@ -28,10 +28,14 @@ def case_vector(hidden: int) -> np.ndarray:
     return (rng.standard_normal(hidden) * 0.5).astype(np.float32)
 
 
-def dequantized_blocks(model_dir: str, start: int, end: int) -> list[dict]:
-    """torch blocks whose weights are exactly the int8 values the GPU got."""
-    cfg, _ = load_config(model_dir)
-    reader_blocks = load_blocks(model_dir, cfg, start, end, dtype=torch.float32)
+def dequantized_blocks(model_dir: str, start: int, end: int,
+                       dtype=torch.float32) -> list[dict]:
+    """torch blocks whose weights are exactly the int8 values the GPU got.
+
+    Built one tensor at a time and stored in `dtype` straight away. (This used
+    to also load every layer at full precision and never use it: ~10 GB wasted
+    for the Mac's share of a 4B model.)
+    """
     from .qwen3 import ShardReader
 
     reader = ShardReader(model_dir)
@@ -58,9 +62,10 @@ def dequantized_blocks(model_dir: str, start: int, end: int) -> list[dict]:
                 q, scale = quantize_rows(original)
                 deq = (q.astype(np.float32) * scale[:, None])   # [out, in]
                 # BlockRunner multiplies x @ W with W as [in, out]
-                block[key] = torch.from_numpy(np.ascontiguousarray(deq.T))
+                block[key] = torch.from_numpy(np.ascontiguousarray(deq.T)).to(dtype)
+                del deq, q
             else:
-                block[key] = torch.from_numpy(original.astype(np.float32).copy())
+                block[key] = torch.from_numpy(original.astype(np.float32).copy()).to(dtype)
         blocks.append(block)
     return blocks
 

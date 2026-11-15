@@ -573,10 +573,16 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
     else:
         from .gpucheck import dequantized_blocks
 
-        blocks = dequantized_blocks(model_path, local_start, cfg.layers)
+        local_device = "mps" if torch.backends.mps.is_available() else "cpu"
+        local_dtype = mac_dtype(cfg, cfg.layers - local_start, local_device)
+        blocks = dequantized_blocks(model_path, local_start, cfg.layers, dtype=local_dtype)
     local_device = "mps" if torch.backends.mps.is_available() else "cpu"
+    if generate:
+        local_dtype = torch.float32
+    print(json.dumps({"event": "mac_stage", "layers": cfg.layers - local_start,
+                      "dtype": str(local_dtype).replace("torch.", "")}), flush=True)
     stages.append(LocalStage(BlockRunner(cfg, blocks, local_start,
-                                         device=local_device),
+                                         device=local_device, dtype=local_dtype),
                              (local_start, cfg.layers)))
     print(json.dumps({"event": "local_device", "device": local_device,
                       "layers": [local_start, cfg.layers]}), flush=True)
@@ -662,6 +668,19 @@ class _Spec:
         self.name = name
         self.latency_ms = 0.0
         self.model_id = "browser"
+
+
+def mac_dtype(cfg, layers: int, device: str):
+    """fp32 keeps small models bit-comparable to the Mac-only reference; a share
+    whose fp32 weights would pass ~6 GB runs in fp16 on the Mac GPU instead."""
+    import torch
+
+    per_layer = (cfg.hidden * (cfg.heads * cfg.head_dim) * 2
+                 + cfg.hidden * (cfg.kv_heads * cfg.head_dim) * 2
+                 + cfg.hidden * cfg.intermediate * 3)
+    if device == "mps" and per_layer * layers * 4 > 6 * 1024 ** 3:
+        return torch.float16
+    return torch.float32
 
 
 def _token_timing(result) -> dict:
@@ -890,7 +909,8 @@ class LocalStage:
         begin = time.perf_counter()
         out = self.runner.forward(session, start, x)
         self.last_ms = (time.perf_counter() - begin) * 1000.0
-        return out
+        # The Mac's layers may run in fp16; everything after them is fp32.
+        return out.float() if out.dtype != __import__("torch").float32 else out
 
     def reset(self, session: str) -> None:
         self.runner.reset(session)
