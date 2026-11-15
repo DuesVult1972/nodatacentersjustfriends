@@ -620,7 +620,8 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
       holdWakeLock(say);
     };
     ws.onerror = () => { /* close handler reports */ };
-    ws.onclose = () => { say('coordinator closed the connection'); resolve({ closed: true }); };
+    let refused = false;
+    ws.onclose = () => { say('coordinator closed the connection'); resolve({ closed: true, refused }); };
 
     let chain = Promise.resolve();
     ws.onmessage = (event) => {
@@ -639,6 +640,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
         say('<- ' + header.op + ' #' + (header.id ?? '?'), 'muted');
         if (header.op === 'hello' && header.ok === false) {
           say('refused: ' + header.error, 'bad');
+          refused = true;
           ws.close();
           return;
         }

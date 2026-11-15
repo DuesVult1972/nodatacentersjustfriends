@@ -36,6 +36,15 @@ WORKER_PAGE = """<!doctype html>
  .ok { color: #6ee7a8; } .bad { color: #ff8080; } .muted { color: #8b94a7; }
  #btn { padding: 10px 18px; border-radius: 9px; border: 0; background: #4f7cff;
         color: #fff; font: inherit; font-weight: 600; }
+ #chat { margin: 18px 0; }
+ #ask { display: flex; gap: 8px; }
+ #prompt { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 9px;
+           border: 1px solid #2c3442; background: #151a22; color: #e6e9ef; font: inherit; }
+ #send { padding: 10px 16px; border-radius: 9px; border: 0; background: #2fb37a;
+         color: #fff; font: inherit; font-weight: 600; }
+ #send:disabled { opacity: .5; }
+ #answer { min-height: 1.5em; }
+ #stats { font-size: 13px; }
 </style></head>
 <body><main>
 <h1>Contribute this device</h1>
@@ -43,6 +52,15 @@ WORKER_PAGE = """<!doctype html>
 here; nothing else is uploaded.</p>
 <button id="btn" onclick="go()">Start contributing</button>
 <p class="muted">Starts automatically and reconnects by itself. The button is only a fallback.</p>
+<section id="chat">
+<form id="ask" autocomplete="off">
+  <input id="prompt" placeholder="Ask the mesh something" enterkeyhint="send">
+  <button id="send" type="submit">Ask</button>
+</form>
+<pre id="answer" class="muted">This device helps run the model and can ask it too.
+Keep this tab open while it answers.</pre>
+<div id="stats" class="muted"></div>
+</section>
 <pre id="log">idle</pre>
 <script type="module">
 import { workerMain } from '/shader.js';
@@ -68,8 +86,13 @@ function go() {
   say('connecting to ' + wsUrl, 'muted');
   workerMain({ shardUrl: '/shard', wsUrl, onStatus: (s, cls) => say(s, cls) })
     .catch((e) => say('worker stopped: ' + e, 'bad'))
-    .then(() => {
+    .then((result) => {
       running = false;
+      if (result && result.refused) {
+        say('no free seat right now; checking again in 15 s', 'muted');
+        setTimeout(go, 15000);
+        return;
+      }
       say('host gone; reloading as soon as it is back', 'muted');
       waitForHostThenReload();
     });
@@ -86,6 +109,55 @@ function waitForHostThenReload() {
 // Some browsers only grant the screen wake lock after a tap; any tap re-asks.
 document.addEventListener('click', () => {
   if ('wakeLock' in navigator) navigator.wakeLock.request('screen').catch(() => {});
+});
+// Ask from this same tab: if this device opened a separate chat tab, iOS would
+// pause this one and the model's layers that live here would stall mid-answer.
+const form = document.getElementById('ask');
+const promptEl = document.getElementById('prompt');
+const sendEl = document.getElementById('send');
+const answerEl = document.getElementById('answer');
+const statsEl = document.getElementById('stats');
+form.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const prompt = promptEl.value.trim();
+  if (!prompt) return;
+  sendEl.disabled = true;
+  promptEl.blur();
+  answerEl.className = '';
+  answerEl.textContent = '';
+  statsEl.textContent = 'thinking…';
+  const t0 = performance.now();
+  let first = 0, chars = 0;
+  try {
+    const resp = await fetch('/chat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, max_tokens: 200 }),
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({ error: 'HTTP ' + resp.status }));
+      throw new Error(err.error || ('HTTP ' + resp.status));
+    }
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const text = dec.decode(value, { stream: true });
+      if (text && !first) first = performance.now();
+      chars += text.length;
+      answerEl.textContent += text;
+      statsEl.textContent = 'answering…';
+    }
+    const secs = (performance.now() - t0) / 1000;
+    statsEl.textContent = `answered in ${secs.toFixed(1)} s` +
+      (first ? ` · first words after ${((first - t0) / 1000).toFixed(1)} s` : '');
+  } catch (e) {
+    answerEl.className = 'bad';
+    answerEl.textContent = 'could not ask: ' + e.message;
+    statsEl.textContent = '';
+  } finally {
+    sendEl.disabled = false;
+  }
 });
 go();
 </script>
@@ -107,6 +179,21 @@ class HostState:
         self.lock = threading.Event()
         self.done = threading.Event()
         self.max_workers = 1
+        self.vacant: list = []          # browser stages whose device dropped
+        self.seat_lock = threading.Lock()
+
+    def mark_vacant(self, stage) -> None:
+        with self.seat_lock:
+            if self.workers.get(stage.name) is stage.conn:
+                self.workers.pop(stage.name, None)
+            if stage not in self.vacant:
+                self.vacant.append(stage)
+        print(json.dumps({"event": "seat_open", "worker": stage.name,
+                          "layers": list(stage.layers)}), flush=True)
+
+    def take_vacant(self):
+        with self.seat_lock:
+            return self.vacant.pop(0) if self.vacant else None
 
     def wait_for(self, count: int, timeout: float) -> bool:
         deadline = __import__("time").time() + timeout
@@ -217,6 +304,9 @@ def make_handler(state: HostState):
             )
             self.wfile.flush()
             sock = WSSocket(self.connection, "/ws", dict(self.headers.items()))
+            if state.pipeline is not None:
+                self._rejoin(sock)
+                return
             if len(state.workers) >= state.max_workers:
                 from .protocol import send_frame as _send
 
@@ -252,6 +342,51 @@ def make_handler(state: HostState):
             except KeyboardInterrupt:
                 pass
             print(json.dumps({"event": "worker_released", "name": name}), flush=True)
+
+        def _rejoin(self, sock) -> None:
+            """A device connects after the run started: give it a dropped seat."""
+            from .protocol import Connection, ProtocolError, recv_frame, send_frame
+            from .wsproto import WSError
+
+            stage = state.take_vacant()
+            if stage is None:
+                try:
+                    send_frame(sock, {"op": "hello", "ok": False, "full": True,
+                                      "error": "every seat is taken; this page will "
+                                               "keep checking"})
+                finally:
+                    sock.close()
+                print(json.dumps({"event": "worker_rejected", "reason": "full"}),
+                      flush=True)
+                return
+            start, end = stage.layers
+            try:
+                send_frame(sock, {"op": "hello", "proto": 1, "token": state.token,
+                                  "name": stage.name, "model": state.model_id,
+                                  "start": start, "end": end, "session": "probe"})
+                reply, _ = recv_frame(sock)
+                if not reply.get("ok"):
+                    raise RuntimeError(reply.get("error"))
+            except (OSError, ConnectionError, ProtocolError, WSError, RuntimeError) as exc:
+                state.mark_vacant(stage)
+                print(json.dumps({"event": "rejoin_failed", "worker": stage.name,
+                                  "error": f"{type(exc).__name__}: {exc}"}), flush=True)
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                return
+            conn = Connection(sock, f"ws:{stage.name}")
+            stage.rebind(conn)
+            with state.seat_lock:
+                state.workers[stage.name] = conn
+            print(json.dumps({"event": "worker_rejoined", "worker": stage.name,
+                              "layers": [start, end]}), flush=True)
+            try:
+                while not state.done.wait(0.25):
+                    pass
+            except KeyboardInterrupt:
+                pass
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib API
             if self.path.split("?")[0] != "/chat":
@@ -414,6 +549,9 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
     print(json.dumps({"event": "local_device", "device": local_device,
                       "layers": [local_start, cfg.layers]}), flush=True)
     pipeline = HostPipeline(stages, cfg)
+    for stage in stages:
+        if isinstance(stage, WSStage):
+            stage.on_lost = state.mark_vacant
     state.pipeline = pipeline
     state.model_id = Path(model_path).name
     print(json.dumps({"event": "pipeline", "stages": [
@@ -553,6 +691,32 @@ class WSStage:
         self._lock = threading.Lock()
         self._reader = None
         self._closed = False
+        self.on_lost = None   # set by the host: frees the seat so the device can rejoin
+
+    def _lost(self, why: str) -> None:
+        """The device is gone (socket died or it stopped answering)."""
+        if self._closed and self._reader is None:
+            return
+        self._closed = True
+        for event in list(getattr(self, "_events", {}).values()):
+            event.set()
+        try:
+            self.conn.sock.close()
+        except OSError:
+            pass
+        print(json.dumps({"event": "worker_lost", "worker": self.name, "why": why}),
+              flush=True)
+        if self.on_lost is not None:
+            self.on_lost(self)
+
+    def rebind(self, conn) -> None:
+        """A device rejoined this seat: same layers, new connection, fresh reader."""
+        with self._lock:
+            self.conn = conn
+            self._reader = None
+            self._closed = False
+            self._pending = {}
+            self._events = {}
 
     def _ensure_reader(self) -> None:
         """One thread owns the socket and files replies by request id.
@@ -579,18 +743,19 @@ class WSStage:
     def _read_loop(self) -> None:
         from .protocol import recv_frame
 
+        conn = self.conn
         while True:
             try:
-                reply, payload = recv_frame(self.conn.sock)
+                reply, payload = recv_frame(conn.sock)
             except Exception as exc:  # noqa: BLE001 - socket gone; waiters time out
                 import traceback
 
                 traceback.print_exc()
                 print(json.dumps({"event": "reader_exit", "worker": self.name,
                                   "error": str(exc)}), flush=True)
-                self._closed = True
-                for event in list(self._events.values()):
-                    event.set()
+                if conn is self.conn:          # not an old socket after a rebind
+                    self._reader = None
+                    self._lost(f"connection closed: {exc}")
                 return
             print(json.dumps({"event": "reader_frame", "worker": self.name,
                               "id": reply.get("id"), "op": reply.get("op"),
@@ -603,6 +768,8 @@ class WSStage:
     def _call(self, header: dict, blob: bytes = b"", timeout: float = 180.0):
         from .protocol import send_frame
 
+        if self._closed:
+            raise RuntimeError(f"{self.name} is reconnecting; try again in a few seconds")
         self._ensure_reader()
         with self._lock:
             self._id += 1
@@ -612,10 +779,17 @@ class WSStage:
             send_frame(self.conn.sock, dict(header, id=request_id), blob)
             if not event.wait(timeout):
                 self._events.pop(request_id, None)
+                # A silent device is treated as gone, so its page reconnects and
+                # takes the seat back instead of the host waiting on it forever.
+                threading.Thread(target=self._lost, args=("no answer",),
+                                 daemon=True).start()
                 raise RuntimeError(
                     f"{self.name} did not answer request {request_id} within "
                     f"{timeout:.0f}s. Check that its tab is in the foreground.")
             self._events.pop(request_id, None)
+            if request_id not in self._pending:
+                raise RuntimeError(f"{self.name} disconnected; it will rejoin by itself, "
+                                   f"try again in a few seconds")
             reply, payload = self._pending.pop(request_id)
             if not reply.get("ok", True):
                 raise RuntimeError(f"{self.name}: {reply.get('error')}")
