@@ -528,6 +528,11 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
         return;
       }
       try {
+        if (header.op === 'hello' && header.ok === false) {
+          say('refused: ' + header.error, 'bad');
+          ws.close();
+          return;
+        }
         if (header.op === 'hello') {
           say('hello: layers ' + header.start + ':' + header.end);
           engine = await createEngine(

@@ -157,6 +157,21 @@ def make_handler(state: HostState):
             )
             self.wfile.flush()
             sock = WSSocket(self.connection, "/ws", dict(self.headers.items()))
+            if state.conn is not None:
+                # One worker per host until Stage-over-WebSocket lands: a second
+                # device would silently take over the first one's connection.
+                from .protocol import send_frame as _send
+
+                try:
+                    _send(sock, {"op": "hello", "ok": False,
+                                 "error": "this host already has a worker. Stop the "
+                                          "other tab, or start a second host on "
+                                          "another port."})
+                finally:
+                    sock.close()
+                print(json.dumps({"event": "worker_rejected", "reason": "busy"}),
+                      flush=True)
+                return
             from .protocol import Connection, recv_frame, send_frame
 
             conn = Connection(sock, f"ws:{name}")
