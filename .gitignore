@@ -1,0 +1,7 @@
+.venv/
+models/
+__pycache__/
+*.pyc
+swift/build/
+*.log
+.DS_Store

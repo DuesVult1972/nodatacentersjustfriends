@@ -1,0 +1,164 @@
+{
+  "killed_worker": "iphone",
+  "killed_after_tokens": 4,
+  "recovered": [
+    "iphone->iphone-replica"
+  ],
+  "tokens": [
+    19641,
+    6028,
+    26138,
+    525,
+    3070,
+    1151,
+    11,
+    6303,
+    323,
+    13753,
+    334,
+    13,
+    151645
+  ],
+  "text": "Three primary colours are **red, blue and yellow**.",
+  "reference_tokens": [
+    19641,
+    6028,
+    26138,
+    525,
+    3070,
+    1151,
+    11,
+    6303,
+    323,
+    13753,
+    334,
+    13,
+    151645
+  ],
+  "tokens_match_reference": true,
+  "standby_used": true,
+  "plan": [
+    {
+      "name": "mac",
+      "layers": [
+        0,
+        13
+      ],
+      "layer_count": 13,
+      "device": "cpu",
+      "transport": "in-process",
+      "host": "127.0.0.1",
+      "port": 9100,
+      "standby": null,
+      "recoveries": 0
+    },
+    {
+      "name": "iphone-replica",
+      "layers": [
+        13,
+        21
+      ],
+      "layer_count": 8,
+      "device": "cpu",
+      "transport": "tcp",
+      "host": "127.0.0.1",
+      "port": 51256,
+      "standby": {
+        "name": "iphone-replica",
+        "device": "cpu",
+        "host": "127.0.0.1",
+        "port": 51256
+      },
+      "recoveries": 1
+    },
+    {
+      "name": "ipad",
+      "layers": [
+        21,
+        28
+      ],
+      "layer_count": 7,
+      "device": "cpu",
+      "transport": "tcp",
+      "host": "127.0.0.1",
+      "port": 51255,
+      "standby": null,
+      "recoveries": 0
+    }
+  ],
+  "stats": [
+    {
+      "layers": [
+        0,
+        13
+      ],
+      "layer_count": 13,
+      "device": "cpu",
+      "torch_device": "cpu",
+      "dtype": "float32",
+      "layers_executed": 195,
+      "layer_tokens": 650,
+      "tokens_processed": 50,
+      "active_sessions": 1,
+      "name": "mac",
+      "transport": "in-process",
+      "recoveries": 0,
+      "last_ms": 18.764
+    },
+    {
+      "layers": [
+        13,
+        21
+      ],
+      "layer_count": 8,
+      "device": "cpu",
+      "torch_device": "cpu",
+      "dtype": "float32",
+      "layers_executed": 80,
+      "layer_tokens": 232,
+      "tokens_processed": 29,
+      "active_sessions": 1,
+      "requests": 10,
+      "sessions": {
+        "784bc75a06444d9b8b9394eec56ea347": 4560005376
+      },
+      "name": "iphone-replica",
+      "transport": "tcp",
+      "recoveries": 1,
+      "last_ms": 10.33
+    },
+    {
+      "layers": [
+        21,
+        28
+      ],
+      "layer_count": 7,
+      "device": "cpu",
+      "torch_device": "cpu",
+      "dtype": "float32",
+      "layers_executed": 98,
+      "layer_tokens": 343,
+      "tokens_processed": 49,
+      "active_sessions": 1,
+      "requests": 14,
+      "sessions": {
+        "784bc75a06444d9b8b9394eec56ea347": 4480755968
+      },
+      "name": "ipad",
+      "transport": "tcp",
+      "recoveries": 0,
+      "last_ms": 9.475
+    }
+  ],
+  "prefill_ms": 116.527,
+  "decode_ms": 766.826,
+  "environment": {
+    "python": "3.13.14",
+    "torch": "2.15.0",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "mps_available": true,
+    "cpu_count": 8,
+    "mps_device": "Apple Silicon GPU (Metal Performance Shaders)"
+  }
+}

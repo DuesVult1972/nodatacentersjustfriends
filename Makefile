@@ -1,0 +1,36 @@
+PY ?= ./.venv/bin/python
+export PYTHONPATH := .
+
+.PHONY: setup model swift demo verify failover test clean
+
+setup:
+	python3.13 -m venv .venv
+	$(PY) -m pip install --upgrade pip
+	$(PY) -m pip install torch transformers safetensors numpy
+
+model:
+	./venv-fetch-model.sh
+
+swift:
+	./swift/build-macos.sh
+
+demo:
+	$(PY) -m mesh.cli demo --max-tokens 32
+
+verify:
+	$(PY) -m mesh.cli verify --max-tokens 8
+
+native:
+	$(PY) -m mesh.cli demo --native iphone --max-tokens 32
+
+failover:
+	$(PY) -m mesh.cli failover --kill-after 4 --max-tokens 16
+
+bench:
+	$(PY) scripts/bench_single.py cpu mps
+
+test:
+	$(PY) -m unittest discover -s tests -t . -v
+
+clean:
+	rm -rf swift/build .venv/__pycache__ mesh/__pycache__ tests/__pycache__

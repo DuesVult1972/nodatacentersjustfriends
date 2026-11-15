@@ -1,0 +1,324 @@
+"""Real Qwen3 decoder-block execution (CPU / CUDA / Metal via MPS).
+
+This module is the single source of truth for block mathematics.  Workers use
+`BlockRunner`; tests compare it against `transformers` as an independent oracle.
+"""
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+
+
+class LoadError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Qwen3Config:
+    hidden: int
+    heads: int
+    kv_heads: int
+    head_dim: int
+    intermediate: int
+    layers: int
+    vocab: int
+    rope_theta: float
+    eps: float
+    tie_embeddings: bool
+
+    @property
+    def group(self) -> int:
+        if self.heads % self.kv_heads:
+            raise LoadError("heads must be divisible by kv_heads")
+        return self.heads // self.kv_heads
+
+    def bytes_per_layer(self, itemsize: int = 4) -> int:
+        q = self.hidden * self.heads * self.head_dim
+        k = self.hidden * self.kv_heads * self.head_dim
+        v = k
+        o = self.heads * self.head_dim * self.hidden
+        gate = self.hidden * self.intermediate
+        up = gate
+        down = self.intermediate * self.hidden
+        return (q + k + v + o + gate + up + down) * itemsize
+
+
+def load_config(directory: str | Path) -> tuple[Qwen3Config, dict]:
+    directory = Path(directory)
+    raw = json.loads((directory / "config.json").read_text())
+    if raw.get("model_type") != "qwen3":
+        raise LoadError(f"unsupported model_type {raw.get('model_type')!r}")
+    if raw.get("rope_scaling"):
+        raise LoadError("rope_scaling is not implemented")
+    hidden = int(raw["hidden_size"])
+    heads = int(raw["num_attention_heads"])
+    cfg = Qwen3Config(
+        hidden=hidden,
+        heads=heads,
+        kv_heads=int(raw["num_key_value_heads"]),
+        head_dim=int(raw.get("head_dim") or hidden // heads),
+        intermediate=int(raw["intermediate_size"]),
+        layers=int(raw["num_hidden_layers"]),
+        vocab=int(raw["vocab_size"]),
+        rope_theta=float(raw.get("rope_theta", 1_000_000.0)),
+        eps=float(raw.get("rms_norm_eps", 1e-6)),
+        tie_embeddings=bool(raw.get("tie_word_embeddings", False)),
+    )
+    return cfg, raw
+
+
+class ShardReader:
+    """Reads individual tensors from a HF safetensors checkpoint."""
+
+    def __init__(self, directory: str | Path):
+        from safetensors import safe_open
+
+        self.root = Path(directory)
+        index = self.root / "model.safetensors.index.json"
+        if index.exists():
+            self.mapping = json.loads(index.read_text())["weight_map"]
+        else:
+            files = sorted(self.root.glob("*.safetensors"))
+            if len(files) != 1:
+                raise LoadError("expected one .safetensors file or an index")
+            with safe_open(str(files[0]), framework="pt", device="cpu") as f:
+                self.mapping = {k: files[0].name for k in f.keys()}
+        for name in self.mapping.values():
+            if Path(name).name != name:
+                raise LoadError(f"unsafe shard path {name!r}")
+
+    def has(self, name: str) -> bool:
+        return name in self.mapping
+
+    def get(self, name: str, dtype=torch.float32, device="cpu") -> torch.Tensor:
+        from safetensors import safe_open
+
+        if name not in self.mapping:
+            raise LoadError(f"missing tensor {name}")
+        with safe_open(str(self.root / self.mapping[name]), framework="pt", device="cpu") as f:
+            tensor = f.get_tensor(name)
+        return tensor.to(device=device, dtype=dtype).contiguous()
+
+
+def resolve_device(requested: str) -> torch.device:
+    if requested == "auto":
+        if torch.backends.mps.is_available():
+            return torch.device("mps")
+        return torch.device("cpu")
+    if requested not in ("cpu", "mps", "cuda"):
+        raise ValueError(f"invalid device {requested!r}")
+    if requested == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA is not available")
+    if requested == "mps" and not torch.backends.mps.is_available():
+        raise RuntimeError("Metal (MPS) is not available")
+    return torch.device(requested)
+
+
+def device_label(device: torch.device) -> str:
+    if device.type == "mps":
+        return "apple-metal"
+    if device.type == "cuda":
+        return f"cuda:{torch.cuda.get_device_name(device)}"
+    return "cpu"
+
+
+PROJ_KEYS = ("q", "k", "v", "o", "gate", "up", "down")
+NORM_KEYS = ("in_norm", "post_norm", "q_norm", "k_norm")
+
+
+def load_blocks(directory, cfg: Qwen3Config, start: int, end: int,
+                dtype=torch.float32, device="cpu") -> list[dict]:
+    """Load complete decoder blocks [start, end) as row-major [in, out] weights."""
+    if not 0 <= start < end <= cfg.layers:
+        raise LoadError(f"invalid layer interval [{start}, {end})")
+    reader = ShardReader(directory)
+    device = resolve_device(device) if isinstance(device, str) else device
+    blocks = []
+    for i in range(start, end):
+        p = f"model.layers.{i}."
+        a = p + "self_attn."
+        m = p + "mlp."
+        names = {
+            "q": a + "q_proj.weight",
+            "k": a + "k_proj.weight",
+            "v": a + "v_proj.weight",
+            "o": a + "o_proj.weight",
+            "gate": m + "gate_proj.weight",
+            "up": m + "up_proj.weight",
+            "down": m + "down_proj.weight",
+            "in_norm": p + "input_layernorm.weight",
+            "post_norm": p + "post_attention_layernorm.weight",
+            "q_norm": a + "q_norm.weight",
+            "k_norm": a + "k_norm.weight",
+        }
+        block = {}
+        for key, name in names.items():
+            tensor = reader.get(name, dtype=dtype, device=device)
+            if key in PROJ_KEYS:
+                tensor = tensor.t().contiguous()
+            block[key] = tensor
+        blocks.append(block)
+    return blocks
+
+
+def load_edges(directory, cfg: Qwen3Config, dtype=torch.float32, device="cpu"):
+    """Embedding, final norm and LM head (tied for the 0.6B checkpoint)."""
+    reader = ShardReader(directory)
+    device = resolve_device(device) if isinstance(device, str) else device
+    embed = reader.get("model.embed_tokens.weight", dtype=dtype, device=device)
+    norm = reader.get("model.norm.weight", dtype=dtype, device=device)
+    if cfg.tie_embeddings or not reader.has("lm_head.weight"):
+        head = embed
+    else:
+        head = reader.get("lm_head.weight", dtype=dtype, device=device)
+    return embed, norm, head
+
+
+def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+    # Reductions run in float32 so bfloat16/f16 workers stay numerically stable.
+    xf = x.float()
+    scale = torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + eps)
+    return (xf * scale).to(x.dtype) * weight
+
+
+def rope_tables(head_dim: int, positions: torch.Tensor, theta: float,
+                device, dtype) -> tuple[torch.Tensor, torch.Tensor]:
+    """rotate_half layout: out[i] = x[i]*cos - x[i+d/2]*sin (HF convention).
+
+    Tables are built on the CPU in float32 because Metal has no float64, then
+    moved to the worker device.
+    """
+    inv = 1.0 / (theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim))
+    angles = positions.detach().to("cpu", torch.float32).unsqueeze(1) * inv.unsqueeze(0)
+    cos = torch.cat([torch.cos(angles), torch.cos(angles)], dim=-1)
+    sin = torch.cat([torch.sin(angles), torch.sin(angles)], dim=-1)
+    return cos.to(device=device, dtype=dtype), sin.to(device=device, dtype=dtype)
+
+
+def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    half = x.shape[-1] // 2
+    rotated = torch.cat([-x[..., half:], x[..., :half]], dim=-1)
+    return x * cos.unsqueeze(1) + rotated * sin.unsqueeze(1)
+
+
+class BlockRunner:
+    """Holds a contiguous range of complete Qwen3 blocks plus per-session KV."""
+
+    def __init__(self, cfg: Qwen3Config, blocks: list[dict], start: int,
+                 device="cpu", dtype=torch.float32, max_sessions: int = 8,
+                 max_context: int = 4096):
+        self.cfg = cfg
+        self.start = start
+        self.end = start + len(blocks)
+        self.device = resolve_device(device) if isinstance(device, str) else device
+        self.dtype = dtype
+        self.blocks = [
+            {k: v.to(device=self.device, dtype=dtype) for k, v in b.items()} for b in blocks
+        ]
+        self.max_sessions = max_sessions
+        self.max_context = max_context
+        self.kv: dict[str, list[tuple[torch.Tensor, torch.Tensor]]] = {}
+        self.layers_executed = 0   # block invocations
+        self.layer_tokens = 0      # layer x token work units
+        self.tokens_processed = 0
+
+    # -- session management -------------------------------------------------
+    @property
+    def session_count(self) -> int:
+        return len(self.kv)
+
+    def reset(self, session: str) -> None:
+        self.kv.pop(session, None)
+
+    def session_positions(self, session: str) -> int:
+        state = self.kv.get(session)
+        return 0 if not state else state[0][0].shape[1]
+
+    # -- maths --------------------------------------------------------------
+    def forward(self, session: str, start_pos: int, x: torch.Tensor) -> torch.Tensor:
+        cfg = self.cfg
+        hd = cfg.head_dim
+        if x.dim() != 2 or x.shape[1] != cfg.hidden:
+            raise ValueError(f"activation must be [n,{cfg.hidden}], got {tuple(x.shape)}")
+        n = x.shape[0]
+        x = x.to(self.device)
+        if start_pos < 0 or start_pos + n > self.max_context:
+            raise ValueError("position outside context window")
+        if session not in self.kv:
+            if len(self.kv) >= self.max_sessions:
+                raise ValueError("session limit reached")
+            self.kv[session] = [
+                (torch.zeros(cfg.kv_heads, 0, hd, device=self.device, dtype=self.dtype),
+                 torch.zeros(cfg.kv_heads, 0, hd, device=self.device, dtype=self.dtype))
+                for _ in self.blocks
+            ]
+        state = self.kv[session]
+        if state[0][0].shape[1] != start_pos:
+            raise ValueError(
+                f"KV position mismatch: cache holds {state[0][0].shape[1]}, got {start_pos}"
+            )
+
+        positions = torch.arange(start_pos, start_pos + n, device=self.device)
+        cos, sin = rope_tables(hd, positions, cfg.rope_theta, self.device, self.dtype)
+        # Causal mask over [n, start_pos + n]; rows attend up to their own index.
+        total = start_pos + n
+        allowed = torch.arange(total, device=self.device).unsqueeze(0) <= (
+            start_pos + torch.arange(n, device=self.device)
+        ).unsqueeze(1)
+        mask = torch.zeros(n, total, device=self.device, dtype=self.dtype)
+        mask = mask.masked_fill(~allowed, torch.finfo(self.dtype).min)
+
+        for index, w in enumerate(self.blocks):
+            y = rms_norm(x, w["in_norm"], cfg.eps)
+            q = (y @ w["q"]).reshape(n, cfg.heads, hd)
+            k = (y @ w["k"]).reshape(n, cfg.kv_heads, hd)
+            v = (y @ w["v"]).reshape(n, cfg.kv_heads, hd)
+            q = apply_rope(rms_norm(q, w["q_norm"], cfg.eps), cos, sin)
+            k = apply_rope(rms_norm(k, w["k_norm"], cfg.eps), cos, sin)
+
+            past_k, past_v = state[index]
+            ks = torch.cat([past_k, k.transpose(0, 1)], dim=1)   # [kv, total, hd]
+            vs = torch.cat([past_v, v.transpose(0, 1)], dim=1)
+            state[index] = (ks, vs)
+
+            group = cfg.group
+            qg = q.reshape(n, cfg.kv_heads, group, hd)
+            scores = torch.einsum("nkgd,ktd->nkgt", qg, ks) / math.sqrt(hd)
+            scores = scores + mask[:, None, None, :]
+            probs = torch.softmax(scores.float(), dim=-1).to(self.dtype)
+            att = torch.einsum("nkgt,ktd->nkgd", probs, vs).reshape(n, cfg.heads * hd)
+            x = x + att @ w["o"]
+
+            y = rms_norm(x, w["post_norm"], cfg.eps)
+            gate = y @ w["gate"]
+            up = y @ w["up"]
+            x = x + (F.silu(gate) * up) @ w["down"]
+
+        self.layers_executed += len(self.blocks)
+        self.layer_tokens += len(self.blocks) * n
+        self.tokens_processed += n
+        return x
+
+    def edge_forward(self, embed, norm, head, token_ids: torch.Tensor) -> torch.Tensor:
+        """Embedding + final norm + LM head, used by the coordinator."""
+        hidden = embed[token_ids]
+        x = rms_norm(hidden, norm, self.cfg.eps)
+        return x.float() @ head.float().t()
+
+    def stats(self) -> dict:
+        return {
+            "layers": [self.start, self.end],
+            "layer_count": self.end - self.start,
+            "device": device_label(self.device),
+            "torch_device": self.device.type,
+            "dtype": str(self.dtype).replace("torch.", ""),
+            "layers_executed": self.layers_executed,
+            "layer_tokens": self.layer_tokens,
+            "tokens_processed": self.tokens_processed,
+            "active_sessions": self.session_count,
+        }

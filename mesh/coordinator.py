@@ -1,0 +1,472 @@
+"""Coordinator: owns the session, tokenizer, sampling and the layer pipeline.
+
+A coordinator is also a worker: nodes listed with ``"local": true`` execute their
+layer range in-process, so the requesting device contributes compute too.
+"""
+from __future__ import annotations
+
+import secrets
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from .protocol import Connection, RemoteError, connect, hello
+from .qwen3 import (BlockRunner, Qwen3Config, load_blocks, load_config, load_edges,
+                    resolve_device)
+
+
+class PlanError(ValueError):
+    pass
+
+
+@dataclass
+class NodeSpec:
+    name: str
+    host: str = "127.0.0.1"
+    port: int = 9100
+    token: str = ""
+    layers: tuple[int, int] | None = None
+    local: bool = False
+    device: str = "cpu"
+    dtype: str = "float32"
+    standby: bool = False
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> "NodeSpec":
+        layers = raw.get("layers")
+        if layers is not None:
+            layers = (int(layers[0]), int(layers[1]))
+        return cls(
+            name=str(raw["name"]),
+            host=str(raw.get("host", "127.0.0.1")),
+            port=int(raw.get("port", 9100)),
+            token=str(raw.get("token", "")),
+            layers=layers,
+            local=bool(raw.get("local", False)),
+            device=str(raw.get("device", "cpu")),
+            dtype=str(raw.get("dtype", "float32")),
+            standby=bool(raw.get("standby", False)),
+        )
+
+
+def plan_layers(cfg: Qwen3Config, weights: list[float]) -> list[tuple[int, int]]:
+    """Split every layer into contiguous ranges proportional to ``weights``."""
+    if not weights or any(w <= 0 for w in weights):
+        raise PlanError("weights must be positive")
+    total = sum(weights)
+    ranges, used = [], 0
+    for index, weight in enumerate(weights):
+        if index == len(weights) - 1:
+            end = cfg.layers
+        else:
+            end = used + max(1, int(round(cfg.layers * weight / total)))
+            end = min(end, cfg.layers - (len(weights) - index - 1))
+        ranges.append((used, end))
+        used = end
+    if used != cfg.layers:
+        raise PlanError("planner failed to cover all layers")
+    return ranges
+
+
+def session_id() -> str:
+    return uuid.uuid4().hex
+
+
+class Stage:
+    """One contiguous layer range, either in-process or on a remote peer."""
+
+    def __init__(self, spec: NodeSpec, layers: tuple[int, int], cfg: Qwen3Config):
+        self.spec = spec
+        self.layers = layers
+        self.cfg = cfg
+        self.runner: BlockRunner | None = None
+        self.conn: Connection | None = None
+        self.info: dict = {}
+        self.standby_conn: Connection | None = None
+        self.standby_spec: NodeSpec | None = None
+        self.recovered = 0
+        self.last_ms = 0.0
+
+    # -- lifecycle ----------------------------------------------------------
+    def open(self, model_dir) -> None:
+        if self.spec.local:
+            dtype = {"float32": torch.float32, "bfloat16": torch.bfloat16,
+                     "float16": torch.float16}[self.spec.dtype]
+            start, end = self.layers
+            blocks = load_blocks(model_dir, self.cfg, start, end, dtype=dtype,
+                                 device=self.spec.device)
+            self.runner = BlockRunner(self.cfg, blocks, start,
+                                      device=self.spec.device, dtype=dtype)
+            self.info = dict(self.runner.stats(), name=self.spec.name,
+                             transport="in-process")
+            return
+        self.conn = connect(self.spec.host, self.spec.port)
+        self.info = hello(self.conn, self.spec.token)
+        remote_layers = tuple(self.info.get("layers", ()))
+        if remote_layers != self.layers:
+            raise PlanError(
+                f"worker {self.spec.name} reports layers {remote_layers}, "
+                f"plan expects {self.layers}"
+            )
+        self.info["transport"] = "tcp"
+
+    def attach_standby(self, spec: NodeSpec, conn: Connection, info: dict) -> None:
+        self.standby_conn = conn
+        self.standby_spec = spec
+        self.info["standby"] = {"name": spec.name, "device": info.get("device"),
+                                "host": spec.host, "port": spec.port}
+
+    # -- execution ----------------------------------------------------------
+    def forward(self, session: str, start: int, x: torch.Tensor) -> torch.Tensor:
+        if self.runner is not None:
+            begin = time.perf_counter()
+            out = self.runner.forward(session, start, x)
+            self.last_ms = (time.perf_counter() - begin) * 1000.0
+            # The pipeline speaks CPU float32 activations; local Metal work
+            # happens inside the runner and the result comes back to the host.
+            return out.to("cpu")
+        if self.conn is None:
+            raise ConnectionError(f"stage {self.spec.name} is offline")
+        hidden = self.cfg.hidden
+        n = x.shape[0]
+        blob = np.ascontiguousarray(
+            x.detach().to("cpu", torch.float32).numpy(), dtype="<f4"
+        ).tobytes()
+        reply, payload = self.conn.request(
+            {"op": "forward", "session": session, "start": start, "n": n,
+             "dtype": "f4", "token": self.spec.token, "hidden": hidden}, blob)
+        if len(payload) != n * hidden * 4:
+            raise RemoteError(
+                f"{self.spec.name} returned {len(payload)} bytes, expected {n * hidden * 4}")
+        self.last_ms = float(reply.get("ms", 0.0))
+        array = np.frombuffer(payload, dtype="<f4").reshape(n, hidden)
+        return torch.from_numpy(array.copy())
+
+    def reset(self, session: str) -> None:
+        if self.runner is not None:
+            self.runner.reset(session)
+            return
+        if self.conn is None:
+            return
+        self.conn.request({"op": "reset", "session": session, "token": self.spec.token})
+
+    def worker_stats(self) -> dict:
+        if self.runner is not None:
+            return dict(self.runner.stats(), name=self.spec.name, transport="in-process")
+        if self.conn is None:
+            raise ConnectionError(f"stage {self.spec.name} is offline")
+        reply, _ = self.conn.request({"op": "stats", "session": "-", "token": self.spec.token})
+        return reply["stats"]
+
+    def alive(self) -> bool:
+        try:
+            self.worker_stats()
+            return True
+        except Exception:  # noqa: BLE001 - liveness probe treats any error as dead
+            return False
+
+    def failover(self) -> bool:
+        """Promote a standby replica holding the same layer range."""
+        if self.conn is not None:
+            self.conn.close()
+        if self.standby_conn is None or self.standby_spec is None:
+            self.conn = None
+            return False
+        self.spec = self.standby_spec
+        self.conn = self.standby_conn
+        self.standby_conn = None
+        self.standby_spec = None
+        self.recovered += 1
+        return True
+
+    def close(self) -> None:
+        for conn in (self.conn, self.standby_conn):
+            if conn is not None:
+                conn.close()
+        self.conn = None
+
+    def describe(self) -> dict:
+        return {
+            "name": self.spec.name,
+            "layers": list(self.layers),
+            "layer_count": self.layers[1] - self.layers[0],
+            "device": self.info.get("device", "unknown"),
+            "transport": self.info.get("transport", "tcp"),
+            "host": self.spec.host,
+            "port": self.spec.port,
+            "standby": self.info.get("standby"),
+            "recoveries": self.recovered,
+        }
+
+
+class Pipeline:
+    def __init__(self, cfg: Qwen3Config, stages: list[Stage]):
+        self.cfg = cfg
+        self.stages = stages
+
+    @classmethod
+    def from_spec(cls, model_dir: str | Path, nodes: list[NodeSpec]) -> "Pipeline":
+        cfg, _ = load_config(model_dir)
+        primary = sorted([n for n in nodes if not n.standby],
+                         key=lambda node: (node.layers or (1 << 30, 0))[0])
+        if not primary:
+            raise PlanError("no primary nodes")
+        stages, cursor = [], 0
+        for node in primary:
+            if node.layers is None:
+                raise PlanError(f"node {node.name} missing layer assignment")
+            start, end = node.layers
+            if start != cursor:
+                raise PlanError(f"layer gap/overlap at {start} (expected {cursor}) for {node.name}")
+            stages.append(Stage(node, (start, end), cfg))
+            cursor = end
+        if cursor != cfg.layers:
+            raise PlanError(f"plan covers {cursor} of {cfg.layers} layers")
+        pipeline = cls(cfg, stages)
+        for stage in stages:
+            stage.open(model_dir)
+        for node in nodes:
+            if not node.standby:
+                continue
+            target = next((s for s in stages if s.layers == node.layers), None)
+            if target is None:
+                raise PlanError(f"standby {node.name} has no matching primary range")
+            conn = connect(node.host, node.port)
+            info = hello(conn, node.token)
+            if tuple(info.get("layers", ())) != node.layers:
+                raise PlanError(f"standby {node.name} reports wrong layers")
+            target.attach_standby(node, conn, info)
+        return pipeline
+
+    def forward(self, session: str, start: int, x: torch.Tensor) -> torch.Tensor:
+        for stage in self.stages:
+            x = stage.forward(session, start, x)
+        return x
+
+    def reset(self, session: str) -> None:
+        for stage in self.stages:
+            try:
+                stage.reset(session)
+            except (RemoteError, ConnectionError, OSError):
+                pass
+
+    def recover(self) -> list[str]:
+        """Promote standbys for every dead stage. Returns the names of replaced peers."""
+        replaced = []
+        for stage in self.stages:
+            if stage.alive():
+                continue
+            name = stage.spec.name
+            if stage.failover():
+                replaced.append(f"{name}->{stage.spec.name}")
+        return replaced
+
+    def healthy(self) -> bool:
+        return all(stage.alive() for stage in self.stages)
+
+    def stats(self) -> list[dict]:
+        out = []
+        for stage in self.stages:
+            try:
+                data = stage.worker_stats()
+            except (RemoteError, ConnectionError, OSError) as exc:
+                data = {"name": stage.spec.name, "error": str(exc)}
+            data["recoveries"] = stage.recovered
+            data["last_ms"] = round(stage.last_ms, 3)
+            out.append(data)
+        return out
+
+    def plan(self) -> list[dict]:
+        return [stage.describe() for stage in self.stages]
+
+    def close(self) -> None:
+        for stage in self.stages:
+            stage.close()
+
+    @property
+    def total_layers(self) -> int:
+        return sum(end - start for start, end in (s.layers for s in self.stages))
+
+
+def sample(logits: torch.Tensor, temperature: float, top_p: float,
+           generator: torch.Generator | None = None) -> int:
+    logits = logits.float().flatten()
+    if temperature <= 0:
+        return int(torch.argmax(logits).item())
+    logits = logits / temperature
+    if 0 < top_p < 1:
+        ordered, index = torch.sort(logits, descending=True)
+        probs = torch.softmax(ordered, dim=-1)
+        cumulative = torch.cumsum(probs, dim=-1)
+        keep = cumulative - probs < top_p
+        keep[0] = True
+        filtered = torch.full_like(logits, float("-inf"))
+        filtered[index[keep]] = logits[index[keep]]
+        logits = filtered
+    probs = torch.softmax(logits, dim=-1)
+    return int(torch.multinomial(probs, 1, generator=generator).item())
+
+
+@dataclass
+class GenerationResult:
+    text: str
+    tokens: list[int]
+    prompt_tokens: int = 0
+    trace: list[dict] = field(default_factory=list)
+    prefill_ms: float = 0.0
+    decode_ms: float = 0.0
+    worker_stats: list[dict] = field(default_factory=list)
+    recovered: list[str] = field(default_factory=list)
+    session: str = ""
+
+    @property
+    def tokens_per_second(self) -> float:
+        generated = max(1, len(self.tokens) - self.prompt_tokens)
+        return generated / (self.decode_ms / 1000.0) if self.decode_ms else 0.0
+
+    def to_dict(self) -> dict:
+        return {
+            "text": self.text,
+            "tokens": self.tokens,
+            "prompt_tokens": self.prompt_tokens,
+            "generated_tokens": len(self.tokens) - self.prompt_tokens,
+            "prefill_ms": round(self.prefill_ms, 3),
+            "decode_ms": round(self.decode_ms, 3),
+            "tokens_per_second": round(self.tokens_per_second, 3),
+            "recovered": self.recovered,
+            "session": self.session,
+            "plan": self.worker_stats,
+            "trace": self.trace,
+        }
+
+
+class Coordinator:
+    def __init__(self, model_dir: str | Path, pipeline: Pipeline, device: str = "cpu",
+                 dtype=torch.float32):
+        self.model_dir = str(model_dir)
+        self.cfg = pipeline.cfg
+        self.pipeline = pipeline
+        self.device = resolve_device(device)
+        self.dtype = dtype
+        embed, norm, head = load_edges(model_dir, self.cfg, dtype=dtype, device=self.device)
+        self.embed, self.norm, self.head = embed, norm, head
+        from transformers import AutoTokenizer
+
+        self.tokenizer = AutoTokenizer.from_pretrained(self.model_dir)
+        self.eos_ids = set(self.tokenizer.all_special_ids)
+
+    # -- helpers ------------------------------------------------------------
+    def chat_ids(self, prompt: str, system: str | None = None,
+                 thinking: bool = False) -> list[int]:
+        messages = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        text = self.tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True, enable_thinking=thinking)
+        return self.tokenizer.encode(text, add_special_tokens=False)
+
+    def logits(self, hidden: torch.Tensor) -> torch.Tensor:
+        x = hidden.float()
+        normed = (x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.cfg.eps)) * self.norm.float()
+        return normed @ self.head.float().t()
+
+    # -- generation ---------------------------------------------------------
+    def generate(self, prompt: str, max_tokens: int = 32, temperature: float = 0.0,
+                 top_p: float = 0.9, seed: int | None = None, system: str | None = None,
+                 thinking: bool = False, on_token=None) -> GenerationResult:
+        ids = self.chat_ids(prompt, system=system, thinking=thinking)
+        return self.generate_ids(ids, max_tokens=max_tokens, temperature=temperature,
+                                 top_p=top_p, seed=seed, on_token=on_token)
+
+    def generate_ids(self, ids: list[int], max_tokens: int = 32, temperature: float = 0.0,
+                     top_p: float = 0.9, seed: int | None = None,
+                     on_token=None) -> GenerationResult:
+        if not ids:
+            raise ValueError("prompt must contain at least one token")
+        if len(ids) >= 4096:
+            raise ValueError("prompt too long")
+        generator = None
+        if temperature > 0:
+            generator = torch.Generator().manual_seed(
+                seed if seed is not None else secrets.randbits(32))
+        session = session_id()
+        tokens = list(ids)
+        trace: list[dict] = []
+        recovered: list[str] = []
+
+        prefill_begin = time.perf_counter()
+        hidden = self._forward(session, 0, tokens, tokens, recovered)
+        prefill_ms = (time.perf_counter() - prefill_begin) * 1000.0
+        position = len(tokens)
+        logits = self.logits(hidden[-1])
+
+        decode_begin = time.perf_counter()
+        produced = 0
+        while produced < max_tokens:
+            token = sample(logits, temperature, top_p, generator)
+            produced += 1
+            tokens.append(token)
+            text = self.tokenizer.decode([token], skip_special_tokens=True)
+            trace.append({
+                "position": position,
+                "token": token,
+                "text": text,
+                "stage_ms": [round(stage.last_ms, 3) for stage in self.pipeline.stages],
+                "layers": [list(stage.layers) for stage in self.pipeline.stages],
+                "workers": [stage.spec.name for stage in self.pipeline.stages],
+            })
+            if on_token is not None:
+                on_token(token, text)
+            if token in self.eos_ids or position + 1 >= 4096:
+                break
+            if produced >= max_tokens:
+                break
+            begin = time.perf_counter()
+            x = self.embed[token].reshape(1, -1).to(self.dtype)
+            hidden = self._forward(session, position, x, tokens[:-1], recovered)
+            logits = self.logits(hidden[-1])
+            position += 1
+            trace[-1]["roundtrip_ms"] = round((time.perf_counter() - begin) * 1000.0, 3)
+        decode_ms = (time.perf_counter() - decode_begin) * 1000.0
+
+        generated = tokens[len(ids):]
+        if generated and generated[-1] in self.eos_ids:
+            generated = generated[:-1]
+        text = self.tokenizer.decode(generated, skip_special_tokens=True)
+        return GenerationResult(
+            text=text, tokens=tokens, prompt_tokens=len(ids), trace=trace,
+            prefill_ms=prefill_ms, decode_ms=decode_ms,
+            worker_stats=self.pipeline.stats(), recovered=recovered, session=session,
+        )
+
+    def _forward(self, session, start, x, tokens_before, recovered, chunk=64):
+        """Pipeline call with standby failover + KV rebuild on worker loss."""
+        if isinstance(x, list):
+            index = torch.tensor(x, device=self.device)
+            hidden = self.embed.index_select(0, index).to(self.dtype)
+        else:
+            hidden = x
+        try:
+            return self.pipeline.forward(session, start, hidden)
+        except (RemoteError, ConnectionError, OSError, ValueError) as exc:
+            replaced = self.pipeline.recover()
+            if not replaced:
+                raise RuntimeError(
+                    f"worker lost and no standby replica available: {exc}") from exc
+            recovered.extend(replaced)
+            # KV state on the surviving/replacement peers is gone: rebuild the
+            # whole prefix through the new pipeline before retrying this step.
+            self._rebuild(session, tokens_before)
+            return self.pipeline.forward(session, start, hidden)
+
+    def _rebuild(self, session: str, prefix: list[int], chunk: int = 64) -> None:
+        self.pipeline.reset(session)
+        for offset in range(0, len(prefix), chunk):
+            piece = prefix[offset:offset + chunk]
+            index = torch.tensor(piece, device=self.device)
+            self.pipeline.forward(session, offset, self.embed.index_select(0, index).to(self.dtype))

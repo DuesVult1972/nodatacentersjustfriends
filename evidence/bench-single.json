@@ -1,0 +1,22 @@
+[
+  {
+    "device": "cpu",
+    "torch_device": "cpu",
+    "layers": 28,
+    "load_ms": 3048.7,
+    "mean_token_ms": 61.311,
+    "tokens_per_second": 16.31,
+    "min_ms": 41.132,
+    "max_ms": 86.059
+  },
+  {
+    "device": "mps",
+    "torch_device": "mps",
+    "layers": 28,
+    "load_ms": 4507.9,
+    "mean_token_ms": 35.813,
+    "tokens_per_second": 27.92,
+    "min_ms": 29.511,
+    "max_ms": 58.625
+  }
+]

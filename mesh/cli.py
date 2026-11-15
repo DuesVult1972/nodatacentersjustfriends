@@ -1,0 +1,331 @@
+"""Command line entry points: worker, cluster demo, verification."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import torch
+
+from .coordinator import Coordinator, NodeSpec, Pipeline, plan_layers
+from .qwen3 import load_config
+
+
+def native_roles(args) -> set[str]:
+    raw = getattr(args, "native", "") or ""
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def environment() -> dict:
+    import platform
+
+    info = {
+        "python": sys.version.split()[0],
+        "torch": torch.__version__,
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "mps_available": bool(torch.backends.mps.is_available()),
+        "cpu_count": os.cpu_count(),
+    }
+    if torch.backends.mps.is_available():
+        info["mps_device"] = "Apple Silicon GPU (Metal Performance Shaders)"
+    return info
+
+
+class WorkerProcess:
+    """A worker running in a separate OS process, which is what a remote device is."""
+
+    def __init__(self, name, model, layers, device, dtype="float32", threads=2):
+        self.name = name
+        self.token = secrets.token_urlsafe(24)
+        fd, ready = tempfile.mkstemp(prefix=f"mesh-{name}-", suffix=".json")
+        os.close(fd)
+        os.unlink(ready)
+        self.ready_file = Path(ready)
+        self.log = Path(ready).with_suffix(".log")
+        self._log_handle = open(self.log, "w")
+        cmd = [sys.executable, "-m", "mesh.worker",
+               "--model", str(model), "--layers", f"{layers[0]}:{layers[1]}",
+               "--device", device, "--dtype", dtype, "--threads", str(threads),
+               "--name", name, "--host", "127.0.0.1", "--port", "0",
+               "--token", self.token, "--ready-file", str(self.ready_file)]
+        env = dict(os.environ, PYTHONPATH=str(repo_root()))
+        self.proc = subprocess.Popen(cmd, stdout=self._log_handle,
+                                     stderr=subprocess.STDOUT, env=env)
+        self.port = self._await_ready()
+
+    def _await_ready(self, timeout=180.0) -> int:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.ready_file.exists():
+                try:
+                    return int(json.loads(self.ready_file.read_text())["port"])
+                except (json.JSONDecodeError, KeyError):
+                    pass
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"worker {self.name} exited: {self._tail()}")
+            time.sleep(0.05)
+        raise RuntimeError(f"worker {self.name} did not start: {self._tail()}")
+
+    def _tail(self, lines=15) -> str:
+        try:
+            return "\n".join(self.log.read_text().splitlines()[-lines:])
+        except OSError:
+            return "<no log>"
+
+    def spec(self, layers, **extra) -> NodeSpec:
+        return NodeSpec(name=self.name, host="127.0.0.1", port=self.port,
+                        token=self.token, layers=tuple(layers), **extra)
+
+    def stop(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+        self._log_handle.close()
+
+    def kill(self) -> None:
+        """Simulate a device losing power / leaving the network."""
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+
+
+class NativeWorkerProcess(WorkerProcess):
+    """A Swift + Metal worker (the code path shared with the iOS app)."""
+
+    def __init__(self, name, model, layers, binary=None, host="127.0.0.1"):
+        self.name = name
+        self.token = secrets.token_urlsafe(24)
+        fd, ready = tempfile.mkstemp(prefix=f"mesh-{name}-", suffix=".json")
+        os.close(fd)
+        os.unlink(ready)
+        self.ready_file = Path(ready)
+        self.log = Path(ready).with_suffix(".log")
+        self._log_handle = open(self.log, "w")
+        binary = str(binary or repo_root() / "swift/build/meshworker-swift")
+        if not Path(binary).exists():
+            raise SystemExit(
+                f"native worker binary missing at {binary}; run swift/build-macos.sh first")
+        cmd = [binary, "--model", str(model), "--layers", f"{layers[0]}:{layers[1]}",
+               "--host", host, "--port", "0", "--token", self.token,
+               "--name", name, "--ready-file", str(self.ready_file)]
+        self.proc = subprocess.Popen(cmd, stdout=self._log_handle,
+                                     stderr=subprocess.STDOUT)
+        self.port = self._await_ready()
+
+
+def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
+                  device_local="mps", device_remote="cpu", dtype="float32",
+                  standby: dict[str, WorkerProcess] | None = None,
+                  native: set[str] | None = None, native_binary: str | None = None):
+    """splits: {name: (start, end)} in pipeline order. `local` names the in-process node."""
+    cfg, _ = load_config(model)
+    nodes, processes = [], []
+    for name, (start, end) in splits.items():
+        if name == local:
+            nodes.append(NodeSpec(name=name, layers=(start, end), local=True,
+                                  device=device_local, dtype=dtype))
+        elif native and name in native:
+            proc = NativeWorkerProcess(name, model, (start, end), native_binary)
+            processes.append(proc)
+            nodes.append(proc.spec((start, end)))
+        else:
+            proc = WorkerProcess(name, model, (start, end), device_remote, dtype)
+            processes.append(proc)
+            nodes.append(proc.spec((start, end)))
+    for name, (start, end) in (standby or {}).items():
+        proc = standby[name] if isinstance(standby[name], WorkerProcess) else None
+        if proc is None:
+            if native and name in native:
+                proc = NativeWorkerProcess(name, model, (start, end), native_binary)
+            else:
+                proc = WorkerProcess(name, model, (start, end), device_remote, dtype)
+            processes.append(proc)
+        nodes.append(proc.spec((start, end), standby=True))
+    pipeline = Pipeline.from_spec(model, nodes)
+    return cfg, pipeline, processes
+
+
+def cmd_demo(args) -> int:
+    cfg, _ = load_config(args.model)
+    names = args.roles.split(",")
+    weights = [float(w) for w in args.weights.split(",")]
+    if len(names) != len(weights):
+        raise SystemExit("--roles and --weights must have the same length")
+    ranges = plan_layers(cfg, weights)
+    splits = {name: ranges[i] for i, name in enumerate(names)}
+
+    print(json.dumps({"event": "plan", "layers": cfg.layers, "splits": splits}), flush=True)
+    _, pipeline, processes = make_pipeline(args.model, splits, local=names[0],
+                                           device_local=args.local_device,
+                                           device_remote=args.remote_device,
+                                           dtype=args.dtype, native=native_roles(args),
+                                           native_binary=args.native_binary)
+    try:
+        coordinator = Coordinator(args.model, pipeline, device=args.coordinator_device,
+                                  dtype=getattr(torch, args.dtype))
+        print(json.dumps({"event": "connected", "plan": pipeline.plan(),
+                          "environment": environment()}), flush=True)
+        result = coordinator.generate(
+            args.prompt, max_tokens=args.max_tokens, temperature=args.temperature,
+            top_p=args.top_p, seed=args.seed,
+            on_token=None if args.quiet else (lambda tok, text: print(text, end="", flush=True)),
+        )
+        if not args.quiet:
+            print("\n", flush=True)
+        report = result.to_dict()
+        report["environment"] = environment()
+        report["splits"] = {k: list(v) for k, v in splits.items()}
+        report["prompt"] = args.prompt
+        print(json.dumps({"event": "result", "result": report}, indent=2))
+        if args.evidence:
+            path = Path(args.evidence)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(report, indent=2))
+            print(f"evidence written to {path}", file=sys.stderr)
+    finally:
+        for proc in processes:
+            proc.stop()
+        pipeline.close()
+    return 0
+
+
+def cmd_verify(args) -> int:
+    """Compare the distributed pipeline against a transformers oracle."""
+    from .reference import Reference
+
+    cfg, _ = load_config(args.model)
+    names = args.roles.split(",")
+    weights = [float(w) for w in args.weights.split(",")]
+    ranges = plan_layers(cfg, weights)
+    splits = {name: ranges[i] for i, name in enumerate(names)}
+
+    _, pipeline, processes = make_pipeline(args.model, splits, local=names[0],
+                                           device_local=args.local_device,
+                                           device_remote=args.remote_device,
+                                           dtype=args.dtype, native=native_roles(args),
+                                           native_binary=args.native_binary)
+    try:
+        coordinator = Coordinator(args.model, pipeline, device=args.coordinator_device,
+                                  dtype=getattr(torch, args.dtype))
+        ids = coordinator.chat_ids(args.prompt)
+        result = coordinator.generate_ids(ids, max_tokens=args.max_tokens, temperature=0.0)
+
+        reference = Reference(args.model, dtype=torch.float32)
+        ref_logits, ref_hidden = reference.prefill(ids)
+        ref_tokens = reference.greedy(ids, steps=args.max_tokens)
+
+        # Compare the pipeline's final hidden state (after the model's final norm)
+        # against the oracle for the whole prompt.
+        session = secrets.token_hex(8)
+        hidden = coordinator.embed.index_select(0, torch.tensor(ids)).float()
+        hidden = pipeline.forward(session, 0, hidden).float()
+        hidden = (hidden * torch.rsqrt(hidden.pow(2).mean(-1, keepdim=True)
+                                       + coordinator.cfg.eps)) * coordinator.norm.float()
+        hidden = hidden.numpy()
+
+        ours = result.tokens[len(ids):]
+        limit = min(len(ours), len(ref_tokens))
+        verdict = {
+            "prompt_tokens": len(ids),
+            "generated": len(ours),
+            "reference_generated": ref_tokens,
+            "distributed_generated": ours,
+            "tokens_match": ours[:limit] == ref_tokens[:limit],
+            "max_hidden_abs_diff": float(abs(hidden - ref_hidden).max()),
+            "max_hidden_rel_diff": float(
+                (abs(hidden - ref_hidden) / (abs(ref_hidden) + 1e-6)).max()),
+            "plan": pipeline.plan(),
+            "stats": pipeline.stats(),
+            "text": result.text,
+        }
+        print(json.dumps(verdict, indent=2))
+        if args.evidence:
+            path = Path(args.evidence)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(verdict, indent=2))
+        return 0 if verdict["tokens_match"] else 3
+    finally:
+        for proc in processes:
+            proc.stop()
+        pipeline.close()
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="mesh", description="Qwen3 peer-to-peer inference mesh")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    demo = sub.add_parser("demo", help="run a distributed generation on this machine")
+    demo.add_argument("--model", default="models/Qwen3-0.6B")
+    demo.add_argument("--prompt", default="Explain in two sentences why the sky is blue.")
+    demo.add_argument("--roles", default="mac,iphone,ipad")
+    demo.add_argument("--weights", default="2,1.2,1")
+    demo.add_argument("--local-device", default="mps", choices=["cpu", "mps"])
+    demo.add_argument("--remote-device", default="cpu", choices=["cpu", "mps"])
+    demo.add_argument("--coordinator-device", default="cpu", choices=["cpu", "mps"])
+    demo.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
+    demo.add_argument("--max-tokens", type=int, default=24)
+    demo.add_argument("--temperature", type=float, default=0.0)
+    demo.add_argument("--top-p", type=float, default=0.9)
+    demo.add_argument("--seed", type=int, default=None)
+    demo.add_argument("--native", default="", help="comma separated roles to run as Swift/Metal workers")
+    demo.add_argument("--native-binary", default=None)
+    demo.add_argument("--quiet", action="store_true")
+    demo.add_argument("--evidence")
+    demo.set_defaults(func=cmd_demo)
+
+    verify = sub.add_parser("verify", help="compare distributed output against transformers")
+    verify.add_argument("--model", default="models/Qwen3-0.6B")
+    verify.add_argument("--prompt", default="What is the capital of France?")
+    verify.add_argument("--roles", default="mac,iphone,ipad")
+    verify.add_argument("--weights", default="2,1.2,1")
+    verify.add_argument("--local-device", default="cpu", choices=["cpu", "mps"])
+    verify.add_argument("--remote-device", default="cpu", choices=["cpu", "mps"])
+    verify.add_argument("--coordinator-device", default="cpu", choices=["cpu", "mps"])
+    verify.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
+    verify.add_argument("--max-tokens", type=int, default=8)
+    verify.add_argument("--native", default="", help="comma separated roles to run as Swift/Metal workers")
+    verify.add_argument("--native-binary", default=None)
+    verify.add_argument("--evidence")
+    verify.set_defaults(func=cmd_verify)
+
+    fail = sub.add_parser("failover", help="kill a worker mid-generation and recover")
+    fail.add_argument("--model", default="models/Qwen3-0.6B")
+    fail.add_argument("--prompt", default="Name three primary colours.")
+    fail.add_argument("--roles", default="mac,iphone,ipad")
+    fail.add_argument("--weights", default="2,1.2,1")
+    fail.add_argument("--victim", default=None, help="worker to kill (default: second role)")
+    fail.add_argument("--kill-after", type=int, default=3)
+    fail.add_argument("--max-tokens", type=int, default=12)
+    fail.add_argument("--local-device", default="cpu", choices=["cpu", "mps"])
+    fail.add_argument("--remote-device", default="cpu", choices=["cpu", "mps"])
+    fail.add_argument("--coordinator-device", default="cpu", choices=["cpu", "mps"])
+    fail.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
+    fail.add_argument("--check-reference", action="store_true", default=True)
+    fail.add_argument("--quiet", action="store_true")
+    fail.add_argument("--evidence")
+
+    args = parser.parse_args(argv)
+    if args.command == "failover":
+        from .failover_demo import cmd_failover
+
+        return cmd_failover(args)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
