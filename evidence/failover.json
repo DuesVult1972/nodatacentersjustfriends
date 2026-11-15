@@ -50,6 +50,7 @@
       "host": "127.0.0.1",
       "port": 9100,
       "standby": null,
+      "replaced_from": null,
       "recoveries": 0
     },
     {
@@ -62,13 +63,9 @@
       "device": "cpu",
       "transport": "tcp",
       "host": "127.0.0.1",
-      "port": 51256,
-      "standby": {
-        "name": "iphone-replica",
-        "device": "cpu",
-        "host": "127.0.0.1",
-        "port": 51256
-      },
+      "port": 52019,
+      "standby": null,
+      "replaced_from": "iphone",
       "recoveries": 1
     },
     {
@@ -81,8 +78,9 @@
       "device": "cpu",
       "transport": "tcp",
       "host": "127.0.0.1",
-      "port": 51255,
+      "port": 52018,
       "standby": null,
+      "replaced_from": null,
       "recoveries": 0
     }
   ],
@@ -103,7 +101,11 @@
       "name": "mac",
       "transport": "in-process",
       "recoveries": 0,
-      "last_ms": 18.764
+      "last_ms": 16.74,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
     },
     {
       "layers": [
@@ -120,12 +122,16 @@
       "active_sessions": 1,
       "requests": 10,
       "sessions": {
-        "784bc75a06444d9b8b9394eec56ea347": 4560005376
+        "b79a8ea117a442ce99575df450bcdd5e": 4553615952
       },
       "name": "iphone-replica",
       "transport": "tcp",
       "recoveries": 1,
-      "last_ms": 10.33
+      "last_ms": 10.049,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
     },
     {
       "layers": [
@@ -142,16 +148,20 @@
       "active_sessions": 1,
       "requests": 14,
       "sessions": {
-        "784bc75a06444d9b8b9394eec56ea347": 4480755968
+        "b79a8ea117a442ce99575df450bcdd5e": 4522682960
       },
       "name": "ipad",
       "transport": "tcp",
       "recoveries": 0,
-      "last_ms": 9.475
+      "last_ms": 9.596,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
     }
   ],
-  "prefill_ms": 116.527,
-  "decode_ms": 766.826,
+  "prefill_ms": 115.376,
+  "decode_ms": 676.536,
   "environment": {
     "python": "3.13.14",
     "torch": "2.15.0",

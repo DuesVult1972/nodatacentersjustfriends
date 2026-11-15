@@ -33,8 +33,8 @@ Tools only, no full Xcode).
 ```
 single device, CPU, 28 layers           16.31 tok/s
 single device, Metal/MPS, 28 layers     27.92 tok/s
-3-way torch split (MPS + 2×CPU)         12.46 tok/s, prefill 203 ms
-3-way with Swift/Metal stage            19.8 tok/s
+3-way torch split (MPS + 2×CPU)         12.5–16.4 tok/s
+3-way with Swift/Metal stage            17.7–19.8 tok/s
 3-way with Swift/Metal int8 stage       26.7 tok/s
 Swift/Metal worker, 8 layers, fp32       6.45 ms/token (GPU attention, 1 sync/token)
 Swift/Metal worker, 8 layers, int8       3.14 ms/token

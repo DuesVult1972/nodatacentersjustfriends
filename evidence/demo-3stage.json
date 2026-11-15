@@ -59,11 +59,11 @@
   ],
   "prompt_tokens": 23,
   "generated_tokens": 32,
-  "prefill_ms": 202.847,
-  "decode_ms": 2567.833,
-  "tokens_per_second": 12.462,
+  "prefill_ms": 472.796,
+  "decode_ms": 1947.519,
+  "tokens_per_second": 16.431,
   "recovered": [],
-  "session": "22471996d2594315ad7975ac2017dba1",
+  "session": "ba90535548054b17a5a88733307bc91a",
   "plan": [
     {
       "layers": [
@@ -81,7 +81,11 @@
       "name": "mac",
       "transport": "in-process",
       "recoveries": 0,
-      "last_ms": 14.217
+      "last_ms": 8.946,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
     },
     {
       "layers": [
@@ -98,12 +102,16 @@
       "active_sessions": 1,
       "requests": 32,
       "sessions": {
-        "22471996d2594315ad7975ac2017dba1": 4514162944
+        "ba90535548054b17a5a88733307bc91a": 4525075024
       },
       "name": "iphone",
       "transport": "tcp",
       "recoveries": 0,
-      "last_ms": 19.426
+      "last_ms": 14.897,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
     },
     {
       "layers": [
@@ -120,12 +128,16 @@
       "active_sessions": 1,
       "requests": 32,
       "sessions": {
-        "22471996d2594315ad7975ac2017dba1": 4551043328
+        "ba90535548054b17a5a88733307bc91a": 4557580880
       },
       "name": "ipad",
       "transport": "tcp",
       "recoveries": 0,
-      "last_ms": 16.313
+      "last_ms": 13.62,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
     }
   ],
   "trace": [
@@ -134,9 +146,9 @@
       "token": 785,
       "text": "The",
       "stage_ms": [
-        56.893,
-        52.307,
-        57.334
+        160.835,
+        139.875,
+        118.368
       ],
       "layers": [
         [
@@ -157,16 +169,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 76.599
+      "roundtrip_ms": 61.185
     },
     {
       "position": 24,
       "token": 12884,
       "text": " sky",
       "stage_ms": [
-        16.279,
-        16.264,
-        14.99
+        8.538,
+        13.483,
+        11.755
       ],
       "layers": [
         [
@@ -187,16 +199,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 72.58
+      "roundtrip_ms": 61.414
     },
     {
       "position": 25,
       "token": 7952,
       "text": " appears",
       "stage_ms": [
-        12.613,
-        16.0,
-        13.923
+        7.425,
+        15.288,
+        14.251
       ],
       "layers": [
         [
@@ -217,16 +229,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 72.502
+      "roundtrip_ms": 62.069
     },
     {
       "position": 26,
       "token": 6303,
       "text": " blue",
       "stage_ms": [
-        11.42,
-        15.295,
-        14.226
+        9.114,
+        11.732,
+        12.809
       ],
       "layers": [
         [
@@ -247,16 +259,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 82.922
+      "roundtrip_ms": 55.138
     },
     {
       "position": 27,
       "token": 1576,
       "text": " because",
       "stage_ms": [
-        12.567,
-        21.09,
-        18.057
+        7.246,
+        13.199,
+        10.388
       ],
       "layers": [
         [
@@ -277,16 +289,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 77.323
+      "roundtrip_ms": 58.078
     },
     {
       "position": 28,
       "token": 315,
       "text": " of",
       "stage_ms": [
-        14.351,
-        19.898,
-        16.375
+        6.844,
+        14.439,
+        9.415
       ],
       "layers": [
         [
@@ -307,16 +319,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 82.253
+      "roundtrip_ms": 70.092
     },
     {
       "position": 29,
       "token": 279,
       "text": " the",
       "stage_ms": [
-        14.427,
-        19.187,
-        17.28
+        7.765,
+        15.525,
+        13.156
       ],
       "layers": [
         [
@@ -337,16 +349,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 88.001
+      "roundtrip_ms": 61.017
     },
     {
       "position": 30,
       "token": 1616,
       "text": " way",
       "stage_ms": [
-        22.01,
-        17.421,
-        16.308
+        7.111,
+        11.872,
+        11.66
       ],
       "layers": [
         [
@@ -367,16 +379,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 81.236
+      "roundtrip_ms": 58.194
     },
     {
       "position": 31,
       "token": 3100,
       "text": " light",
       "stage_ms": [
-        13.328,
-        21.451,
-        14.19
+        6.796,
+        12.229,
+        10.289
       ],
       "layers": [
         [
@@ -397,16 +409,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 84.169
+      "roundtrip_ms": 64.515
     },
     {
       "position": 32,
       "token": 83161,
       "text": " interacts",
       "stage_ms": [
-        16.94,
-        19.578,
-        17.224
+        12.877,
+        11.238,
+        10.783
       ],
       "layers": [
         [
@@ -427,16 +439,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 77.82
+      "roundtrip_ms": 60.503
     },
     {
       "position": 33,
       "token": 448,
       "text": " with",
       "stage_ms": [
-        14.092,
-        14.505,
-        13.857
+        6.218,
+        11.742,
+        11.779
       ],
       "layers": [
         [
@@ -457,16 +469,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 75.15
+      "roundtrip_ms": 59.76
     },
     {
       "position": 34,
       "token": 279,
       "text": " the",
       "stage_ms": [
-        11.51,
-        16.978,
-        13.107
+        5.93,
+        14.409,
+        13.411
       ],
       "layers": [
         [
@@ -487,16 +499,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 81.954
+      "roundtrip_ms": 58.025
     },
     {
       "position": 35,
       "token": 9237,
       "text": " Earth",
       "stage_ms": [
-        12.39,
-        18.278,
-        18.012
+        8.033,
+        12.578,
+        11.934
       ],
       "layers": [
         [
@@ -517,16 +529,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 111.331
+      "roundtrip_ms": 63.419
     },
     {
       "position": 36,
       "token": 594,
       "text": "'s",
       "stage_ms": [
-        14.0,
-        28.848,
-        33.376
+        8.652,
+        13.165,
+        11.908
       ],
       "layers": [
         [
@@ -547,16 +559,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 89.645
+      "roundtrip_ms": 60.58
     },
     {
       "position": 37,
       "token": 16566,
       "text": " atmosphere",
       "stage_ms": [
-        14.808,
-        19.242,
-        22.133
+        6.747,
+        14.673,
+        13.521
       ],
       "layers": [
         [
@@ -577,16 +589,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 105.436
+      "roundtrip_ms": 62.063
     },
     {
       "position": 38,
       "token": 13,
       "text": ".",
       "stage_ms": [
-        15.436,
-        26.07,
-        32.466
+        7.287,
+        15.401,
+        11.022
       ],
       "layers": [
         [
@@ -607,16 +619,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 72.885
+      "roundtrip_ms": 62.47
     },
     {
       "position": 39,
       "token": 10698,
       "text": " Short",
       "stage_ms": [
-        13.672,
-        16.937,
-        14.729
+        5.473,
+        13.225,
+        11.923
       ],
       "layers": [
         [
@@ -637,16 +649,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 77.006
+      "roundtrip_ms": 64.596
     },
     {
       "position": 40,
       "token": 92859,
       "text": " wavelengths",
       "stage_ms": [
-        13.044,
-        18.535,
-        14.462
+        8.744,
+        13.75,
+        12.311
       ],
       "layers": [
         [
@@ -667,16 +679,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 85.769
+      "roundtrip_ms": 58.395
     },
     {
       "position": 41,
       "token": 315,
       "text": " of",
       "stage_ms": [
-        13.258,
-        21.239,
-        19.346
+        6.372,
+        13.481,
+        10.575
       ],
       "layers": [
         [
@@ -697,16 +709,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 85.956
+      "roundtrip_ms": 63.077
     },
     {
       "position": 42,
       "token": 3100,
       "text": " light",
       "stage_ms": [
-        12.705,
-        23.763,
-        16.294
+        10.565,
+        12.196,
+        12.093
       ],
       "layers": [
         [
@@ -727,16 +739,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 88.049
+      "roundtrip_ms": 63.778
     },
     {
       "position": 43,
       "token": 11,
       "text": ",",
       "stage_ms": [
-        17.749,
-        21.91,
-        18.376
+        6.162,
+        13.946,
+        12.944
       ],
       "layers": [
         [
@@ -757,16 +769,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 93.309
+      "roundtrip_ms": 64.87
     },
     {
       "position": 44,
       "token": 1741,
       "text": " such",
       "stage_ms": [
-        14.165,
-        30.394,
-        16.084
+        8.383,
+        14.08,
+        12.374
       ],
       "layers": [
         [
@@ -787,16 +799,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 84.985
+      "roundtrip_ms": 60.146
     },
     {
       "position": 45,
       "token": 438,
       "text": " as",
       "stage_ms": [
-        16.128,
-        18.156,
-        16.502
+        6.245,
+        14.476,
+        11.416
       ],
       "layers": [
         [
@@ -817,16 +829,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 80.638
+      "roundtrip_ms": 60.867
     },
     {
       "position": 46,
       "token": 6303,
       "text": " blue",
       "stage_ms": [
-        15.441,
-        18.005,
-        15.478
+        8.594,
+        12.229,
+        12.297
       ],
       "layers": [
         [
@@ -847,16 +859,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 74.03
+      "roundtrip_ms": 60.89
     },
     {
       "position": 47,
       "token": 11,
       "text": ",",
       "stage_ms": [
-        12.752,
-        17.1,
-        16.489
+        6.537,
+        13.366,
+        11.952
       ],
       "layers": [
         [
@@ -877,16 +889,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 85.264
+      "roundtrip_ms": 60.526
     },
     {
       "position": 48,
       "token": 525,
       "text": " are",
       "stage_ms": [
-        15.572,
-        22.141,
-        17.355
+        6.288,
+        12.533,
+        12.91
       ],
       "layers": [
         [
@@ -907,16 +919,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 75.97
+      "roundtrip_ms": 71.819
     },
     {
       "position": 49,
       "token": 36967,
       "text": " scattered",
       "stage_ms": [
-        12.738,
-        18.667,
-        16.358
+        13.466,
+        13.555,
+        11.302
       ],
       "layers": [
         [
@@ -937,16 +949,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 76.575
+      "roundtrip_ms": 72.795
     },
     {
       "position": 50,
       "token": 803,
       "text": " more",
       "stage_ms": [
-        12.33,
-        18.816,
-        17.138
+        10.432,
+        14.488,
+        14.188
       ],
       "layers": [
         [
@@ -967,16 +979,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 79.094
+      "roundtrip_ms": 55.306
     },
     {
       "position": 51,
       "token": 29720,
       "text": " efficiently",
       "stage_ms": [
-        13.445,
-        18.375,
-        15.852
+        6.823,
+        12.432,
+        10.585
       ],
       "layers": [
         [
@@ -997,16 +1009,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 80.412
+      "roundtrip_ms": 66.938
     },
     {
       "position": 52,
       "token": 553,
       "text": " by",
       "stage_ms": [
-        12.877,
-        21.074,
-        18.221
+        8.995,
+        14.741,
+        11.658
       ],
       "layers": [
         [
@@ -1027,16 +1039,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 80.378
+      "roundtrip_ms": 69.274
     },
     {
       "position": 53,
       "token": 279,
       "text": " the",
       "stage_ms": [
-        18.504,
-        18.18,
-        14.408
+        8.034,
+        14.598,
+        13.493
       ],
       "layers": [
         [
@@ -1057,16 +1069,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 80.859
+      "roundtrip_ms": 70.185
     },
     {
       "position": 54,
       "token": 16566,
       "text": " atmosphere",
       "stage_ms": [
-        14.217,
-        19.426,
-        16.313
+        8.946,
+        14.897,
+        13.62
       ],
       "layers": [
         [

@@ -30,7 +30,7 @@
       "recoveries": 0
     },
     "iphone-replica": {
-      "verified_tokens": 1,
+      "verified_tokens": 21,
       "verify_max_rel_diff": 0.04762,
       "mismatches": 1,
       "recoveries": 1
@@ -55,6 +55,7 @@
       "host": "127.0.0.1",
       "port": 9100,
       "standby": null,
+      "replaced_from": null,
       "recoveries": 0
     },
     {
@@ -67,13 +68,9 @@
       "device": "cpu",
       "transport": "tcp",
       "host": "127.0.0.1",
-      "port": 51484,
-      "standby": {
-        "name": "iphone-replica",
-        "device": "cpu",
-        "host": "127.0.0.1",
-        "port": 51484
-      },
+      "port": 52026,
+      "standby": null,
+      "replaced_from": "iphone",
       "recoveries": 1
     },
     {
@@ -86,8 +83,9 @@
       "device": "cpu",
       "transport": "tcp",
       "host": "127.0.0.1",
-      "port": 51483,
+      "port": 52025,
       "standby": null,
+      "replaced_from": null,
       "recoveries": 0
     }
   ],

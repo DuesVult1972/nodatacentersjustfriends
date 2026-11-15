@@ -56,14 +56,16 @@ prompt ──tokenizer──> ids
 Each worker owns its layer range and its per-session KV cache; only one 1024-float
 residual stream crosses a hop, and no attention state ever leaves a device.
 
-Measured on this M3 MacBook Air (16 GB), Qwen3-0.6B, greedy decoding:
+Measured on this M3 MacBook Air (16 GB), Qwen3-0.6B, greedy decoding. Single
+runs; a fanless M3 Air varies ±20 % with thermal state, so ranges are given where
+several runs exist.
 
 | configuration | decode | notes |
 |---|---|---|
 | single device, CPU, 28 layers | 16.3 tok/s | |
 | single device, Metal/MPS, 28 layers | 27.9 tok/s | |
-| 3-way split, torch only (MPS + 2 CPU) | 12.5 tok/s | prefill 203 ms |
-| 3-way split, Mac MPS + Swift/Metal + CPU | 19.8 tok/s | Swift stage 5.7–13 ms |
+| 3-way split, torch only (MPS + 2 CPU) | 12.5–16.4 tok/s | prefill 203–490 ms |
+| 3-way split, Mac MPS + Swift/Metal + CPU | 17.7–19.8 tok/s | Swift stage 6–13 ms |
 | 3-way split, Swift stage int8 | 26.7 tok/s | Swift stage 2.7 ms |
 | Swift worker alone, 8 layers fp32 | 6.45 ms/token | GPU attention, 1 sync/token |
 | Swift worker alone, 8 layers int8 | 3.14 ms/token | 2× faster, 4× smaller |

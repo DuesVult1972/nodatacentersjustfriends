@@ -37,6 +37,7 @@
       "host": "127.0.0.1",
       "port": 9100,
       "standby": null,
+      "replaced_from": null,
       "recoveries": 0
     },
     {
@@ -49,8 +50,9 @@
       "device": "cpu",
       "transport": "tcp",
       "host": "127.0.0.1",
-      "port": 51246,
+      "port": 52005,
       "standby": null,
+      "replaced_from": null,
       "recoveries": 0
     },
     {
@@ -63,8 +65,9 @@
       "device": "cpu",
       "transport": "tcp",
       "host": "127.0.0.1",
-      "port": 51247,
+      "port": 52007,
       "standby": null,
+      "replaced_from": null,
       "recoveries": 0
     }
   ],
@@ -85,7 +88,11 @@
       "name": "mac",
       "transport": "in-process",
       "recoveries": 0,
-      "last_ms": 179.129
+      "last_ms": 226.586,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
     },
     {
       "layers": [
@@ -102,13 +109,17 @@
       "active_sessions": 2,
       "requests": 9,
       "sessions": {
-        "a8e5cdaf8ec443d8a057082c9a81ce8f": 4520536320,
-        "de88c1c56d734cdc": 4520536320
+        "5f5e545b218f41d9a5a32b25cd841551": 4555336272,
+        "addb8b9201f852e0": 4555336272
       },
       "name": "iphone",
       "transport": "tcp",
       "recoveries": 0,
-      "last_ms": 119.354
+      "last_ms": 117.045,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
     },
     {
       "layers": [
@@ -125,13 +136,17 @@
       "active_sessions": 2,
       "requests": 9,
       "sessions": {
-        "a8e5cdaf8ec443d8a057082c9a81ce8f": 4516587776,
-        "de88c1c56d734cdc": 4516587776
+        "5f5e545b218f41d9a5a32b25cd841551": 4516407888,
+        "addb8b9201f852e0": 4516407888
       },
       "name": "ipad",
       "transport": "tcp",
       "recoveries": 0,
-      "last_ms": 122.679
+      "last_ms": 100.255,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
     }
   ],
   "text": "The capital of France is **Paris**"
