@@ -9,6 +9,12 @@ install:
 web:
 	$(PY) -m mesh.cli web --nodes nodes.json
 
+web-lan:
+	$(PY) -m mesh.cli web --nodes nodes.json --host 0.0.0.0
+
+link:
+	$(PY) -m mesh.cli link --airdrop
+
 ios-check:
 	./scripts/ios-preflight.sh
 

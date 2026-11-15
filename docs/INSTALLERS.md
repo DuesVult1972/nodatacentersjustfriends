@@ -81,6 +81,21 @@ The app also needs the model files copied into its Documents folder
 (Finder → device → Files → Mesh Worker); bundling 1.5 GB inside the app is possible
 but slow to install.
 
+## Sending the link to a phone
+
+```bash
+python -m mesh.cli web --host 0.0.0.0 --port 8765   # bind every interface
+python -m mesh.cli link --airdrop                   # URL + Desktop .webloc, revealed in Finder
+```
+
+`--host 127.0.0.1` (the default) is unreachable from a phone. `link` refuses to
+claim success unless the port is actually open on that address, and it writes
+`~/Desktop/Qwen Mesh.webloc`, which AirDrop hands to an iPhone or iPad as a link.
+The page it points at is the 28-layer GPU self-test, so opening the link measures
+the device.
+
+The web UI has no password: keep it on your own network.
+
 ## What will actually fit on four devices
 
 Today only the MacBook can compute, so the real capacity is ~12 GB:

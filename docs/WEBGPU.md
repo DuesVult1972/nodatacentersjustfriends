@@ -10,8 +10,11 @@ exceed the tab's memory limit. Those are the constraints to design around, not b
 
 ## What was verified here
 
-`python -m mesh.cli web --port 8765`, then open `http://<your-ip>:8765/probe` on any
-device. The page tests WebGPU, the largest storage buffer it can allocate, and a
+`python -m mesh.cli web --host 0.0.0.0 --port 8765`, then open
+`http://<your-ip>:8765/probe` on any device. `python -m mesh.cli link --airdrop`
+prints that address, checks it is reachable, and puts a Safari link file on your
+Desktop you can AirDrop to a phone. Both devices must be on the same Wi-Fi, and the
+Mac has to stay awake. The page tests WebGPU, the largest storage buffer it can allocate, and a
 float32 matvec against a JavaScript reference.
 
 On this Mac (Chrome 157, M3, headless):

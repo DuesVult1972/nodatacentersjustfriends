@@ -541,6 +541,14 @@ def main(argv=None) -> int:
     doctor.add_argument("--evidence")
     doctor.set_defaults(func=cmd_doctor)
 
+    link = sub.add_parser("link", help="print a LAN link (and .webloc) for a phone")
+    link.add_argument("--port", type=int, default=8765)
+    link.add_argument("--path", default="/gpu/selftest?start=0&end=28")
+    link.add_argument("--out", default=None)
+    link.add_argument("--airdrop", action="store_true")
+    link.add_argument("--json", action="store_true")
+    link.set_defaults(func=None)
+
     web = sub.add_parser("web", help="browser chat UI over a cluster")
     web.add_argument("--nodes", default=None, help="nodes.json (omit for a local-only model)")
     web.add_argument("--model", default="models/Qwen3-0.6B")
@@ -576,6 +584,13 @@ def main(argv=None) -> int:
     chat.set_defaults(func=cmd_chat)
 
     args = parser.parse_args(argv)
+    if args.command == "link":
+        from .link import main as link_main
+
+        return link_main(["--port", str(args.port), "--path", args.path]
+                         + (["--out", args.out] if args.out else [])
+                         + (["--airdrop"] if args.airdrop else [])
+                         + (["--json"] if args.json else []))
     if args.command == "plan":
         from .capacity import main as capacity_main
 

@@ -249,8 +249,12 @@ def serve(coordinator, model_id: str, plan: list[dict], host: str = "127.0.0.1",
     Handler.hidden = hidden
     Handler.plan = plan
     server = ThreadingHTTPServer((host, port), Handler)
-    print(json.dumps({"event": "web_ready", "url": f"http://{host}:{port}",
-                      "model": model_id}), flush=True)
+    info = {"event": "web_ready", "url": f"http://{host}:{port}", "model": model_id}
+    if host in ("0.0.0.0", "::", ""):
+        from .link import lan_addresses
+
+        info["lan_urls"] = [f"http://{address}:{port}" for address in lan_addresses()]
+    print(json.dumps(info), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
