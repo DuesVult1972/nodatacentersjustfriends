@@ -82,11 +82,53 @@ def build_link(host: str, port: int, path: str = DEFAULT_PATH,
     return f"{scheme}://{host}:{port}{path}"
 
 
+def _worker_link(args) -> int:
+    """Build the link for a running `mesh host` (it writes host.json)."""
+    import json
+
+    info_path = Path("host.json")
+    if not info_path.exists():
+        print("No host.json — start the host first:\n"
+              "  python -m mesh.cli host --tls --check", file=sys.stderr)
+        return 1
+    info = json.loads(info_path.read_text())
+    url = info.get("url")
+    if not url:
+        print("host.json has no url", file=sys.stderr)
+        return 1
+    host = url.split("//")[1].split("/")[0].split(":")[0]
+    port = int(url.rsplit(":", 1)[1].split("/")[0])
+    listening = port_open(host, port)
+    out = Path(args.out) if args.out else Path.home() / "Desktop" / "Qwen Mesh Worker.webloc"
+    write_webloc(out, url)
+    if args.json:
+        print(json.dumps({"url": url, "listening": listening, "webloc": str(out),
+                          "layers": info.get("layers")}))
+    else:
+        print()
+        print(f"  worker page:         {url}")
+        print(f"  link file (AirDrop): {out}")
+        print(f"  layers this device runs: {info.get('layers')}")
+        print()
+        if listening:
+            print("  Host is running.")
+        else:
+            print("  The host is NOT listening — start it with:")
+            print("    python -m mesh.cli host --tls --check")
+        print("  Open the link on the device, press 'Start contributing', and accept")
+        print("  the certificate warning once. Keep the tab in the foreground.")
+    if args.airdrop:
+        subprocess.run(["open", "-R", str(out)], check=False)
+    return 0 if listening else 2
+
+
 def main(argv=None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(description="Make a link for a phone or tablet")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--worker", action="store_true",
+                        help="link to the /worker page of a running `mesh host`")
     parser.add_argument("--path", default=DEFAULT_PATH,
                         help="page to open (default: the 28-layer GPU self-test)")
     parser.add_argument("--out", default=None, help="where to write the .webloc")
@@ -98,6 +140,9 @@ def main(argv=None) -> int:
     parser.add_argument("--no-https", dest="https", action="store_false",
                         help="force an http:// link")
     args = parser.parse_args(argv)
+
+    if args.worker:
+        return _worker_link(args)
 
     addresses = lan_addresses()
     if not addresses:

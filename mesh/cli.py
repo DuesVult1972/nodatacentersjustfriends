@@ -557,6 +557,8 @@ def main(argv=None) -> int:
     link.add_argument("--path", default="/gpu/selftest?start=0&end=28")
     link.add_argument("--out", default=None)
     link.add_argument("--airdrop", action="store_true")
+    link.add_argument("--worker", action="store_true",
+                      help="link to the /worker page of a running `mesh host`")
     link.add_argument("--json", action="store_true")
     link.set_defaults(func=None)
 
@@ -610,6 +612,7 @@ def main(argv=None) -> int:
         from .link import main as link_main
 
         return link_main(["--port", str(args.port), "--path", args.path]
+                         + (["--worker"] if args.worker else [])
                          + (["--out", args.out] if args.out else [])
                          + (["--airdrop"] if args.airdrop else [])
                          + (["--json"] if args.json else []))

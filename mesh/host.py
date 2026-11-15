@@ -197,9 +197,13 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
     threading.Thread(target=server.serve_forever, daemon=True).start()
     addresses = lan_addresses() or ["127.0.0.1"]
     links = [f"{scheme}://{a}:{port}" for a in addresses]
+    worker_url = f"{links[0]}/worker?token={token}&name=device"
     print(json.dumps({"event": "host_ready", "urls": links, "layers": list(layers),
-                      "worker_page": f"{links[0]}/worker?token={token}&name=device",
-                      "tls": tls}), flush=True)
+                      "worker_page": worker_url, "tls": tls}), flush=True)
+    # Record the details so `mesh link --worker` can build an AirDrop-able file.
+    Path("host.json").write_text(json.dumps(
+        {"url": worker_url, "token": token, "port": port, "layers": list(layers),
+         "tls": tls, "urls": links}, indent=2) + "\n")
 
     if not check:
         try:
@@ -239,7 +243,16 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
         Path("evidence/wire-parity.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps({"event": "wire_parity", "report": report}), flush=True)
         ok = report["quantized"]["relative_l2"] < 1e-3
-        state.done.set()
+        print(json.dumps({"event": "check_done", "ok": ok,
+                          "note": "keeping the worker connected; reload the page to "
+                                  "re-run, Ctrl-C to stop"}), flush=True)
+        # Keep serving so the AirDropped link stays useful; the device stays
+        # connected and idle instead of being dropped after one probe.
+        try:
+            while True:
+                threading.Event().wait(1.0)
+        except KeyboardInterrupt:
+            return 0
         return 0 if ok else 1
     except Exception as exc:  # noqa: BLE001 - report the failure
         print(json.dumps({"event": "check_failed", "error": str(exc)}), flush=True)

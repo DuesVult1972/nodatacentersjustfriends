@@ -11,3 +11,4 @@ Start-Worker.bat
 install.log
 shards/
 certs/
+host.json
