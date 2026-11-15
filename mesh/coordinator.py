@@ -44,6 +44,8 @@ class NodeSpec:
     standby: bool = False
     latency_ms: float = 0.0
     model_id: str = "default"
+    weight: float = 1.0
+    memory_gb: float = 0.0
 
     @classmethod
     def from_dict(cls, raw: dict) -> "NodeSpec":
@@ -62,6 +64,8 @@ class NodeSpec:
             standby=bool(raw.get("standby", False)),
             latency_ms=float(raw.get("latency_ms", 0.0)),
             model_id=str(raw.get("model_id", "default")),
+            weight=float(raw.get("weight", 1.0)),
+            memory_gb=float(raw.get("memory_gb", 0.0)),
         )
 
 

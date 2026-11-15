@@ -26,7 +26,7 @@ python3.13 -m venv .venv
 
 make demo                                # 3-way split: Mac Metal + 2 TCP workers
 make verify                              # compare against transformers
-make test                                # 33 tests
+make test                                # 40 tests
 ```
 
 Five demonstrable behaviours:
@@ -38,6 +38,24 @@ PYTHONPATH=. ./.venv/bin/python -m mesh.cli failover --kill-after 4     # kill a
 PYTHONPATH=. ./.venv/bin/python -m mesh.cli cheat                       # catch a lying peer
 PYTHONPATH=. ./.venv/bin/python -m mesh.cli demo --native iphone --native-quantize int8
 ```
+
+## MVP over the internet (your devices + friends)
+
+```bash
+# on each friend's machine
+python -m mesh.worker --model models/Qwen3-0.6B --layers 13:28 --device cuda \
+  --name alex-pc --host 0.0.0.0 --port 9101 --token '<long-random>' --model-id qwen3-0.6b
+
+# on yours
+python -m mesh.cli doctor --nodes nodes.json     # reachability, layers, RTT, per-stage ms
+python -m mesh.cli chat   --nodes nodes.json --prompt "Hello"
+```
+
+`nodes.json` assigns layers by peer weight, checks each peer's memory budget and
+rejects gaps, short tokens and misconfigured ranges before anything runs. Reaching
+a home PC means Tailscale (recommended: encrypted, no port forwarding), a port
+forward plus TLS, or nothing — there is no relay yet. Full runbook, expectations
+per RTT and the operational gotchas: [docs/MVP.md](docs/MVP.md).
 
 ## Pipeline
 
@@ -137,7 +155,7 @@ swift/
   build-macos.sh  builds the macOS worker with Command Line Tools only
   ios/            SwiftUI app, Info.plist, XcodeGen project (generated, not built)
 tests/            protocol, block, distributed and native Metal tests
-docs/             PROTOCOL.md, STATUS.md, AUDIT.md, IOS-BUILD.md, SPECULATION.md, PODS.md
+docs/             PROTOCOL.md, STATUS.md, AUDIT.md, IOS-BUILD.md, SPECULATION.md, PODS.md, MVP.md
 evidence/         machine-readable results for every number above
 ```
 

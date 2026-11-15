@@ -75,6 +75,7 @@ class WorkerService:
             name=self.name,
             protocol=PROTO_VERSION,
             transport="tcp",
+            hidden=first.cfg.hidden,
             max_context=first.max_context,
             max_sessions=first.max_sessions,
             pid=__import__("os").getpid(),

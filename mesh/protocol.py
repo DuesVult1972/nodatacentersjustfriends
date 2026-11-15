@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import socket
+import ssl
 import struct
 
 PROTO_VERSION = 1
@@ -100,11 +101,32 @@ class Connection:
             pass
 
 
-def connect(host: str, port: int, timeout: float = 10.0) -> Connection:
+# Process-wide client TLS context, set by the CLI from --tls-ca/--tls-insecure.
+DEFAULT_TLS: ssl.SSLContext | None = None
+
+
+def connect(host: str, port: int, timeout: float = 10.0,
+            tls: ssl.SSLContext | None = None) -> Connection:
+    tls = tls or DEFAULT_TLS
     sock = socket.create_connection((host, port), timeout=timeout)
     sock.settimeout(timeout)
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    if tls is not None:
+        sock = tls.wrap_socket(sock, server_hostname=host)
     return Connection(sock, f"{host}:{port}")
+
+
+def client_tls(ca_file: str | None = None, insecure: bool = False) -> ssl.SSLContext:
+    """Client side TLS. `insecure` skips verification (self-signed, MVP only)."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    if insecure:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    elif ca_file:
+        context.load_verify_locations(ca_file)
+    else:
+        context.load_default_certs()
+    return context
 
 
 def hello(conn: Connection, token: str) -> dict:

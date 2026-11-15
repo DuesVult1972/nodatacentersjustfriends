@@ -24,6 +24,10 @@ Tools only, no full Xcode).
 | Shadow verification against a replica, peer quarantine, KV rebuild | `evidence/cheat.json`, `test_lying_worker_is_quarantined` |
 | Double failure aborts instead of returning corrupt text | `test_double_failure_aborts_instead_of_corrupting` |
 | int8 weight-only quantization with per-row scales | `--native-quantize int8`, `scripts/quant_error.py` |
+| `nodes.json` cluster file: weight-based layer assignment, memory budget, gap/token validation | `tests/test_cluster.py`, `docs/MVP.md` |
+| `mesh doctor`: reachability, model/layer verification, RTT and per-stage forward timing | `mesh/cli.py doctor`, `scripts/cluster_smoke.py` |
+| `mesh chat --nodes`: serve a prompt through a configured cluster | `scripts/cluster_smoke.py` |
+| TLS client (`--tls-ca` / `--tls-insecure`) to match the worker's TLS server | `mesh/protocol.py client_tls` |
 | Model identity on the wire; one worker hosts shards of several models | `test_one_worker_hosts_shards_of_two_models`, `docs/PODS.md` |
 | Protocol `truncate` op (KV rollback) in Python and Swift workers | `test_truncate_rolls_back_kv_exactly`, `tests/test_native.py` |
 | WAN latency injection per hop | `--latency-ms`, `test_latency_injection_does_not_change_tokens` |

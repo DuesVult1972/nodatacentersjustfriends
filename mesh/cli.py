@@ -11,6 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from .coordinator import Coordinator, NodeSpec, Pipeline, plan_layers
@@ -176,6 +177,116 @@ def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
             proc.stop()
         raise
     return cfg, pipeline, processes
+
+
+def _apply_tls(args) -> None:
+    from . import protocol
+
+    ca = getattr(args, "tls_ca", None)
+    insecure = getattr(args, "tls_insecure", False)
+    if ca or insecure:
+        protocol.DEFAULT_TLS = protocol.client_tls(ca, insecure)
+
+
+def cmd_doctor(args) -> int:
+    """Check reachability, model identity and per-stage latency before serving."""
+    from .cluster import load_cluster
+    from .protocol import connect, hello
+
+    _apply_tls(args)
+    cluster, cfg = load_cluster(args.nodes)
+    print(json.dumps({"event": "plan", "model": cluster.model_id,
+                      "nodes": cluster.describe()}, indent=2))
+    rows = []
+    for node in cluster.nodes:
+        row = {"name": node.name, "layers": list(node.layers), "local": node.local,
+               "device": node.device}
+        if node.local:
+            row.update(status="local", rtt_ms=None, forward_ms=None)
+            rows.append(row)
+            continue
+        try:
+            begin = time.perf_counter()
+            conn = connect(node.host, node.port, timeout=args.timeout)
+            info = hello(conn, node.token)
+            row["rtt_ms"] = round((time.perf_counter() - begin) * 1000, 2)
+            hosted = info.get("models", {})
+            if hosted and cluster.model_id not in hosted:
+                raise RuntimeError(f"does not host {cluster.model_id} (has {sorted(hosted)})")
+            reported = (hosted[cluster.model_id]["layers"] if hosted
+                        else info.get("layers"))
+            if list(reported) != list(node.layers):
+                raise RuntimeError(f"reports layers {reported}, plan says {node.layers}")
+            hidden = int(info.get("hidden", cfg.hidden))
+            probe = np.zeros((1, hidden), dtype="<f4").tobytes()
+            samples = []
+            for _ in range(2):
+                start = time.perf_counter()
+                conn.request({"op": "forward", "session": "doctor", "start": 0, "n": 1,
+                              "token": node.token, "model": cluster.model_id}, probe)
+                samples.append((time.perf_counter() - start) * 1000)
+                conn.request({"op": "reset", "session": "doctor", "token": node.token,
+                              "model": cluster.model_id})
+            row["forward_ms"] = round(min(samples), 2)
+            row["status"] = "ok"
+            conn.close()
+        except Exception as exc:  # noqa: BLE001 - the doctor reports, never raises
+            row["status"] = f"FAILED: {exc}"
+        rows.append(row)
+
+    print()
+    print("| node | layers | device | rtt | forward | status |")
+    print("|---|---|---|---|---|---|")
+    for row in rows:
+        rtt = f"{row['rtt_ms']} ms" if row.get("rtt_ms") is not None else "—"
+        fwd = f"{row['forward_ms']} ms" if row.get("forward_ms") is not None else "—"
+        print(f"| {row['name']} | {row['layers'][0]}:{row['layers'][1]} | {row['device']} "
+              f"| {rtt} | {fwd} | {row['status']} |")
+
+    remote = [r for r in rows if not r["local"] and r.get("forward_ms")]
+    if remote:
+        total = sum(r["forward_ms"] for r in remote)
+        hops = len(remote)
+        print()
+        print(f"Estimated per-token cost: {total:.1f} ms compute + {hops} hops. "
+              f"At 25 ms/hop the pipeline floor is {total + hops*25:.0f} ms "
+              f"({1000/(total + hops*25):.1f} tok/s).")
+    bad = [r for r in rows if str(r["status"]).startswith("FAILED")]
+    if args.evidence:
+        Path(args.evidence).write_text(json.dumps({"plan": cluster.describe(),
+                                                  "rows": rows}, indent=2))
+    return 1 if bad else 0
+
+
+def cmd_chat(args) -> int:
+    """Serve one prompt through a cluster described by nodes.json."""
+    from .cluster import load_cluster
+    from .coordinator import Pipeline
+    from .qwen3 import load_config
+
+    _apply_tls(args)
+    cluster, cfg = load_cluster(args.nodes)
+    pipeline = Pipeline.from_spec(cluster.model_path, cluster.nodes)
+    try:
+        coordinator = Coordinator(cluster.model_path, pipeline,
+                                  device=args.coordinator_device or cluster.coordinator_device,
+                                  dtype=getattr(torch, cluster.dtype), draft_layers=0)
+        result = coordinator.generate(
+            args.prompt, max_tokens=args.max_tokens, temperature=args.temperature,
+            on_token=None if args.quiet else (lambda t, text: print(text, end="", flush=True)))
+        if not args.quiet:
+            print(flush=True)
+        report = result.to_dict()
+        report["cluster"] = cluster.describe()
+        print(json.dumps({"event": "result", "text": result.text,
+                          "tokens_per_second": report["tokens_per_second"],
+                          "prompt_tokens": report["prompt_tokens"],
+                          "generated_tokens": report["generated_tokens"]}))
+        if args.evidence:
+            Path(args.evidence).write_text(json.dumps(report, indent=2))
+    finally:
+        pipeline.close()
+    return 0
 
 
 def cmd_demo(args) -> int:
@@ -380,6 +491,26 @@ def main(argv=None) -> int:
     cheat.add_argument("--check-reference", action="store_true", default=True)
     cheat.add_argument("--quiet", action="store_true")
     cheat.add_argument("--evidence")
+
+    doctor = sub.add_parser("doctor", help="check a nodes.json cluster before serving")
+    doctor.add_argument("--nodes", required=True)
+    doctor.add_argument("--timeout", type=float, default=10.0)
+    doctor.add_argument("--tls-ca")
+    doctor.add_argument("--tls-insecure", action="store_true")
+    doctor.add_argument("--evidence")
+    doctor.set_defaults(func=cmd_doctor)
+
+    chat = sub.add_parser("chat", help="serve a prompt through a nodes.json cluster")
+    chat.add_argument("--nodes", required=True)
+    chat.add_argument("--prompt", default="Explain what a peer-to-peer inference pod is.")
+    chat.add_argument("--max-tokens", type=int, default=32)
+    chat.add_argument("--temperature", type=float, default=0.0)
+    chat.add_argument("--coordinator-device", default=None, choices=["cpu", "mps"])
+    chat.add_argument("--tls-ca")
+    chat.add_argument("--tls-insecure", action="store_true")
+    chat.add_argument("--quiet", action="store_true")
+    chat.add_argument("--evidence")
+    chat.set_defaults(func=cmd_chat)
 
     args = parser.parse_args(argv)
     if args.command == "cheat":

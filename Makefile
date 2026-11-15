@@ -32,6 +32,14 @@ bench:
 latency:
 	$(PY) scripts/latency_matrix.py
 
+NODES ?= nodes.json
+
+doctor:
+	$(PY) -m mesh.cli doctor --nodes $(NODES)
+
+chat:
+	$(PY) -m mesh.cli chat --nodes $(NODES)
+
 spec:
 	$(PY) -m mesh.cli demo --draft-layers 24 --speculate-k 4 --max-tokens 24
 
