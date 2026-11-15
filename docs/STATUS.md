@@ -24,6 +24,7 @@ Tools only, no full Xcode).
 | Shadow verification against a replica, peer quarantine, KV rebuild | `evidence/cheat.json`, `test_lying_worker_is_quarantined` |
 | Double failure aborts instead of returning corrupt text | `test_double_failure_aborts_instead_of_corrupting` |
 | int8 weight-only quantization with per-row scales | `--native-quantize int8`, `scripts/quant_error.py` |
+| Model identity on the wire; one worker hosts shards of several models | `test_one_worker_hosts_shards_of_two_models`, `docs/PODS.md` |
 | Protocol `truncate` op (KV rollback) in Python and Swift workers | `test_truncate_rolls_back_kv_exactly`, `tests/test_native.py` |
 | WAN latency injection per hop | `--latency-ms`, `test_latency_injection_does_not_change_tokens` |
 | Speculative decoding with distributed KV rollback; exact, but a measured loss here | `docs/SPECULATION.md`, `evidence/latency-matrix.json` |
@@ -63,6 +64,8 @@ devices that contention does not exist.
 
 * Automatic discovery/pairing (mDNS, QR codes); hosts, ports, tokens and layer
   ranges are configured explicitly.
+* Placement planner, shard distribution/swarms, per-model routing and eviction —
+  the control plane for serving many models (see `docs/PODS.md`).
 * Quantization beyond weight-only int8: no calibration/outlier handling (hence the
   ~33-token divergence), no activation quantization, no int4. Full fp32 is still
   the default: ~2.4 GB total, ~62 MB per layer, more than a phone should hold.

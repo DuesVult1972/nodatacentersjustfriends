@@ -43,6 +43,7 @@ class NodeSpec:
     dtype: str = "float32"
     standby: bool = False
     latency_ms: float = 0.0
+    model_id: str = "default"
 
     @classmethod
     def from_dict(cls, raw: dict) -> "NodeSpec":
@@ -60,6 +61,7 @@ class NodeSpec:
             dtype=str(raw.get("dtype", "float32")),
             standby=bool(raw.get("standby", False)),
             latency_ms=float(raw.get("latency_ms", 0.0)),
+            model_id=str(raw.get("model_id", "default")),
         )
 
 
@@ -122,7 +124,15 @@ class Stage:
             return
         self.conn = connect(self.spec.host, self.spec.port)
         self.info = hello(self.conn, self.spec.token)
-        remote_layers = tuple(self.info.get("layers", ()))
+        hosted = self.info.get("models", {})
+        if hosted and self.spec.model_id not in hosted:
+            raise PlanError(
+                f"worker {self.spec.name} does not host model {self.spec.model_id!r} "
+                f"(has {sorted(hosted)})")
+        if hosted:
+            remote_layers = tuple(hosted[self.spec.model_id].get("layers", ()))
+        else:
+            remote_layers = tuple(self.info.get("layers", ()))
         if remote_layers != self.layers:
             raise PlanError(
                 f"worker {self.spec.name} reports layers {remote_layers}, "
@@ -150,7 +160,8 @@ class Stage:
         ).tobytes()
         reply, payload = conn.request(
             {"op": "forward", "session": session, "start": start, "n": n,
-             "dtype": "f4", "token": token, "hidden": hidden}, blob)
+             "dtype": "f4", "token": token, "hidden": hidden,
+             "model": self.spec.model_id}, blob)
         if len(payload) != n * hidden * 4:
             raise RemoteError(
                 f"worker returned {len(payload)} bytes, expected {n * hidden * 4}")
@@ -197,7 +208,8 @@ class Stage:
             return
         if self.conn is None:
             return
-        self.conn.request({"op": "reset", "session": session, "token": self.spec.token})
+        self.conn.request({"op": "reset", "session": session, "token": self.spec.token,
+                           "model": self.spec.model_id})
 
     def truncate(self, session: str, keep: int) -> None:
         """Roll back a session to `keep` positions (speculation rejected drafts)."""
@@ -207,15 +219,20 @@ class Stage:
         if self.conn is None:
             return
         self.conn.request({"op": "truncate", "session": session, "keep": keep,
-                           "token": self.spec.token})
+                           "token": self.spec.token, "model": self.spec.model_id})
 
     def worker_stats(self) -> dict:
         if self.runner is not None:
-            return dict(self.runner.stats(), name=self.spec.name, transport="in-process")
+            return dict(self.runner.stats(), name=self.spec.name,
+                        transport="in-process", model=self.spec.model_id)
         if self.conn is None:
             raise ConnectionError(f"stage {self.spec.name} is offline")
-        reply, _ = self.conn.request({"op": "stats", "session": "-", "token": self.spec.token})
-        return reply["stats"]
+        reply, _ = self.conn.request({"op": "stats", "session": "-",
+                                      "token": self.spec.token,
+                                      "model": self.spec.model_id})
+        data = reply["stats"]
+        data.setdefault("model", self.spec.model_id)
+        return data
 
     def alive(self) -> bool:
         try:
@@ -249,6 +266,7 @@ class Stage:
     def describe(self) -> dict:
         return {
             "name": self.spec.name,
+            "model": self.spec.model_id,
             "layers": list(self.layers),
             "layer_count": self.layers[1] - self.layers[0],
             "device": self.info.get("device", "unknown"),
@@ -290,6 +308,9 @@ class Pipeline:
             cursor = end
         if cursor != cfg.layers:
             raise PlanError(f"plan covers {cursor} of {cfg.layers} layers")
+        models = {node.model_id for node in primary}
+        if len(models) > 1:
+            raise PlanError(f"one pipeline must serve one model, got {sorted(models)}")
         pipeline = cls(cfg, stages)
         for stage in stages:
             stage.open(model_dir)

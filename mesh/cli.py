@@ -46,7 +46,7 @@ class WorkerProcess:
     """A worker running in a separate OS process, which is what a remote device is."""
 
     def __init__(self, name, model, layers, device, dtype="float32", threads=2,
-                 corrupt: float = 0.0):
+                 corrupt: float = 0.0, model_id: str = "default"):
         self.name = name
         self.token = secrets.token_urlsafe(24)
         fd, ready = tempfile.mkstemp(prefix=f"mesh-{name}-", suffix=".json")
@@ -60,6 +60,7 @@ class WorkerProcess:
                "--device", device, "--dtype", dtype, "--threads", str(threads),
                "--name", name, "--host", "127.0.0.1", "--port", "0",
                "--token", self.token, "--corrupt", str(corrupt),
+               "--model-id", model_id,
                "--ready-file", str(self.ready_file)]
         env = dict(os.environ, PYTHONPATH=str(repo_root()))
         self.proc = subprocess.Popen(cmd, stdout=self._log_handle,
@@ -134,6 +135,7 @@ class NativeWorkerProcess(WorkerProcess):
 
 def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
                   device_local="mps", device_remote="cpu", dtype="float32",
+                  model_id: str = "default",
                   standby: dict[str, WorkerProcess] | None = None,
                   native: set[str] | None = None, native_binary: str | None = None,
                   corrupt: dict[str, float] | None = None,
@@ -144,17 +146,17 @@ def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
     for name, (start, end) in splits.items():
         if name == local:
             nodes.append(NodeSpec(name=name, layers=(start, end), local=True,
-                                  device=device_local, dtype=dtype))
+                                  device=device_local, dtype=dtype, model_id=model_id))
         elif native and name in native:
             proc = NativeWorkerProcess(name, model, (start, end), native_binary,
                                        quantize=native_quantize)
             processes.append(proc)
-            nodes.append(proc.spec((start, end), latency_ms=latency_ms))
+            nodes.append(proc.spec((start, end), latency_ms=latency_ms, model_id=model_id))
         else:
             proc = WorkerProcess(name, model, (start, end), device_remote, dtype,
-                                 corrupt=(corrupt or {}).get(name, 0.0))
+                                 corrupt=(corrupt or {}).get(name, 0.0), model_id=model_id)
             processes.append(proc)
-            nodes.append(proc.spec((start, end), latency_ms=latency_ms))
+            nodes.append(proc.spec((start, end), latency_ms=latency_ms, model_id=model_id))
     for name, (start, end) in (standby or {}).items():
         proc = standby[name] if isinstance(standby[name], WorkerProcess) else None
         if proc is None:
@@ -162,7 +164,8 @@ def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
                 proc = NativeWorkerProcess(name, model, (start, end), native_binary)
             else:
                 proc = WorkerProcess(name, model, (start, end), device_remote, dtype,
-                                     corrupt=(corrupt or {}).get(name, 0.0))
+                                     corrupt=(corrupt or {}).get(name, 0.0),
+                                     model_id=model_id)
             processes.append(proc)
         nodes.append(proc.spec((start, end), standby=True, latency_ms=latency_ms))
     try:

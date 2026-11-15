@@ -137,9 +137,19 @@ swift/
   build-macos.sh  builds the macOS worker with Command Line Tools only
   ios/            SwiftUI app, Info.plist, XcodeGen project (generated, not built)
 tests/            protocol, block, distributed and native Metal tests
-docs/             PROTOCOL.md, STATUS.md, AUDIT.md, IOS-BUILD.md, SPECULATION.md
+docs/             PROTOCOL.md, STATUS.md, AUDIT.md, IOS-BUILD.md, SPECULATION.md, PODS.md
 evidence/         machine-readable results for every number above
 ```
+
+## Many models, one network
+
+A worker can host shards of several models at once
+(`mesh.worker --share id=/path:start:end`, repeatable) and every protocol frame
+carries a model id, so a machine is useful for more than the one model its pod was
+built around. Depth does not scale (each extra stage is another RTT per token) but
+breadth does: 10,000 peers ≈ 120 TB of weights ≈ ~500 pods of 20 machines, enough
+for ~100 frontier models at 5 geographic replicas each. The arithmetic, cold-start
+costs and the missing control plane are in [docs/PODS.md](docs/PODS.md).
 
 ## Design decisions
 

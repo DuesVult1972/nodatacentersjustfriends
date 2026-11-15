@@ -39,10 +39,12 @@ def parse_layers(spec: str, total: int) -> tuple[int, int]:
 
 
 class WorkerService:
-    def __init__(self, runner: BlockRunner, name: str, token: str, corrupt: float = 0.0):
+    def __init__(self, runners, name: str, token: str, corrupt: float = 0.0):
         if not token or len(token) < 16:
             raise SystemExit("--token must be at least 16 characters")
-        self.runner = runner
+        # A pod member can host shards of several models: {model_id: BlockRunner}.
+        self.runners = runners if isinstance(runners, dict) else {"default": runners}
+        self.default_model = next(iter(self.runners))
         self.name = name
         self.token = token
         self.lock = threading.RLock()
@@ -53,14 +55,28 @@ class WorkerService:
         # verification has something to catch. Never enable in normal use.
         self.corrupt = float(corrupt)
 
+    def runner_for(self, header: dict) -> BlockRunner:
+        model = header.get("model") or self.default_model
+        runner = self.runners.get(model)
+        if runner is None:
+            raise KeyError(f"unknown model {model!r}")
+        return runner
+
     def identity(self) -> dict:
-        stats = self.runner.stats()
+        first = self.runners[self.default_model]
+        stats = dict(first.stats())
+        stats["models"] = {
+            model_id: {"layers": runner.stats()["layers"],
+                       "layer_count": runner.stats()["layer_count"],
+                       "device": runner.stats()["device"]}
+            for model_id, runner in self.runners.items()
+        }
         stats.update(
             name=self.name,
             protocol=PROTO_VERSION,
             transport="tcp",
-            max_context=self.runner.max_context,
-            max_sessions=self.runner.max_sessions,
+            max_context=first.max_context,
+            max_sessions=first.max_sessions,
             pid=__import__("os").getpid(),
             hostname=socket.gethostname(),
         )
@@ -82,9 +98,14 @@ class WorkerService:
         if not isinstance(session, str) or not 1 <= len(session) <= 128:
             return {"ok": False, "error": "invalid session id", "code": "bad_request"}, b""
 
+        try:
+            runner = self.runner_for(header)
+        except KeyError as exc:
+            return {"ok": False, "error": str(exc), "code": "unknown_model"}, b""
+
         with self.lock:
             if op == "reset":
-                self.runner.reset(session)
+                runner.reset(session)
                 self.owner.pop(session, None)
                 return {"ok": True}, b""
 
@@ -93,15 +114,16 @@ class WorkerService:
                 if type(keep) is not int or keep < 0:
                     return {"ok": False, "error": "invalid keep", "code": "bad_request"}, b""
                 try:
-                    self.runner.truncate(session, keep)
+                    runner.truncate(session, keep)
                 except ValueError as exc:
                     return {"ok": False, "error": str(exc), "code": "bad_request"}, b""
                 return {"ok": True, "positions": keep}, b""
 
             if op == "stats":
                 own = {k: v for k, v in self.owner.items() if v == conn_id}
-                stats = self.runner.stats()
-                stats.update(requests=self.requests, sessions=own, name=self.name, transport="tcp")
+                stats = runner.stats()
+                stats.update(requests=self.requests, sessions=own, name=self.name,
+                             transport="tcp", model=header.get("model") or self.default_model)
                 return {"ok": True, "stats": stats}, b""
 
             if op != "forward":
@@ -112,7 +134,7 @@ class WorkerService:
                 return {"ok": False, "error": "session owned by another connection",
                         "code": "session_conflict"}, b""
 
-            hidden = self.runner.cfg.hidden
+            hidden = runner.cfg.hidden
             start = header.get("start")
             n = header.get("n")
             if type(start) is not int or type(n) is not int or n < 1:
@@ -127,9 +149,9 @@ class WorkerService:
 
             begin = time.perf_counter()
             try:
-                y = self.runner.forward(session, start, x.to(self.runner.device))
+                y = runner.forward(session, start, x.to(runner.device))
             except Exception as exc:  # noqa: BLE001 - worker must not die on bad input
-                self.runner.reset(session)
+                runner.reset(session)
                 self.owner.pop(session, None)
                 return ({"ok": False, "error": f"{type(exc).__name__}: {exc}",
                          "code": "execution_error"}, b"")
@@ -142,7 +164,7 @@ class WorkerService:
                 "ok": True,
                 "start": start,
                 "n": n,
-                "layers": [self.runner.start, self.runner.end],
+                "layers": [runner.start, runner.end],
                 "ms": round(elapsed_ms, 3),
                 "worker": self.name,
             }
@@ -183,28 +205,54 @@ class WorkerServer(socketserver.ThreadingTCPServer):
             self.socket = tls.wrap_socket(self.socket, server_side=True)
 
 
-def build_runner(args) -> BlockRunner:
-    cfg, _ = load_config(args.model)
-    start, end = parse_layers(args.layers, cfg.layers)
+def parse_share(spec: str):
+    """MODEL_ID=PATH:START:END — one shard hosted by this worker."""
+    try:
+        model_id, rest = spec.split("=", 1)
+        path, layers = rest.rsplit(":", 2)[0], ":".join(rest.rsplit(":", 2)[1:])
+        start, end = (int(v) for v in layers.split(":"))
+    except ValueError as exc:
+        raise SystemExit(f"--share must look like id=/path:0:13 ({exc})")
+    if not model_id or not path:
+        raise SystemExit("--share needs both an id and a path")
+    return model_id, path, start, end
+
+
+def build_runners(args) -> dict:
     dtype = {"float32": torch.float32, "bfloat16": torch.bfloat16, "float16": torch.float16}[args.dtype]
-    blocks = load_blocks(args.model, cfg, start, end, dtype=dtype, device=args.device)
-    return BlockRunner(cfg, blocks, start, device=args.device, dtype=dtype,
-                       max_sessions=args.max_sessions, max_context=args.max_context)
+    if args.share:
+        specs = [parse_share(item) for item in args.share]
+    else:
+        cfg, _ = load_config(args.model)
+        start, end = parse_layers(args.layers, cfg.layers)
+        specs = [(args.model_id, args.model, start, end)]
+    runners = {}
+    for model_id, path, start, end in specs:
+        cfg, _ = load_config(path)
+        if not 0 <= start < end <= cfg.layers:
+            raise SystemExit(f"{model_id}: layers {start}:{end} outside [0, {cfg.layers})")
+        blocks = load_blocks(path, cfg, start, end, dtype=dtype, device=args.device)
+        runners[model_id] = BlockRunner(cfg, blocks, start, device=args.device, dtype=dtype,
+                                        max_sessions=args.max_sessions,
+                                        max_context=args.max_context)
+    return runners
 
 
 def serve(args, ready_path: str | None = None) -> None:
     torch.set_num_threads(args.threads)
-    runner = build_runner(args)
-    service = WorkerService(runner, args.name, args.token, corrupt=args.corrupt)
+    runners = build_runners(args)
+    service = WorkerService(runners, args.name, args.token, corrupt=args.corrupt)
     tls = None
     if args.tls_cert:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(args.tls_cert, args.tls_key)
     server = WorkerServer((args.host, args.port), service, tls=tls)
-    stats = runner.stats()
-    print(json.dumps({"event": "worker_ready", "name": args.name, "port": server.server_address[1],
-                      "layers": stats["layers"], "device": stats["device"],
-                      "dtype": stats["dtype"], "tls": bool(tls)}), flush=True)
+    first = next(iter(runners.values())).stats()
+    print(json.dumps({"event": "worker_ready", "name": args.name,
+                      "port": server.server_address[1],
+                      "models": {k: v.stats()["layers"] for k, v in runners.items()},
+                      "layers": first["layers"], "device": first["device"],
+                      "dtype": first["dtype"], "tls": bool(tls)}), flush=True)
     if ready_path:
         with open(ready_path, "w") as handle:
             json.dump({"port": server.server_address[1], "pid": __import__("os").getpid()}, handle)
@@ -219,11 +267,15 @@ def serve(args, ready_path: str | None = None) -> None:
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="Qwen3 mesh block worker")
-    parser.add_argument("--model", required=True, help="Qwen3 safetensors directory")
-    parser.add_argument("--layers", required=True, help="layer range a:b (b exclusive)")
+    parser.add_argument("--model", default=None, help="Qwen3 safetensors directory")
+    parser.add_argument("--layers", default=None, help="layer range a:b (b exclusive)")
+    parser.add_argument("--share", action="append", default=[],
+                        help="host several models: id=/path:start:end (repeatable)")
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda", "auto"])
     parser.add_argument("--dtype", default="float32", choices=["float32", "bfloat16", "float16"])
     parser.add_argument("--name", default="worker")
+    parser.add_argument("--model-id", default="default",
+                        help="model identifier this shard belongs to")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=9100)
     parser.add_argument("--token", required=True)

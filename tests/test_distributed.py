@@ -1,14 +1,17 @@
 """End-to-end distributed tests: real weights, real TCP workers, real failover."""
 from __future__ import annotations
 
+import os
+import sys
 import unittest
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from mesh.cli import WorkerProcess, make_pipeline
 from mesh.coordinator import Coordinator, plan_layers
-from mesh.qwen3 import load_config
+from mesh.qwen3 import BlockRunner, load_blocks, load_config
 
 ROOT = Path(__file__).resolve().parent.parent
 MODEL = ROOT / "models" / "Qwen3-0.6B"
@@ -135,6 +138,69 @@ class DistributedTests(unittest.TestCase):
             for proc in processes:
                 proc.stop()
             pipeline.close()
+
+    def test_one_worker_hosts_shards_of_two_models(self):
+        """A pod member can serve several models; routing is by model id."""
+        import json
+        import secrets
+        import subprocess
+        import tempfile
+        import time
+        from pathlib import Path as _Path
+
+        from mesh.protocol import connect, hello
+        from mesh.cli import repo_root
+
+        token = secrets.token_urlsafe(24)
+        ready = _Path(tempfile.mkstemp(suffix=".json")[1])
+        ready.unlink()
+        shares = [f"alpha={MODEL}:0:4", f"beta={MODEL}:4:8"]
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "mesh.worker", "--share", shares[0],
+             "--share", shares[1], "--device", "cpu", "--threads", "2",
+             "--name", "pod-node", "--host", "127.0.0.1", "--port", "0",
+             "--token", token, "--ready-file", str(ready)],
+            cwd=str(repo_root()), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            env={**os.environ, "PYTHONPATH": str(repo_root())})
+        try:
+            deadline = time.time() + 120
+            while not ready.exists():
+                if proc.poll() is not None:
+                    raise AssertionError("worker died: " + proc.stdout.read())
+                if time.time() > deadline:
+                    raise AssertionError("worker did not start")
+                time.sleep(0.05)
+            port = json.loads(ready.read_text())["port"]
+            conn = connect("127.0.0.1", port)
+            info = hello(conn, token)
+            self.assertEqual(sorted(info["models"]), ["alpha", "beta"])
+            self.assertEqual(info["models"]["alpha"]["layers"], [0, 4])
+            self.assertEqual(info["models"]["beta"]["layers"], [4, 8])
+
+            x = torch.from_numpy(
+                np.random.default_rng(1).standard_normal((1, self.cfg.hidden))
+                .astype(np.float32))
+            for model_id, start, end in (("alpha", 0, 4), ("beta", 4, 8)):
+                blocks = load_blocks(MODEL, self.cfg, start, end, dtype=torch.float32)
+                expected = BlockRunner(self.cfg, blocks, start).forward(
+                    "s", 0, x).numpy()
+                _, payload = conn.request(
+                    {"op": "forward", "session": "s", "start": 0, "n": 1,
+                     "token": token, "model": model_id}, x.numpy().tobytes())
+                got = np.frombuffer(payload, dtype="<f4").reshape(1, self.cfg.hidden)
+                self.assertLess(float(np.abs(got - expected).max()), 1e-5, model_id)
+                conn.request({"op": "reset", "session": "s", "token": token,
+                              "model": model_id})
+
+            with self.assertRaises(RuntimeError) as caught:
+                conn.request({"op": "forward", "session": "s", "start": 0, "n": 1,
+                              "token": token, "model": "gamma"}, x.numpy().tobytes())
+            self.assertEqual(caught.exception.code, "unknown_model")
+            conn.close()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+            ready.unlink(missing_ok=True)
 
     def test_speculation_matches_baseline_tokens(self):
         splits = self._splits()

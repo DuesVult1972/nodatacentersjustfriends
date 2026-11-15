@@ -16,6 +16,16 @@ little-endian float32 (`n * hidden * 4` bytes). A 1024-wide activation costs
 ```json
 {"op":"hello","proto":1,"token":"<32-byte secret>","role":"coordinator"}
 ```
+A worker may host shards of several models (`mesh.worker --share id=/path:0:13`);
+its identity then lists them:
+
+```json
+{"ok":true,"worker":{"name":"pod-node","models":{"qwen3-0.6b":{"layers":[0,13]},
+ "llama-3.1-70b":{"layers":[40,53]}}, ...}}
+```
+
+Every later frame carries `"model":"<id>"`. A missing id means "the worker's only
+model"; an unknown id returns `code=unknown_model` and never executes anything.
 Reply:
 ```json
 {"ok":true,"worker":{"name":"iphone","layers":[13,21],"layer_count":8,
@@ -31,7 +41,7 @@ the connection open but rejects every later frame the same way.
 
 ```json
 {"op":"forward","session":"<uuid hex>","start":42,"n":3,"token":"<secret>",
- "dtype":"f4","hidden":1024}
+ "model":"qwen3-0.6b","dtype":"f4","hidden":1024}
 ```
 blob = `n` rows × `hidden` float32 activations.
 
@@ -55,7 +65,8 @@ Rules enforced by every worker:
 ## Reset / stats / bye
 
 ```json
-{"op":"reset","session":"<id>","token":"..."}   -> {"ok":true}
+{"op":"reset","session":"<id>","token":"..."}          -> {"ok":true}
+{"op":"truncate","session":"<id>","keep":17,"token":"..."} -> {"ok":true,"positions":17}
 {"op":"stats","session":"-","token":"..."}     -> {"ok":true,"stats":{...}}
 {"op":"bye","session":"-","token":"..."}
 ```
@@ -72,6 +83,7 @@ Rules enforced by every worker:
 | `bad_proto` | protocol version mismatch |
 | `bad_request` | malformed session id, start/n, blob length, non-finite input |
 | `session_conflict` | session already owned by another connection |
+| `unknown_model` | this worker does not host the requested model id |
 | `execution_error` | the block runner raised; the session's KV was cleared |
 | `error` | anything else |
 
