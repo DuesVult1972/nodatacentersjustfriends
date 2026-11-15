@@ -4,154 +4,167 @@ Peer-to-peer inference for large language models, built as a real layer pipeline
 every participating device holds a contiguous range of complete transformer
 blocks and executes them for tokens produced anywhere in the mesh.
 
-This repository is the first version that actually works end to end **on real
-pretrained Qwen3-0.6B weights**: a prompt is tokenized and embedded by the
-coordinator, the residual stream is pushed through three independent processes
-(one on the Apple GPU via Metal, two over authenticated TCP), and coherent text
-comes back. The output is token-for-token identical to `transformers` on the same
-weights.
+This repository runs real pretrained **Qwen3-0.6B** weights end to end. A prompt
+is tokenized and embedded by the coordinator, the residual stream is pushed
+through three independent processes (one on the Apple GPU via Metal, others over
+authenticated TCP), and coherent text comes back — token-for-token identical to
+`transformers` on the same weights.
 
-It is **not** yet a finished product. The iPhone/iPad apps have never been
-compiled or signed here (this machine has no full Xcode), and no iPhone or iPad
-has ever run the worker. See [docs/STATUS.md](docs/STATUS.md) for the precise
-implemented/tested/not-implemented breakdown.
+It is not a finished product: the iPhone/iPad app has never been compiled or
+signed here (no full Xcode), and no phone has ever run the worker. See
+[docs/STATUS.md](docs/STATUS.md) for the implemented / tested / not-implemented
+breakdown, and [docs/AUDIT.md](docs/AUDIT.md) for what was wrong with the nine
+archives this replaced.
 
 ## Quick start (macOS, Apple Silicon)
 
 ```bash
-# 1. Python environment + checkpoint (~1.5 GB download)
 python3.13 -m venv .venv
 ./.venv/bin/pip install torch transformers safetensors numpy
-./venv-fetch-model.sh          # or: huggingface-cli download Qwen/Qwen3-0.6B --local-dir models/Qwen3-0.6B
+./venv-fetch-model.sh                    # ~1.5 GB Qwen3-0.6B safetensors
+./swift/build-macos.sh                   # native Swift+Metal worker (CLT only, no Xcode)
 
-# 2. Distributed generation: Mac (Metal) + phone-role + tablet-role workers
-PYTHONPATH=. ./.venv/bin/python -m mesh.cli demo \
-    --prompt "In three sentences, explain why the sky appears blue." --max-tokens 32
-
-# 3. Check the distributed result against transformers
-PYTHONPATH=. ./.venv/bin/python -m mesh.cli verify --max-tokens 8
-
-# 4. Native Swift + Metal worker (no Xcode needed, Metal kernels compile at runtime)
-./swift/build-macos.sh
-PYTHONPATH=. ./.venv/bin/python -m mesh.cli demo --native iphone --max-tokens 32
-
-# 5. Kill a worker mid-generation and watch it recover on a replica
-PYTHONPATH=. ./.venv/bin/python -m mesh.cli failover --kill-after 4 --max-tokens 16
-
-# 6. Tests (24 tests: protocol, block numerics, distributed, native Metal)
-PYTHONPATH=. ./.venv/bin/python -m unittest discover -s tests -t .
+make demo                                # 3-way split: Mac Metal + 2 TCP workers
+make verify                              # compare against transformers
+make test                                # full suite
 ```
 
-`demo` spawns each non-local role as a separate OS process, so the transport,
-authentication, KV bookkeeping and failure handling are real — only the hardware
-is shared. The role names (`mac`, `iphone`, `ipad`) describe the intended device
-class; on this machine the two "mobile" roles run on the CPU.
+Five demonstrable behaviours:
 
-## What the demo actually does
+```bash
+PYTHONPATH=. ./.venv/bin/python -m mesh.cli demo --native iphone        # real Metal stage
+PYTHONPATH=. ./.venv/bin/python -m mesh.cli verify --native iphone      # token parity
+PYTHONPATH=. ./.venv/bin/python -m mesh.cli failover --kill-after 4     # kill a peer mid-decode
+PYTHONPATH=. ./.venv/bin/python -m mesh.cli cheat                       # catch a lying peer
+PYTHONPATH=. ./.venv/bin/python -m mesh.cli demo --native iphone --native-quantize int8
+```
+
+## Pipeline
 
 ```
 prompt ──tokenizer──> ids
         │
         ├─ embedding (coordinator, in-process)
-        │
-        ├─ layers  0–12  →  mac        (torch + Metal/MPS, in-process worker)
-        ├─ layers 13–20  →  iphone     (separate process, TCP, auth token)
-        ├─ layers 21–27  →  ipad       (separate process, TCP, auth token)
+        ├─ layers  0–12  →  mac        torch + Metal/MPS, in-process worker
+        ├─ layers 13–20  →  iphone     separate process, TCP, token auth
+        ├─ layers 21–27  →  ipad       separate process, TCP, token auth
         │
         ├─ final RMSNorm + LM head + sampling (coordinator)
-        └─ token emitted, loop back through the same pipeline with the KV cache
+        └─ token emitted, loop back through the pipeline with the KV cache
 ```
 
-Each worker keeps its own per-session KV cache, so a decode step transfers one
-1024-float residual stream per hop and no attention state ever leaves a device.
+Each worker owns its layer range and its per-session KV cache; only one 1024-float
+residual stream crosses a hop, and no attention state ever leaves a device.
 
-Measured on this M3 MacBook Air (16 GB), Qwen3-0.6B, float32, greedy decoding:
+Measured on this M3 MacBook Air (16 GB), Qwen3-0.6B, greedy decoding:
 
-| configuration | prefill | decode |
+| configuration | decode | notes |
 |---|---|---|
-| single device, CPU (28 layers) | — | 16.3 tok/s |
-| single device, Metal/MPS (28 layers) | — | 27.9 tok/s |
-| 3-way split, all torch (Mac MPS + 2 CPU) | 203 ms | 12.5 tok/s |
-| 3-way split, Mac MPS + Swift/Metal + CPU | 325 ms | 20.0 tok/s |
+| single device, CPU, 28 layers | 16.3 tok/s | |
+| single device, Metal/MPS, 28 layers | 27.9 tok/s | |
+| 3-way split, torch only (MPS + 2 CPU) | 12.5 tok/s | prefill 203 ms |
+| 3-way split, Mac MPS + Swift/Metal + CPU | 19.8 tok/s | Swift stage 5.7–13 ms |
+| 3-way split, Swift stage int8 | 26.7 tok/s | Swift stage 2.7 ms |
+| Swift worker alone, 8 layers fp32 | 6.45 ms/token | GPU attention, 1 sync/token |
+| Swift worker alone, 8 layers int8 | 3.14 ms/token | 2× faster, 4× smaller |
 
-Distributed is **slower** than one Metal device for a 0.6B model: the serial
-dependency per token plus TCP round trips cost more than the parallelism saves.
-That is expected and reported deliberately — the point of the pipeline is to make
-models larger than one device possible, not to speed up small ones. The Swift
-worker is currently the slowest stage (11 ms for 8 layers) because it synchronizes
-twice per block and runs RoPE/attention on the CPU.
+Distributed is **slower than one Metal device** for a 0.6B model: per-token
+serialisation plus TCP round trips cost more than the parallelism saves. The
+pipeline exists to make models larger than one device possible, not to speed up
+small ones. Note that the Swift stage measures ~6.5 ms alone but ~12 ms inside
+the pipeline, because both the torch/MPS stage and the Swift stage share this
+one GPU; on separate devices that contention disappears.
 
-## Numerics
+## Verification
 
 `mesh/cli.py verify` compares the distributed pipeline with an independent
-`transformers` run of the same checkpoint:
+`transformers` run of the same checkpoint.
 
 | check | result |
 |---|---|
-| greedy tokens, 8 steps, 3-way split | identical to reference |
-| greedy tokens, 8 steps, with Swift/Metal stage | identical to reference |
-| max abs hidden-state error (28 layers, fp32) | 2.4 × 10⁻⁴ |
-| max abs logit error | ~4 × 10⁻⁵ |
-| Swift/Metal 5-layer block range vs torch | ≤ 1.8 × 10⁻⁴ |
+| greedy tokens, 8 steps, 3-way torch split | identical |
+| greedy tokens, 8 steps, with Swift/Metal stage | identical |
+| greedy tokens, 8 steps, Swift stage int8 | identical |
+| hidden-state error, 28 layers fp32 | 2.4 × 10⁻⁴ |
+| Swift/Metal block range vs torch (8 layers) | ≤ 1.8 × 10⁻⁴ |
+| int8 vs fp32 hidden error, 8 layers | ~2.2 % |
+| int8 vs fp32 greedy tokens, 48 tokens | diverges at token ~33 |
+| lying peer (`--corrupt 0.05`) | quarantined, output still correct |
+| worker killed mid-decode / mid-prefill | replica promoted, KV rebuilt, identical output |
+| worker killed twice | raises; never returns silently wrong text |
 
-Evidence files: `evidence/verify-3stage.json`, `evidence/verify-native.json`,
-`evidence/demo-3stage.json`, `evidence/demo-native.json`,
-`evidence/failover.json`, `evidence/bench-single.json`.
+Evidence: `evidence/verify-*.json`, `evidence/demo-*.json`,
+`evidence/failover.json`, `evidence/cheat.json`, `evidence/bench-single.json`.
+
+## Trust: shadow verification
+
+Replicas are no longer just spares. With `--verify-every 1` the coordinator
+executes every token on the primary **and** its replica and compares the
+activations (relative tolerance 2 %). A peer that disagrees is quarantined, the
+replica is promoted, the KV cache is rebuilt from the token prefix, and the
+session continues.
+
+```
+$ mesh.cli cheat      # one worker returns activations scaled by 1.05
+"recovered": ["quarantined iphone->iphone-replica"],
+"verification": {"iphone-replica": {"verified_tokens": 6, "verify_max_rel_diff": 0.0476,
+                                    "mismatches": 1}},
+"tokens_match_reference": true
+```
+
+This is the primitive that a public network needs: it converts "trust the peer"
+into "compare against a second peer", at the cost of running the replica. It
+catches lies and corruption, not collusion between both replicas — that needs
+independent assignment, which is future work.
 
 ## Repository layout
 
 ```
 mesh/
-  protocol.py     framed binary protocol, authentication, error mapping
+  protocol.py     framed binary protocol, auth, error mapping
   qwen3.py        Qwen3 config, safetensors reader, block math, KV cache
-  worker.py       block worker (CLI: python -m mesh.worker)
-  coordinator.py  sessions, layer planning, sampling, failover + KV rebuild
-  cli.py          demo / verify / failover commands, worker supervision
-  failover_demo.py
-  reference.py    transformers oracle used for verification
+  worker.py       block worker (python -m mesh.worker), --corrupt for tests
+  coordinator.py  sessions, planning, sampling, shadow verification, failover
+  cli.py          demo / verify / failover / cheat, worker supervision
+  reference.py    transformers oracle
 swift/
-  Sources/        shared worker: protocol, safetensors, Metal kernels, Qwen3 blocks
+  Sources/        protocol, safetensors, Metal kernels, Qwen3 blocks, worker server
   build-macos.sh  builds the macOS worker with Command Line Tools only
-  ios/            SwiftUI app + XcodeGen project (never compiled here)
-tests/            24 tests
-docs/             PROTOCOL.md, STATUS.md, AUDIT.md
-evidence/         machine-readable results from the runs quoted above
+  ios/            SwiftUI app, Info.plist, XcodeGen project (generated, not built)
+tests/            protocol, block, distributed and native Metal tests
+docs/             PROTOCOL.md, STATUS.md, AUDIT.md, IOS-BUILD.md
+evidence/         machine-readable results for every number above
 ```
 
-## Design decisions worth knowing
+## Design decisions
 
-* **One activation per hop, never a remote instruction stream.** A worker owns
-  its layers and KV cache; it cannot see the session, the prompt, or the sampler.
-* **Complete blocks, not shards of a block.** Each worker's range is contiguous
-  so the KV cache lives entirely on the device that computed it.
-* **The coordinator is also a worker.** The Mac executes layers 0–12 in-process;
-  there is no privileged inference server.
-* **Failover needs a replica.** A standby worker holding the same layer range is
-  promoted, and the coordinator replays the token prefix to rebuild KV state. With
-  greedy sampling the recovered output is bit-identical to the uninterrupted run;
-  without a replica the session fails loudly instead of returning wrong text.
-* **Binary float32 frames.** 4 bytes per value; JSON is used only for control.
+* **One activation per hop.** Workers see the residual stream they must
+  transform, never the session, the prompt or the sampler.
+* **Complete blocks, contiguous ranges.** The KV cache lives where it is computed.
+* **The coordinator is also a worker.** The Mac runs layers 0–12 in-process.
+* **Failover needs a replica** and rebuilds KV from the token prefix; without one
+  the session aborts loudly.
+* **Verification is opt-in and costs a replica**, because it doubles the compute.
+* **Binary float32 frames**, JSON only for control.
 
 ## Security posture
 
 Shared-secret authentication on every frame, constant-time comparison, session
-ownership, bounded frames, strict shape/dtype validation, no arbitrary code
-execution, optional TLS on the Python worker. Without TLS the bearer token and
+ownership, bounded frames, strict shape and dtype validation, no arbitrary code
+execution, optional TLS on the Python worker. Without TLS the token and
 activations are plaintext on the LAN, and a worker can inspect the activations it
-processes — prompt privacy is **not** cryptographically protected. Use only with
-peers you chose, on a trusted network. Details in
-[docs/PROTOCOL.md](docs/PROTOCOL.md).
+processes: prompt privacy is **not** cryptographically protected. Use chosen
+peers on a trusted network. Details in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
-## Next steps, in order
+## Next steps
 
-1. Build and sign the iOS app on a machine with Xcode; run the same
-   `MeshWorkerService` on an iPhone and iPad over the LAN. Nothing in the Swift
-   worker is macOS-specific except the `main.swift` entry point.
-2. Automatic discovery and pairing (Bonjour + a QR/one-time-code flow) to replace
-   hand-written host/port/token entries.
-3. Quantized weights (int8/int4 with fp16 activations) so a phone can hold more
-   than a few blocks; verify against the fp32 reference with the same harness.
-4. Performance: batch prefill on the GPU workers, keep attention on the GPU,
-   reduce per-token synchronization, measure real LAN RTT and Wi-Fi bandwidth.
-5. Only then: WAN/NAT traversal, heterogeneous CUDA peers, contribution
-   accounting, and the public-network concerns in the master plan.
+1. Build and sign the iOS app on a machine with Xcode — [docs/IOS-BUILD.md](docs/IOS-BUILD.md)
+   has the exact commands, expected failures and memory realities.
+2. Independent replica assignment (so verification survives collusion), then
+   redundancy sampling instead of mirroring every token.
+3. int8 with calibration/outlier handling to close the ~33-token divergence gap,
+   plus activation quantization.
+4. Discovery and pairing (Bonjour + one-time code) and a `--nodes file.json`
+   loader so a non-developer can wire three devices.
+5. WAN measurement before any WAN engineering: the sequential decode cost is the
+   binding constraint and should be quantified, not assumed.

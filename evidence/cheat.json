@@ -1,0 +1,103 @@
+{
+  "victim": "iphone",
+  "corruption": 0.05,
+  "recovered": [
+    "quarantined iphone->iphone-replica"
+  ],
+  "text": "The largest planet in the solar",
+  "tokens": [
+    785,
+    7772,
+    11580,
+    304,
+    279,
+    12941
+  ],
+  "reference_tokens": [
+    785,
+    7772,
+    11580,
+    304,
+    279,
+    12941
+  ],
+  "tokens_match_reference": true,
+  "verification": {
+    "mac": {
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "recoveries": 0
+    },
+    "iphone-replica": {
+      "verified_tokens": 1,
+      "verify_max_rel_diff": 0.04762,
+      "mismatches": 1,
+      "recoveries": 1
+    },
+    "ipad": {
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "recoveries": 0
+    }
+  },
+  "plan": [
+    {
+      "name": "mac",
+      "layers": [
+        0,
+        13
+      ],
+      "layer_count": 13,
+      "device": "cpu",
+      "transport": "in-process",
+      "host": "127.0.0.1",
+      "port": 9100,
+      "standby": null,
+      "recoveries": 0
+    },
+    {
+      "name": "iphone-replica",
+      "layers": [
+        13,
+        21
+      ],
+      "layer_count": 8,
+      "device": "cpu",
+      "transport": "tcp",
+      "host": "127.0.0.1",
+      "port": 51484,
+      "standby": {
+        "name": "iphone-replica",
+        "device": "cpu",
+        "host": "127.0.0.1",
+        "port": 51484
+      },
+      "recoveries": 1
+    },
+    {
+      "name": "ipad",
+      "layers": [
+        21,
+        28
+      ],
+      "layer_count": 7,
+      "device": "cpu",
+      "transport": "tcp",
+      "host": "127.0.0.1",
+      "port": 51483,
+      "standby": null,
+      "recoveries": 0
+    }
+  ],
+  "environment": {
+    "python": "3.13.14",
+    "torch": "2.15.0",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "mps_available": true,
+    "cpu_count": 8,
+    "mps_device": "Apple Silicon GPU (Metal Performance Shaders)"
+  }
+}

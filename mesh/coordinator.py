@@ -23,6 +23,14 @@ class PlanError(ValueError):
     pass
 
 
+class VerificationError(RuntimeError):
+    """A worker's activations disagreed with its replica's."""
+
+    def __init__(self, message: str, stage_name: str):
+        super().__init__(message)
+        self.stage_name = stage_name
+
+
 @dataclass
 class NodeSpec:
     name: str
@@ -90,6 +98,12 @@ class Stage:
         self.standby_spec: NodeSpec | None = None
         self.recovered = 0
         self.last_ms = 0.0
+        self.verified_tokens = 0
+        self.max_verify_diff = 0.0
+        self.mismatches = 0
+        self.quarantined = False
+        self.verify_tolerance = 0.02
+        self.replaced_from: str | None = None
 
     # -- lifecycle ----------------------------------------------------------
     def open(self, model_dir) -> None:
@@ -121,30 +135,53 @@ class Stage:
                                 "host": spec.host, "port": spec.port}
 
     # -- execution ----------------------------------------------------------
-    def forward(self, session: str, start: int, x: torch.Tensor) -> torch.Tensor:
+    def _remote_forward(self, conn: Connection, token: str, session: str, start: int,
+                        x: torch.Tensor) -> torch.Tensor:
+        hidden = self.cfg.hidden
+        n = x.shape[0]
+        blob = np.ascontiguousarray(
+            x.detach().to("cpu", torch.float32).numpy(), dtype="<f4"
+        ).tobytes()
+        reply, payload = conn.request(
+            {"op": "forward", "session": session, "start": start, "n": n,
+             "dtype": "f4", "token": token, "hidden": hidden}, blob)
+        if len(payload) != n * hidden * 4:
+            raise RemoteError(
+                f"worker returned {len(payload)} bytes, expected {n * hidden * 4}")
+        self.last_ms = float(reply.get("ms", 0.0))
+        array = np.frombuffer(payload, dtype="<f4").reshape(n, hidden)
+        return torch.from_numpy(array.copy())
+
+    def forward(self, session: str, start: int, x: torch.Tensor,
+                mirror: bool = False) -> torch.Tensor:
         if self.runner is not None:
             begin = time.perf_counter()
             out = self.runner.forward(session, start, x)
             self.last_ms = (time.perf_counter() - begin) * 1000.0
             # The pipeline speaks CPU float32 activations; local Metal work
             # happens inside the runner and the result comes back to the host.
-            return out.to("cpu")
-        if self.conn is None:
-            raise ConnectionError(f"stage {self.spec.name} is offline")
-        hidden = self.cfg.hidden
-        n = x.shape[0]
-        blob = np.ascontiguousarray(
-            x.detach().to("cpu", torch.float32).numpy(), dtype="<f4"
-        ).tobytes()
-        reply, payload = self.conn.request(
-            {"op": "forward", "session": session, "start": start, "n": n,
-             "dtype": "f4", "token": self.spec.token, "hidden": hidden}, blob)
-        if len(payload) != n * hidden * 4:
-            raise RemoteError(
-                f"{self.spec.name} returned {len(payload)} bytes, expected {n * hidden * 4}")
-        self.last_ms = float(reply.get("ms", 0.0))
-        array = np.frombuffer(payload, dtype="<f4").reshape(n, hidden)
-        return torch.from_numpy(array.copy())
+            out = out.to("cpu")
+        else:
+            if self.conn is None:
+                raise ConnectionError(f"stage {self.spec.name} is offline")
+            out = self._remote_forward(self.conn, self.spec.token, session, start, x)
+
+        if mirror and self.standby_conn is not None and self.standby_spec is not None:
+            shadow = self._remote_forward(self.standby_conn, self.standby_spec.token,
+                                          session, start, x)
+            diff = float((shadow - out).abs().max())
+            scale = float(out.abs().max()) + 1e-6
+            relative = diff / scale
+            self.verified_tokens += int(x.shape[0])
+            self.max_verify_diff = max(self.max_verify_diff, relative)
+            if relative > self.verify_tolerance:
+                self.mismatches += 1
+                self.quarantined = True
+                raise VerificationError(
+                    f"{self.spec.name} disagrees with its replica "
+                    f"(relative {relative:.4f} > {self.verify_tolerance})",
+                    self.spec.name)
+        return out
 
     def reset(self, session: str) -> None:
         if self.runner is not None:
@@ -176,10 +213,12 @@ class Stage:
         if self.standby_conn is None or self.standby_spec is None:
             self.conn = None
             return False
+        self.replaced_from = self.spec.name
         self.spec = self.standby_spec
         self.conn = self.standby_conn
         self.standby_conn = None
         self.standby_spec = None
+        self.info.pop("standby", None)
         self.recovered += 1
         return True
 
@@ -198,7 +237,10 @@ class Stage:
             "transport": self.info.get("transport", "tcp"),
             "host": self.spec.host,
             "port": self.spec.port,
-            "standby": self.info.get("standby"),
+            "standby": (None if self.standby_spec is None else
+                        {"name": self.standby_spec.name, "host": self.standby_spec.host,
+                         "port": self.standby_spec.port}),
+            "replaced_from": self.replaced_from,
             "recoveries": self.recovered,
         }
 
@@ -207,6 +249,9 @@ class Pipeline:
     def __init__(self, cfg: Qwen3Config, stages: list[Stage]):
         self.cfg = cfg
         self.stages = stages
+        # Shadow verification: 0 disables it; >0 mirrors every token through the
+        # standby replica so a dishonest or broken primary is caught immediately.
+        self.verify_every = 0
 
     @classmethod
     def from_spec(cls, model_dir: str | Path, nodes: list[NodeSpec]) -> "Pipeline":
@@ -243,8 +288,9 @@ class Pipeline:
         return pipeline
 
     def forward(self, session: str, start: int, x: torch.Tensor) -> torch.Tensor:
+        mirror = self.verify_every > 0
         for stage in self.stages:
-            x = stage.forward(session, start, x)
+            x = stage.forward(session, start, x, mirror=mirror)
         return x
 
     def reset(self, session: str) -> None:
@@ -254,11 +300,15 @@ class Pipeline:
             except (RemoteError, ConnectionError, OSError):
                 pass
 
-    def recover(self) -> list[str]:
-        """Promote standbys for every dead stage. Returns the names of replaced peers."""
+    def recover(self, suspect: str | None = None) -> list[str]:
+        """Promote standbys for dead stages and for an explicitly suspect peer.
+
+        Returns "primary->replacement" strings for every peer that was replaced.
+        """
         replaced = []
         for stage in self.stages:
-            if stage.alive():
+            accused = suspect is not None and stage.spec.name == suspect
+            if not accused and stage.alive():
                 continue
             name = stage.spec.name
             if stage.failover():
@@ -277,6 +327,10 @@ class Pipeline:
                 data = {"name": stage.spec.name, "error": str(exc)}
             data["recoveries"] = stage.recovered
             data["last_ms"] = round(stage.last_ms, 3)
+            data["verified_tokens"] = stage.verified_tokens
+            data["verify_max_rel_diff"] = round(stage.max_verify_diff, 5)
+            data["mismatches"] = stage.mismatches
+            data["quarantined"] = stage.quarantined
             out.append(data)
         return out
 
@@ -354,6 +408,9 @@ class Coordinator:
         self.dtype = dtype
         embed, norm, head = load_edges(model_dir, self.cfg, dtype=dtype, device=self.device)
         self.embed, self.norm, self.head = embed, norm, head
+        # Materialise [hidden, vocab] once: the transposed view is a strided
+        # operand that costs several ms per token on the GPU.
+        self.head_matrix = head.float().t().contiguous()
         from transformers import AutoTokenizer
 
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_dir)
@@ -371,25 +428,32 @@ class Coordinator:
         return self.tokenizer.encode(text, add_special_tokens=False)
 
     def logits(self, hidden: torch.Tensor) -> torch.Tensor:
-        x = hidden.float()
+        # Hidden states come back from the pipeline on the CPU; the LM head may
+        # live on the GPU, which is where this 1024x151936 matmul should run.
+        x = hidden.to(self.device).float()
         normed = (x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.cfg.eps)) * self.norm.float()
-        return normed @ self.head.float().t()
+        return normed @ self.head_matrix
 
     # -- generation ---------------------------------------------------------
     def generate(self, prompt: str, max_tokens: int = 32, temperature: float = 0.0,
                  top_p: float = 0.9, seed: int | None = None, system: str | None = None,
-                 thinking: bool = False, on_token=None) -> GenerationResult:
+                 thinking: bool = False, on_token=None, prefill_chunk: int | None = None,
+                 verify_every: int = 0) -> GenerationResult:
         ids = self.chat_ids(prompt, system=system, thinking=thinking)
         return self.generate_ids(ids, max_tokens=max_tokens, temperature=temperature,
-                                 top_p=top_p, seed=seed, on_token=on_token)
+                                 top_p=top_p, seed=seed, on_token=on_token,
+                                 prefill_chunk=prefill_chunk, verify_every=verify_every)
 
     def generate_ids(self, ids: list[int], max_tokens: int = 32, temperature: float = 0.0,
                      top_p: float = 0.9, seed: int | None = None,
-                     on_token=None) -> GenerationResult:
+                     on_token=None, prefill_chunk: int | None = None,
+                     on_prefill=None, verify_every: int = 0) -> GenerationResult:
         if not ids:
             raise ValueError("prompt must contain at least one token")
         if len(ids) >= 4096:
             raise ValueError("prompt too long")
+        if prefill_chunk is not None and prefill_chunk < 1:
+            raise ValueError("prefill_chunk must be positive")
         generator = None
         if temperature > 0:
             generator = torch.Generator().manual_seed(
@@ -398,11 +462,19 @@ class Coordinator:
         tokens = list(ids)
         trace: list[dict] = []
         recovered: list[str] = []
+        self.pipeline.verify_every = max(0, int(verify_every))
 
         prefill_begin = time.perf_counter()
-        # Nothing precedes position 0, so a KV rebuild for a prefill failure
-        # replays an empty prefix; passing the prompt here would double-count it.
-        hidden = self._forward(session, 0, tokens, [], recovered)
+        # Prefill in chunks: bounded memory, and a worker can now be lost at any
+        # point in the prompt. The rebuild prefix is always tokens[:offset], so a
+        # failure at offset N replays exactly what the workers had executed.
+        chunk = prefill_chunk or len(tokens)
+        hidden = None
+        for offset in range(0, len(tokens), chunk):
+            piece = tokens[offset:offset + chunk]
+            hidden = self._forward(session, offset, piece, tokens[:offset], recovered)
+            if on_prefill is not None:
+                on_prefill(offset + len(piece), len(tokens))
         prefill_ms = (time.perf_counter() - prefill_begin) * 1000.0
         position = len(tokens)
         logits = self.logits(hidden[-1])
@@ -454,6 +526,16 @@ class Coordinator:
         else:
             hidden = x
         try:
+            return self.pipeline.forward(session, start, hidden)
+        except VerificationError as exc:
+            # A peer disagreed with its replica: quarantine that peer, promote the
+            # replica and replay the prefix so both sides agree on a clean KV.
+            replaced = self.pipeline.recover(suspect=exc.stage_name)
+            if not replaced:
+                raise RuntimeError(
+                    f"{exc} and no replica is available to replace the peer") from exc
+            recovered.extend(f"quarantined {name}" for name in replaced)
+            self._rebuild(session, tokens_before)
             return self.pipeline.forward(session, start, hidden)
         except (RemoteError, ConnectionError, OSError, ValueError) as exc:
             replaced = self.pipeline.recover()

@@ -136,6 +136,107 @@ class DistributedTests(unittest.TestCase):
                 proc.stop()
             pipeline.close()
 
+    def test_worker_loss_during_chunked_prefill_recovers(self):
+        """A loss between prefill chunks must replay exactly the executed prefix."""
+        splits = self._splits()
+        standby = {"iphone-replica": splits["iphone"]}
+        _, pipeline, processes = make_pipeline(str(MODEL), splits, local="mac",
+                                               device_local="cpu", standby=standby)
+        victim = next(p for p in processes if p.name == "iphone")
+        try:
+            coordinator = Coordinator(MODEL, pipeline, device="cpu")
+            ids = coordinator.chat_ids("List five mammals, then five reptiles, "
+                                       "then five birds, separated by commas.")
+            self.assertGreater(len(ids), 24)
+            chunks = {"n": 0}
+
+            def on_prefill(done, total):
+                chunks["n"] += 1
+                if chunks["n"] == 1 and done < total:
+                    victim.kill()
+
+            result = coordinator.generate_ids(ids, max_tokens=4, temperature=0.0,
+                                              prefill_chunk=8, on_prefill=on_prefill)
+            expected = self.reference.greedy(ids, steps=4)
+            self.assertIn("iphone->iphone-replica", result.recovered)
+            self.assertEqual(result.tokens[len(ids):], expected)
+        finally:
+            for proc in processes:
+                proc.stop()
+            pipeline.close()
+
+    def test_double_failure_aborts_instead_of_corrupting(self):
+        splits = self._splits()
+        standby = {"iphone-replica": splits["iphone"]}
+        _, pipeline, processes = make_pipeline(str(MODEL), splits, local="mac",
+                                               device_local="cpu", standby=standby)
+        victim = next(p for p in processes if p.name == "iphone")
+        replica = next(p for p in processes if p.name == "iphone-replica")
+        try:
+            coordinator = Coordinator(MODEL, pipeline, device="cpu")
+            ids = coordinator.chat_ids(self.prompt)
+            calls = {"n": 0}
+
+            def on_token(token, text):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    victim.kill()
+                elif calls["n"] == 3:
+                    replica.kill()
+
+            with self.assertRaises((RuntimeError, ConnectionError, OSError)):
+                coordinator.generate_ids(ids, max_tokens=6, temperature=0.0,
+                                         on_token=on_token)
+        finally:
+            for proc in processes:
+                proc.stop()
+            pipeline.close()
+
+    def test_lying_worker_is_quarantined(self):
+        splits = self._splits()
+        standby = {"iphone-replica": splits["iphone"]}
+        _, pipeline, processes = make_pipeline(str(MODEL), splits, local="mac",
+                                               device_local="cpu", standby=standby,
+                                               corrupt={"iphone": 0.05})
+        try:
+            coordinator = Coordinator(MODEL, pipeline, device="cpu")
+            ids = coordinator.chat_ids(self.prompt)
+            result = coordinator.generate_ids(ids, max_tokens=4, temperature=0.0,
+                                              verify_every=1)
+            expected = self.reference.greedy(ids, steps=4)
+            self.assertTrue(any("quarantined" in item for item in result.recovered),
+                            result.recovered)
+            self.assertEqual(result.tokens[len(ids):], expected)
+            quarantined = [s for s in result.worker_stats if s.get("quarantined")]
+            self.assertEqual(len(quarantined), 1)
+            self.assertGreater(quarantined[0]["verify_max_rel_diff"], 0.02)
+        finally:
+            for proc in processes:
+                proc.stop()
+            pipeline.close()
+
+    def test_honest_workers_pass_verification(self):
+        splits = self._splits()
+        standby = {"iphone-replica": splits["iphone"]}
+        _, pipeline, processes = make_pipeline(str(MODEL), splits, local="mac",
+                                               device_local="cpu", standby=standby)
+        try:
+            coordinator = Coordinator(MODEL, pipeline, device="cpu")
+            ids = coordinator.chat_ids(self.prompt)
+            result = coordinator.generate_ids(ids, max_tokens=3, temperature=0.0,
+                                              verify_every=1)
+            self.assertEqual(result.recovered, [])
+            self.assertFalse(any(s.get("quarantined") for s in result.worker_stats))
+            # Only the stage with a replica is shadow-verified; it must have seen
+            # every prefill row plus every decoded token.
+            verified = {tuple(s["layers"]): s["verified_tokens"]
+                        for s in result.worker_stats}
+            self.assertGreaterEqual(verified[(13, 21)], len(ids) + 2)
+        finally:
+            for proc in processes:
+                proc.stop()
+            pipeline.close()
+
     def test_lost_worker_without_replica_raises(self):
         splits = self._splits()
         _, pipeline, processes = make_pipeline(str(MODEL), splits, local="mac",

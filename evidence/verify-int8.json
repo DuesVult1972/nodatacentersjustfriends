@@ -1,0 +1,153 @@
+{
+  "prompt_tokens": 19,
+  "generated": 8,
+  "reference_generated": [
+    785,
+    6722,
+    315,
+    9625,
+    374,
+    3070,
+    59604,
+    334
+  ],
+  "distributed_generated": [
+    785,
+    6722,
+    315,
+    9625,
+    374,
+    3070,
+    59604,
+    334
+  ],
+  "tokens_match": true,
+  "max_hidden_abs_diff": 1.6314430236816406,
+  "max_hidden_rel_diff": 166.05897521972656,
+  "plan": [
+    {
+      "name": "mac",
+      "layers": [
+        0,
+        13
+      ],
+      "layer_count": 13,
+      "device": "cpu",
+      "transport": "in-process",
+      "host": "127.0.0.1",
+      "port": 9100,
+      "standby": null,
+      "replaced_from": null,
+      "recoveries": 0
+    },
+    {
+      "name": "iphone",
+      "layers": [
+        13,
+        21
+      ],
+      "layer_count": 8,
+      "device": "apple-metal",
+      "transport": "tcp",
+      "host": "127.0.0.1",
+      "port": 51879,
+      "standby": null,
+      "replaced_from": null,
+      "recoveries": 0
+    },
+    {
+      "name": "ipad",
+      "layers": [
+        21,
+        28
+      ],
+      "layer_count": 7,
+      "device": "cpu",
+      "transport": "tcp",
+      "host": "127.0.0.1",
+      "port": 51880,
+      "standby": null,
+      "replaced_from": null,
+      "recoveries": 0
+    }
+  ],
+  "stats": [
+    {
+      "layers": [
+        0,
+        13
+      ],
+      "layer_count": 13,
+      "device": "cpu",
+      "torch_device": "cpu",
+      "dtype": "float32",
+      "layers_executed": 117,
+      "layer_tokens": 585,
+      "tokens_processed": 45,
+      "active_sessions": 2,
+      "name": "mac",
+      "transport": "in-process",
+      "recoveries": 0,
+      "last_ms": 201.868,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
+    },
+    {
+      "weights": "int8-rowwise",
+      "device": "apple-metal",
+      "transport": "tcp",
+      "layer_tokens": 360,
+      "max_context": 4096,
+      "active_sessions": 2,
+      "layer_count": 8,
+      "dtype": "float32",
+      "name": "iphone",
+      "layers": [
+        13,
+        21
+      ],
+      "torch_device": "metal",
+      "tokens_processed": 45,
+      "gpu": "Apple M3",
+      "requests": 9,
+      "layers_executed": 360,
+      "max_sessions": 8,
+      "recoveries": 0,
+      "last_ms": 102.642,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
+    },
+    {
+      "layers": [
+        21,
+        28
+      ],
+      "layer_count": 7,
+      "device": "cpu",
+      "torch_device": "cpu",
+      "dtype": "float32",
+      "layers_executed": 63,
+      "layer_tokens": 315,
+      "tokens_processed": 45,
+      "active_sessions": 2,
+      "requests": 9,
+      "sessions": {
+        "8b0e6fe2e7804139858f51f4fa20d492": 4514769488,
+        "2a9f362596f6cb51": 4514769488
+      },
+      "name": "ipad",
+      "transport": "tcp",
+      "recoveries": 0,
+      "last_ms": 112.667,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
+    }
+  ],
+  "text": "The capital of France is **Paris**"
+}

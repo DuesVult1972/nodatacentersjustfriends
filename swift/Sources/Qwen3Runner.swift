@@ -1,37 +1,59 @@
 import Foundation
 import Metal
 
-/// Holds a contiguous range of complete Qwen3 decoder blocks and executes them
-/// on the Apple GPU.
+/// Executes a contiguous range of complete Qwen3 decoder blocks on the Apple GPU.
 ///
-/// Per decoder block the GPU runs: input RMSNorm, q/k/v projections, o
-/// projection + residual + post-attention RMSNorm, both SwiGLU projections,
-/// the SwiGLU activation and the down projection. Only per-head Q/K norm, RoPE,
-/// causal attention and softmax run on the CPU (real float32 math on real weights).
+/// Everything that touches the residual stream stays on the device: input
+/// RMSNorm, q/k/v projections, per-head Q/K RMSNorm, RoPE, KV-cache append,
+/// causal grouped-query attention, o projection, residual + post-attention
+/// norm, SwiGLU projections, the activation, the down projection and the final
+/// residual add.
 ///
-/// Two command-buffer waits per block: one after q/k/v (the host needs them for
-/// attention), one after the whole MLP chain.
+/// One command buffer per token, one `waitUntilCompleted` per token: the host
+/// writes the input activation and reads the output activation, nothing else.
 final class Qwen3Runner {
+    /// A projection that may be fp32 or int8 (weight-only quantization).
+    struct Weight {
+        let rows: Int
+        let cols: Int
+        let f32: MetalEngine.Matrix?
+        let i8: MetalEngine.QuantMatrix?
+        var label: String { i8 == nil ? "fp32" : "int8" }
+        var bytes: Int { i8?.bytes ?? (rows * cols * MemoryLayout<Float>.stride) }
+    }
+
     struct Layer {
-        let q: MetalEngine.Matrix
-        let k: MetalEngine.Matrix
-        let v: MetalEngine.Matrix
-        let o: MetalEngine.Matrix
-        let gate: MetalEngine.Matrix
-        let up: MetalEngine.Matrix
-        let down: MetalEngine.Matrix
-        let qNorm: [Float]
-        let kNorm: [Float]
-        let inNormBuffer: MTLBuffer
-        let postNormBuffer: MTLBuffer
+        let q: Weight
+        let k: Weight
+        let v: Weight
+        let o: Weight
+        let gate: Weight
+        let up: Weight
+        let down: Weight
+        let inNorm: MTLBuffer
+        let postNorm: MTLBuffer
+        let qNorm: MTLBuffer
+        let kNorm: MTLBuffer
+    }
+
+    /// KV cache for one layer: [capacity, kvHeads*headDim] float32 rows.
+    final class KVCache {
+        var keys: MTLBuffer
+        var values: MTLBuffer
+        var capacity: Int
+        var count = 0
+        init(keys: MTLBuffer, values: MTLBuffer, capacity: Int) {
+            self.keys = keys
+            self.values = values
+            self.capacity = capacity
+        }
     }
 
     final class SessionState {
-        var keys: [[Float]] = []
-        var values: [[Float]] = []
+        var kvs: [KVCache]
+        init(layerCount: Int) { kvs = [] ; _ = layerCount }
     }
 
-    /// Reused across tokens and layers; allocated once.
     final class Scratch {
         let x, y, q, k, v, att, o, res, y2, gate, up, w, down: MTLBuffer
         init(engine: MetalEngine, cfg: Qwen3Config) throws {
@@ -64,14 +86,19 @@ final class Qwen3Runner {
     let layers: [Layer]
     let maxSessions: Int
     let maxContext: Int
-    var sessions: [String: [SessionState]] = [:]
-    var layersExecuted = 0   // block invocations
-    var layerTokens = 0      // layer x token work units
+    var sessions: [String: [KVCache]] = [:]
+    var layersExecuted = 0        // block invocations
+    var layerTokens = 0           // layer x token work units
     var tokensProcessed = 0
     private var scratch: Scratch?
+    private let cosTable: MTLBuffer
+    private let sinTable: MTLBuffer
+    private let kvStride: Int
+
+    let quantized: Bool
 
     init(modelDirectory: String, start: Int, end: Int, engine: MetalEngine,
-         maxSessions: Int = 8, maxContext: Int = 4096) throws {
+         maxSessions: Int = 8, maxContext: Int = 4096, quantize: Bool = false) throws {
         let cfg = try Qwen3Config.load(directory: modelDirectory)
         guard 0 <= start, start < end, end <= cfg.layers else {
             throw MeshFailure("invalid layer range \(start)..<\(end)")
@@ -84,17 +111,23 @@ final class Qwen3Runner {
         var loaded: [Layer] = []
         loaded.reserveCapacity(end - start)
         for i in start..<end {
-            func weight(_ name: String, _ rows: Int, _ cols: Int) throws -> MetalEngine.Matrix {
+            func weight(_ name: String, _ rows: Int, _ cols: Int) throws -> Weight {
                 let values = try store.float32(name)
                 guard values.count == rows * cols else {
                     throw MeshFailure("\(name) has \(values.count) values, expected \(rows * cols)")
                 }
+                if quantize {
+                    guard let matrix = engine.quantize(values, rows: rows, cols: cols) else {
+                        throw MeshFailure("could not quantize \(name)")
+                    }
+                    return Weight(rows: rows, cols: cols, f32: nil, i8: matrix)
+                }
                 guard let matrix = engine.matrix(values, rows: rows, cols: cols) else {
                     throw MeshFailure("could not upload \(name) to the GPU")
                 }
-                return matrix
+                return Weight(rows: rows, cols: cols, f32: matrix, i8: nil)
             }
-            func normBuffer(_ name: String, _ count: Int) throws -> MTLBuffer {
+            func buffer(_ name: String, _ count: Int) throws -> MTLBuffer {
                 let values = try store.float32(name)
                 guard values.count == count else {
                     throw MeshFailure("\(name) has \(values.count) values, expected \(count)")
@@ -115,10 +148,34 @@ final class Qwen3Runner {
                 gate: try weight(prefix + mlp + "gate_proj.weight", cfg.intermediate, cfg.hidden),
                 up: try weight(prefix + mlp + "up_proj.weight", cfg.intermediate, cfg.hidden),
                 down: try weight(prefix + mlp + "down_proj.weight", cfg.hidden, cfg.intermediate),
-                qNorm: try store.float32(prefix + attn + "q_norm.weight"),
-                kNorm: try store.float32(prefix + attn + "k_norm.weight"),
-                inNormBuffer: try normBuffer(prefix + "input_layernorm.weight", cfg.hidden),
-                postNormBuffer: try normBuffer(prefix + "post_attention_layernorm.weight", cfg.hidden)))
+                inNorm: try buffer(prefix + "input_layernorm.weight", cfg.hidden),
+                postNorm: try buffer(prefix + "post_attention_layernorm.weight", cfg.hidden),
+                qNorm: try buffer(prefix + attn + "q_norm.weight", cfg.headDim),
+                kNorm: try buffer(prefix + attn + "k_norm.weight", cfg.headDim)))
+        }
+
+        // RoPE tables for every position the worker will accept, built once in
+        // float32 so the GPU can index them with a buffer offset.
+        let dim = cfg.headDim
+        let half = dim / 2
+        var cosValues = [Float](repeating: 1, count: maxContext * dim)
+        var sinValues = [Float](repeating: 0, count: maxContext * dim)
+        for position in 0..<maxContext {
+            for i in 0..<half {
+                let invFreq = 1.0 / pow(cfg.ropeTheta, Double(2 * i) / Double(dim))
+                let angle = Double(position) * invFreq
+                let c = Float(cos(angle))
+                let s = Float(sin(angle))
+                let base = position * dim
+                cosValues[base + i] = c
+                cosValues[base + i + half] = c
+                sinValues[base + i] = s
+                sinValues[base + i + half] = s
+            }
+        }
+        guard let cosBuffer = engine.matrix(cosValues, rows: maxContext, cols: dim)?.buffer,
+              let sinBuffer = engine.matrix(sinValues, rows: maxContext, cols: dim)?.buffer else {
+            throw MeshFailure("could not upload RoPE tables")
         }
         self.cfg = cfg
         self.engine = engine
@@ -127,15 +184,18 @@ final class Qwen3Runner {
         self.layers = loaded
         self.maxSessions = maxSessions
         self.maxContext = maxContext
+        self.cosTable = cosBuffer
+        self.sinTable = sinBuffer
+        self.kvStride = cfg.kvHeads * cfg.headDim
+        self.quantized = quantize
     }
 
     var layerRange: [Int] { [start, end] }
 
     func reset(_ session: String) { sessions.removeValue(forKey: session) }
 
-    func positions(_ session: String) -> Int { sessions[session]?.first?.keys.count ?? 0 }
+    func positions(_ session: String) -> Int { sessions[session]?.first?.count ?? 0 }
 
-    /// Executes all layers for `count` consecutive tokens beginning at `startPos`.
     func forward(session: String, startPos: Int, input: [Float], count: Int) throws -> [Float] {
         let hidden = cfg.hidden
         guard input.count == count * hidden else {
@@ -146,168 +206,129 @@ final class Qwen3Runner {
         }
         if sessions[session] == nil {
             guard sessions.count < maxSessions else { throw MeshFailure("session limit reached") }
-            sessions[session] = (0..<layers.count).map { _ in SessionState() }
+            sessions[session] = try makeCaches()
         }
         if scratch == nil { scratch = try Scratch(engine: engine, cfg: cfg) }
-        var state = sessions[session]!
-        guard state.first?.keys.count ?? 0 == startPos else {
-            throw MeshFailure("KV position mismatch: cache holds \(state.first?.keys.count ?? 0), got \(startPos)")
+        var caches = sessions[session]!
+        guard caches.first?.count ?? 0 == startPos else {
+            throw MeshFailure("KV position mismatch: cache holds \(caches.first?.count ?? 0), got \(startPos)")
         }
 
         var output = input
         for token in 0..<count {
             let base = token * hidden
             var x = Array(output[base..<(base + hidden)])
-            for index in layers.indices {
-                x = try run(layer: layers[index], state: &state[index],
-                            position: startPos + token, x: x)
-            }
+            let position = startPos + token
+            try ensureCapacity(&caches, need: position + 1)
+            x = try runToken(x: x, position: position, caches: &caches)
             output.replaceSubrange(base..<(base + hidden), with: x)
         }
-        sessions[session] = state
-        for _ in layers { layersExecuted += 1 }
-        for _ in 0..<count { layerTokens += layers.count }
+        for cache in caches { cache.count = startPos + count }
+        sessions[session] = caches
+        layersExecuted += layers.count * count
+        layerTokens += layers.count * count
         tokensProcessed += count
         return output
     }
 
-    // MARK: - block math
+    // MARK: - execution
 
-    private func run(layer: Layer, state: inout SessionState, position: Int,
-                     x: [Float]) throws -> [Float] {
-        let hidden = cfg.hidden
-        let heads = cfg.heads
-        let kvHeads = cfg.kvHeads
-        let headDim = cfg.headDim
-        let group = cfg.group
+    private func runToken(x: [Float], position: Int, caches: inout [KVCache]) throws -> [Float] {
         guard let scratch else { throw MeshFailure("scratch buffers missing") }
-
         engine.write(x, into: scratch.x)
+        guard let command = engine.makeCommandBuffer() else { throw MeshFailure("no command buffer") }
+        let rowBytes = kvStride * MemoryLayout<Float>.stride
+        let tableOffset = position * cfg.headDim * MemoryLayout<Float>.stride
 
-        // Command 1: input norm + q/k/v projections.
-        guard let command1 = engine.makeCommandBuffer() else { throw MeshFailure("no command buffer") }
-        engine.encodeNorm(x: scratch.x, weight: layer.inNormBuffer, out: scratch.y,
-                          cols: hidden, eps: cfg.eps, command1)
-        engine.encodeMatvec(layer.q, x: scratch.y, y: scratch.q, command1)
-        engine.encodeMatvec(layer.k, x: scratch.y, y: scratch.k, command1)
-        engine.encodeMatvec(layer.v, x: scratch.y, y: scratch.v, command1)
-        guard engine.commitAndWait(command1) else { throw MeshFailure("metal command failed (qkv)") }
+        for index in layers.indices {
+            let layer = layers[index]
+            let cache = caches[index]
 
-        var q = engine.read(scratch.q, count: heads * headDim)
-        var k = engine.read(scratch.k, count: kvHeads * headDim)
-        let v = engine.read(scratch.v, count: kvHeads * headDim)
+            engine.encodeNorm(x: scratch.x, weight: layer.inNorm, out: scratch.y,
+                              cols: cfg.hidden, eps: cfg.eps, command)
+            encode(layer.q, x: scratch.y, y: scratch.q, command)
+            encode(layer.k, x: scratch.y, y: scratch.k, command)
+            encode(layer.v, x: scratch.y, y: scratch.v, command)
+            engine.encodeQkNormRope(x: scratch.q, weight: layer.qNorm,
+                                    cos: cosTable, sin: sinTable,
+                                    cosOffset: tableOffset, sinOffset: tableOffset,
+                                    headCount: cfg.heads, headDim: cfg.headDim,
+                                    eps: cfg.eps, command)
+            engine.encodeQkNormRope(x: scratch.k, weight: layer.kNorm,
+                                    cos: cosTable, sin: sinTable,
+                                    cosOffset: tableOffset, sinOffset: tableOffset,
+                                    headCount: cfg.kvHeads, headDim: cfg.headDim,
+                                    eps: cfg.eps, command)
+            // Append this token's K/V to the session cache for this layer.
+            engine.encodeCopy(from: scratch.k, sourceOffset: 0, to: cache.keys,
+                              targetOffset: position * rowBytes, count: kvStride, command)
+            engine.encodeCopy(from: scratch.v, sourceOffset: 0, to: cache.values,
+                              targetOffset: position * rowBytes, count: kvStride, command)
 
-        // Per-head Q/K RMSNorm and RoPE (float32, HF rotate_half convention).
-        let (cosTable, sinTable) = ropeTables(position)
-        for head in 0..<heads {
-            let offset = head * headDim
-            rmsNormInPlace(&q, offset: offset, length: headDim, weight: layer.qNorm)
-            applyRoPE(&q, offset: offset, length: headDim, cos: cosTable, sin: sinTable)
+            engine.encodeAttention(q: scratch.q, keys: cache.keys, values: cache.values,
+                                   out: scratch.att, heads: cfg.heads, kvHeads: cfg.kvHeads,
+                                   headDim: cfg.headDim, positions: position + 1, command)
+            encode(layer.o, x: scratch.att, y: scratch.o, command)
+            engine.encodeAddNorm(delta: scratch.o, x: scratch.x, weight: layer.postNorm,
+                                 res: scratch.res, out: scratch.y2, cols: cfg.hidden,
+                                 eps: cfg.eps, command)
+            encode(layer.gate, x: scratch.y2, y: scratch.gate, command)
+            encode(layer.up, x: scratch.y2, y: scratch.up, command)
+            engine.encodeSwiglu(gate: scratch.gate, up: scratch.up, out: scratch.w,
+                                count: cfg.intermediate, command)
+            encode(layer.down, x: scratch.w, y: scratch.down, command)
+            engine.encodeAdd(scratch.res, scratch.down, out: scratch.x, count: cfg.hidden, command)
         }
-        for head in 0..<kvHeads {
-            let offset = head * headDim
-            rmsNormInPlace(&k, offset: offset, length: headDim, weight: layer.kNorm)
-            applyRoPE(&k, offset: offset, length: headDim, cos: cosTable, sin: sinTable)
-        }
-        state.keys.append(k)
-        state.values.append(v)
 
-        // Causal grouped-query attention against the session KV cache.
-        var attention = [Float](repeating: 0, count: heads * headDim)
-        let scale = 1.0 / Float(Double(headDim).squareRoot())
-        var scores = [Float](repeating: 0, count: state.keys.count)
-        for head in 0..<heads {
-            let kvHead = head / group
-            let qBase = head * headDim
-            let keyBase = kvHead * headDim
-            var maxScore = -Float.greatestFiniteMagnitude
-            for t in state.keys.indices {
-                var dot: Float = 0
-                let keys = state.keys[t]
-                for d in 0..<headDim { dot += q[qBase + d] * keys[keyBase + d] }
-                let score = dot * scale
-                scores[t] = score
-                if score > maxScore { maxScore = score }
-            }
-            var total: Float = 0
-            for t in scores.indices {
-                let value = expf(scores[t] - maxScore)
-                scores[t] = value
-                total += value
-            }
-            let inv = 1 / total
-            let outBase = head * headDim
-            for t in scores.indices {
-                let weight = scores[t] * inv
-                let values = state.values[t]
-                for d in 0..<headDim {
-                    attention[outBase + d] += weight * values[keyBase + d]
-                }
-            }
-        }
-        engine.write(attention, into: scratch.att)
-
-        // Command 2: o_proj, residual, post norm, full SwiGLU MLP — one sync.
-        guard let command2 = engine.makeCommandBuffer() else { throw MeshFailure("no command buffer") }
-        engine.encodeMatvec(layer.o, x: scratch.att, y: scratch.o, command2)
-        engine.encodeAddNorm(delta: scratch.o, x: scratch.x, weight: layer.postNormBuffer,
-                             res: scratch.res, out: scratch.y2, cols: hidden,
-                             eps: cfg.eps, command2)
-        engine.encodeMatvec(layer.gate, x: scratch.y2, y: scratch.gate, command2)
-        engine.encodeMatvec(layer.up, x: scratch.y2, y: scratch.up, command2)
-        engine.encodeSwiglu(gate: scratch.gate, up: scratch.up, out: scratch.w,
-                            count: cfg.intermediate, command2)
-        engine.encodeMatvec(layer.down, x: scratch.w, y: scratch.down, command2)
-        guard engine.commitAndWait(command2) else { throw MeshFailure("metal command failed (mlp)") }
-
-        let residual = engine.read(scratch.res, count: hidden)
-        let fed = engine.read(scratch.down, count: hidden)
-        var result = [Float](repeating: 0, count: hidden)
-        for i in 0..<hidden { result[i] = residual[i] + fed[i] }
-        return result
+        guard engine.commitAndWait(command) else { throw MeshFailure("metal command failed") }
+        return engine.read(scratch.x, count: cfg.hidden)
     }
 
-    private func ropeTables(_ position: Int) -> ([Float], [Float]) {
-        let dim = cfg.headDim
-        let half = dim / 2
-        var cosTable = [Float](repeating: 1, count: dim)
-        var sinTable = [Float](repeating: 0, count: dim)
-        for i in 0..<half {
-            let invFreq = 1.0 / pow(cfg.ropeTheta, Double(2 * i) / Double(dim))
-            let angle = Double(position) * invFreq
-            let c = Float(cos(angle))
-            let s = Float(sin(angle))
-            cosTable[i] = c
-            cosTable[i + half] = c
-            sinTable[i] = s
-            sinTable[i + half] = s
-        }
-        return (cosTable, sinTable)
-    }
-
-    private func applyRoPE(_ vector: inout [Float], offset: Int, length: Int,
-                           cos: [Float], sin: [Float]) {
-        let half = length / 2
-        var original = [Float](repeating: 0, count: half)
-        for i in 0..<half { original[i] = vector[offset + i] }
-        var upper = [Float](repeating: 0, count: half)
-        for i in 0..<half { upper[i] = vector[offset + half + i] }
-        for i in 0..<half {
-            vector[offset + i] = original[i] * cos[i] - upper[i] * sin[i]
-            vector[offset + half + i] = upper[i] * cos[i + half] + original[i] * sin[i + half]
+    private func encode(_ weight: Weight, x: MTLBuffer, y: MTLBuffer,
+                        _ command: MTLCommandBuffer) {
+        if let quantized = weight.i8 {
+            engine.encodeMatvec(quantized, x: x, y: y, command)
+        } else if let dense = weight.f32 {
+            engine.encodeMatvec(dense, x: x, y: y, command)
         }
     }
 
-    private func rmsNormInPlace(_ vector: inout [Float], offset: Int, length: Int,
-                                weight: [Float]) {
-        var sum: Float = 0
-        for i in 0..<length {
-            let value = vector[offset + i]
-            sum += value * value
+    // MARK: - KV cache growth
+
+    private func makeCaches(capacity: Int = 128) throws -> [KVCache] {
+        var caches: [KVCache] = []
+        for _ in layers.indices {
+            guard let keys = engine.emptyVector(capacity * kvStride),
+                  let values = engine.emptyVector(capacity * kvStride) else {
+                throw MeshFailure("could not allocate KV cache")
+            }
+            caches.append(KVCache(keys: keys, values: values, capacity: capacity))
         }
-        let scale = 1.0 / sqrtf(sum / Float(length) + cfg.eps)
-        for i in 0..<length {
-            vector[offset + i] = vector[offset + i] * scale * weight[i]
+        return caches
+    }
+
+    private func ensureCapacity(_ caches: inout [KVCache], need: Int) throws {
+        guard let first = caches.first, need > first.capacity else { return }
+        var capacity = first.capacity
+        while capacity < need { capacity *= 2 }
+        capacity = min(capacity, maxContext)
+        for index in caches.indices {
+            let old = caches[index]
+            guard let keys = engine.emptyVector(capacity * kvStride),
+                  let values = engine.emptyVector(capacity * kvStride),
+                  let command = engine.makeCommandBuffer() else {
+                throw MeshFailure("could not grow KV cache")
+            }
+            let used = old.count
+            if used > 0 {
+                engine.encodeCopy(from: old.keys, sourceOffset: 0, to: keys,
+                                  targetOffset: 0, count: used * kvStride, command)
+                engine.encodeCopy(from: old.values, sourceOffset: 0, to: values,
+                                  targetOffset: 0, count: used * kvStride, command)
+            }
+            guard engine.commitAndWait(command) else { throw MeshFailure("KV grow copy failed") }
+            caches[index] = KVCache(keys: keys, values: values, capacity: capacity)
+            caches[index].count = used
         }
     }
 
@@ -318,6 +339,7 @@ final class Qwen3Runner {
             "device": "apple-metal",
             "torch_device": "metal",
             "dtype": "float32",
+            "weights": quantized ? "int8-rowwise" : "fp32",
             "layers_executed": layersExecuted,
             "layer_tokens": layerTokens,
             "tokens_processed": tokensProcessed,

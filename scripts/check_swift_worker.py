@@ -1,5 +1,6 @@
 """Parity check: Swift/Metal worker vs the Python block runner on real weights."""
 import json
+import os
 import secrets
 import subprocess
 import sys
@@ -26,7 +27,8 @@ def start_worker():
     proc = subprocess.Popen(
         [str(ROOT / "swift/build/meshworker-swift"), "--model", MODEL,
          "--layers", f"{START}:{END}", "--port", "0", "--token", TOKEN,
-         "--name", "swift-metal", "--ready-file", str(ready)],
+         "--name", "swift-metal", "--ready-file", str(ready)]
+        + (["--quantize", "int8"] if os.environ.get("QUANT") == "int8" else []),
         cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     deadline = time.time() + 180
     while time.time() < deadline:

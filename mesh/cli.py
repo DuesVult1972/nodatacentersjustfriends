@@ -45,7 +45,8 @@ def environment() -> dict:
 class WorkerProcess:
     """A worker running in a separate OS process, which is what a remote device is."""
 
-    def __init__(self, name, model, layers, device, dtype="float32", threads=2):
+    def __init__(self, name, model, layers, device, dtype="float32", threads=2,
+                 corrupt: float = 0.0):
         self.name = name
         self.token = secrets.token_urlsafe(24)
         fd, ready = tempfile.mkstemp(prefix=f"mesh-{name}-", suffix=".json")
@@ -58,7 +59,8 @@ class WorkerProcess:
                "--model", str(model), "--layers", f"{layers[0]}:{layers[1]}",
                "--device", device, "--dtype", dtype, "--threads", str(threads),
                "--name", name, "--host", "127.0.0.1", "--port", "0",
-               "--token", self.token, "--ready-file", str(self.ready_file)]
+               "--token", self.token, "--corrupt", str(corrupt),
+               "--ready-file", str(self.ready_file)]
         env = dict(os.environ, PYTHONPATH=str(repo_root()))
         self.proc = subprocess.Popen(cmd, stdout=self._log_handle,
                                      stderr=subprocess.STDOUT, env=env)
@@ -107,7 +109,7 @@ class WorkerProcess:
 class NativeWorkerProcess(WorkerProcess):
     """A Swift + Metal worker (the code path shared with the iOS app)."""
 
-    def __init__(self, name, model, layers, binary=None, host="127.0.0.1"):
+    def __init__(self, name, model, layers, binary=None, host="127.0.0.1", quantize=""):
         self.name = name
         self.token = secrets.token_urlsafe(24)
         fd, ready = tempfile.mkstemp(prefix=f"mesh-{name}-", suffix=".json")
@@ -123,6 +125,8 @@ class NativeWorkerProcess(WorkerProcess):
         cmd = [binary, "--model", str(model), "--layers", f"{layers[0]}:{layers[1]}",
                "--host", host, "--port", "0", "--token", self.token,
                "--name", name, "--ready-file", str(self.ready_file)]
+        if quantize:
+            cmd += ["--quantize", quantize]
         self.proc = subprocess.Popen(cmd, stdout=self._log_handle,
                                      stderr=subprocess.STDOUT)
         self.port = self._await_ready()
@@ -131,7 +135,9 @@ class NativeWorkerProcess(WorkerProcess):
 def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
                   device_local="mps", device_remote="cpu", dtype="float32",
                   standby: dict[str, WorkerProcess] | None = None,
-                  native: set[str] | None = None, native_binary: str | None = None):
+                  native: set[str] | None = None, native_binary: str | None = None,
+                  corrupt: dict[str, float] | None = None,
+                  native_quantize: str = ""):
     """splits: {name: (start, end)} in pipeline order. `local` names the in-process node."""
     cfg, _ = load_config(model)
     nodes, processes = [], []
@@ -140,11 +146,13 @@ def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
             nodes.append(NodeSpec(name=name, layers=(start, end), local=True,
                                   device=device_local, dtype=dtype))
         elif native and name in native:
-            proc = NativeWorkerProcess(name, model, (start, end), native_binary)
+            proc = NativeWorkerProcess(name, model, (start, end), native_binary,
+                                       quantize=native_quantize)
             processes.append(proc)
             nodes.append(proc.spec((start, end)))
         else:
-            proc = WorkerProcess(name, model, (start, end), device_remote, dtype)
+            proc = WorkerProcess(name, model, (start, end), device_remote, dtype,
+                                 corrupt=(corrupt or {}).get(name, 0.0))
             processes.append(proc)
             nodes.append(proc.spec((start, end)))
     for name, (start, end) in (standby or {}).items():
@@ -153,10 +161,17 @@ def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
             if native and name in native:
                 proc = NativeWorkerProcess(name, model, (start, end), native_binary)
             else:
-                proc = WorkerProcess(name, model, (start, end), device_remote, dtype)
+                proc = WorkerProcess(name, model, (start, end), device_remote, dtype,
+                                     corrupt=(corrupt or {}).get(name, 0.0))
             processes.append(proc)
         nodes.append(proc.spec((start, end), standby=True))
-    pipeline = Pipeline.from_spec(model, nodes)
+    try:
+        pipeline = Pipeline.from_spec(model, nodes)
+    except Exception:
+        # Never leave spawned workers behind if the plan or handshake fails.
+        for proc in processes:
+            proc.stop()
+        raise
     return cfg, pipeline, processes
 
 
@@ -174,7 +189,8 @@ def cmd_demo(args) -> int:
                                            device_local=args.local_device,
                                            device_remote=args.remote_device,
                                            dtype=args.dtype, native=native_roles(args),
-                                           native_binary=args.native_binary)
+                                           native_binary=args.native_binary,
+                                           native_quantize=getattr(args, "native_quantize", ""))
     try:
         coordinator = Coordinator(args.model, pipeline, device=args.coordinator_device,
                                   dtype=getattr(torch, args.dtype))
@@ -183,6 +199,8 @@ def cmd_demo(args) -> int:
         result = coordinator.generate(
             args.prompt, max_tokens=args.max_tokens, temperature=args.temperature,
             top_p=args.top_p, seed=args.seed,
+            prefill_chunk=args.prefill_chunk,
+            verify_every=getattr(args, "verify_every", 0),
             on_token=None if args.quiet else (lambda tok, text: print(text, end="", flush=True)),
         )
         if not args.quiet:
@@ -218,7 +236,8 @@ def cmd_verify(args) -> int:
                                            device_local=args.local_device,
                                            device_remote=args.remote_device,
                                            dtype=args.dtype, native=native_roles(args),
-                                           native_binary=args.native_binary)
+                                           native_binary=args.native_binary,
+                                           native_quantize=getattr(args, "native_quantize", ""))
     try:
         coordinator = Coordinator(args.model, pipeline, device=args.coordinator_device,
                                   dtype=getattr(torch, args.dtype))
@@ -282,8 +301,12 @@ def main(argv=None) -> int:
     demo.add_argument("--temperature", type=float, default=0.0)
     demo.add_argument("--top-p", type=float, default=0.9)
     demo.add_argument("--seed", type=int, default=None)
+    demo.add_argument("--prefill-chunk", type=int, default=None)
+    demo.add_argument("--verify-every", type=int, default=0,
+                      help="mirror every token through the replica and compare")
     demo.add_argument("--native", default="", help="comma separated roles to run as Swift/Metal workers")
     demo.add_argument("--native-binary", default=None)
+    demo.add_argument("--native-quantize", default="", choices=["", "int8"])
     demo.add_argument("--quiet", action="store_true")
     demo.add_argument("--evidence")
     demo.set_defaults(func=cmd_demo)
@@ -298,8 +321,11 @@ def main(argv=None) -> int:
     verify.add_argument("--coordinator-device", default="cpu", choices=["cpu", "mps"])
     verify.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
     verify.add_argument("--max-tokens", type=int, default=8)
+    verify.add_argument("--prefill-chunk", type=int, default=None)
+    verify.add_argument("--verify-every", type=int, default=0)
     verify.add_argument("--native", default="", help="comma separated roles to run as Swift/Metal workers")
     verify.add_argument("--native-binary", default=None)
+    verify.add_argument("--native-quantize", default="", choices=["", "int8"])
     verify.add_argument("--evidence")
     verify.set_defaults(func=cmd_verify)
 
@@ -319,7 +345,27 @@ def main(argv=None) -> int:
     fail.add_argument("--quiet", action="store_true")
     fail.add_argument("--evidence")
 
+    cheat = sub.add_parser("cheat", help="detect a lying worker with replica verification")
+    cheat.add_argument("--model", default="models/Qwen3-0.6B")
+    cheat.add_argument("--prompt", default="Name the largest planet in the solar system.")
+    cheat.add_argument("--roles", default="mac,iphone,ipad")
+    cheat.add_argument("--weights", default="2,1.2,1")
+    cheat.add_argument("--victim", default=None)
+    cheat.add_argument("--corrupt", type=float, default=0.05)
+    cheat.add_argument("--max-tokens", type=int, default=8)
+    cheat.add_argument("--local-device", default="cpu", choices=["cpu", "mps"])
+    cheat.add_argument("--remote-device", default="cpu", choices=["cpu", "mps"])
+    cheat.add_argument("--coordinator-device", default="cpu", choices=["cpu", "mps"])
+    cheat.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
+    cheat.add_argument("--check-reference", action="store_true", default=True)
+    cheat.add_argument("--quiet", action="store_true")
+    cheat.add_argument("--evidence")
+
     args = parser.parse_args(argv)
+    if args.command == "cheat":
+        from .cheat_demo import cmd_cheat
+
+        return cmd_cheat(args)
     if args.command == "failover":
         from .failover_demo import cmd_failover
 

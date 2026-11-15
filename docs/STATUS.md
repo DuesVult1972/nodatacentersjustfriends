@@ -19,6 +19,11 @@ Tools only, no full Xcode).
 | Worker loss → standby replica promoted → KV rebuilt from prefix → identical output | `evidence/failover.json`, `test_worker_loss_fails_over_to_replica` |
 | Worker loss without replica fails loudly (no silent wrong output) | `test_lost_worker_without_replica_raises` |
 | Native Swift worker executing real Qwen3 blocks on the Apple GPU via custom Metal kernels | `swift/build-macos.sh`, `tests/test_native.py` |
+| GPU attention, per-head Q/K RMSNorm, RoPE and KV append in Metal — one sync per token | `swift/Sources/MetalEngine.swift`, `scripts/time_swift.py` |
+| Chunked prefill (bounded memory, testable mid-prefill failure) | `generate_ids(prefill_chunk=…)`, `test_worker_loss_during_chunked_prefill_recovers` |
+| Shadow verification against a replica, peer quarantine, KV rebuild | `evidence/cheat.json`, `test_lying_worker_is_quarantined` |
+| Double failure aborts instead of returning corrupt text | `test_double_failure_aborts_instead_of_corrupting` |
+| int8 weight-only quantization with per-row scales | `--native-quantize int8`, `scripts/quant_error.py` |
 | Swift worker as a pipeline stage (production path for the iOS app) | `evidence/verify-native.json` |
 | Auth token on every frame, session ownership, frame/shape/dtype validation | `tests/test_protocol.py` |
 | Separate OS processes per remote role, real sockets, real auth | `mesh/cli.py WorkerProcess` |
@@ -26,18 +31,26 @@ Tools only, no full Xcode).
 ### Real numbers
 
 ```
-single device, CPU, 28 layers        16.31 tok/s
-single device, Metal/MPS, 28 layers  27.92 tok/s
-3-way torch split (MPS + 2×CPU)      12.46 tok/s, prefill 203 ms
-3-way with Swift/Metal stage         20.00 tok/s, prefill 325 ms
-Swift/Metal worker, 8 layers/token   11.1 ms  (torch MPS does 13 layers in 5.5 ms)
+single device, CPU, 28 layers           16.31 tok/s
+single device, Metal/MPS, 28 layers     27.92 tok/s
+3-way torch split (MPS + 2×CPU)         12.46 tok/s, prefill 203 ms
+3-way with Swift/Metal stage            19.8 tok/s
+3-way with Swift/Metal int8 stage       26.7 tok/s
+Swift/Metal worker, 8 layers, fp32       6.45 ms/token (GPU attention, 1 sync/token)
+Swift/Metal worker, 8 layers, int8       3.14 ms/token
+int8 vs fp32 hidden error, 8 layers      ~2.2 % relative
+int8 vs fp32 greedy tokens, 48 tokens    diverges at token ~33
 ```
+
+The Swift stage reports ~6.5 ms alone but ~12 ms inside the 3-way pipeline: the
+torch/MPS stage and the Swift stage share this machine's single GPU. On separate
+devices that contention does not exist.
 
 ## Implemented but NOT verified
 
 | Item | Why |
 |---|---|
-| iOS app (`swift/ios/`) | never compiled: full Xcode is not installed (`xcode-select` points at Command Line Tools, no iphoneos SDK) |
+| iOS app (`swift/ios/`) | `project.yml` generates `MeshWorker.xcodeproj` (verified with xcodegen 2.46.0) and the SwiftUI file parses, but it has never been type-checked, linked or signed: no full Xcode, no iphoneos SDK |
 | Signed `.ipa` | requires Xcode + Apple ID/team + a connected device |
 | Real iPhone/iPad participation | no device was connected; layers 13–20 and 21–27 were executed by CPU processes and by the macOS GPU build, not by phones |
 | TLS transport | Python worker supports `--tls-cert/--tls-key`; untested end to end, and the Swift worker does not terminate TLS |
@@ -47,11 +60,15 @@ Swift/Metal worker, 8 layers/token   11.1 ms  (torch MPS does 13 layers in 5.5 m
 
 * Automatic discovery/pairing (mDNS, QR codes); hosts, ports, tokens and layer
   ranges are configured explicitly.
-* Quantization (only fp32 weights today: ~2.4 GB total, ~62 MB per layer, which
-  is more than a phone should hold); model shard download/integrity verification.
+* Quantization beyond weight-only int8: no calibration/outlier handling (hence the
+  ~33-token divergence), no activation quantization, no int4. Full fp32 is still
+  the default: ~2.4 GB total, ~62 MB per layer, more than a phone should hold.
+* Model shard download and integrity verification.
 * WAN transport, NAT traversal, relaying, CUDA peers, multiple model families.
 * Contribution accounting, fair scheduling, sybil resistance, public network.
-* Attention and RoPE on the GPU in the Swift worker (they run on the CPU).
+* Thermal/power governors and battery-aware scheduling on the workers.
+* Independent replica assignment (both replicas on peers chosen by the
+  coordinator, currently a standby attached to the same primary).
 * A Mac GUI; the current interface is the CLI.
 * Dynamic re-partitioning after a loss: failover uses a replica with the same
   layer range because a worker cannot load a different range at runtime.

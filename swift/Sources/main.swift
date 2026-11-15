@@ -49,10 +49,11 @@ guard let engine = MetalEngine() else {
 }
 
 let begin = Date()
+let quantize = (arguments["quantize"] ?? "fp32").lowercased() == "int8"
 let runner: Qwen3Runner
 do {
     runner = try Qwen3Runner(modelDirectory: model, start: layerStart, end: layerEnd,
-                             engine: engine)
+                             engine: engine, quantize: quantize)
 } catch {
     FileHandle.standardError.write("load failed: \(error)\n".data(using: .utf8)!)
     exit(4)
@@ -71,6 +72,7 @@ do {
         "device": "apple-metal",
         "gpu": engine.name,
         "dtype": "float32",
+        "weights": quantize ? "int8-rowwise" : "fp32",
         "load_seconds": (loadSeconds * 1000).rounded() / 1000,
         "language": "swift",
     ]

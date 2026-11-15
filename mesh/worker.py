@@ -39,7 +39,7 @@ def parse_layers(spec: str, total: int) -> tuple[int, int]:
 
 
 class WorkerService:
-    def __init__(self, runner: BlockRunner, name: str, token: str):
+    def __init__(self, runner: BlockRunner, name: str, token: str, corrupt: float = 0.0):
         if not token or len(token) < 16:
             raise SystemExit("--token must be at least 16 characters")
         self.runner = runner
@@ -49,6 +49,9 @@ class WorkerService:
         self.owner: dict[str, int] = {}     # session -> connection id
         self.started = time.time()
         self.requests = 0
+        # Test-harness only: scales activations so the coordinator's replica
+        # verification has something to catch. Never enable in normal use.
+        self.corrupt = float(corrupt)
 
     def identity(self) -> dict:
         stats = self.runner.stats()
@@ -121,6 +124,8 @@ class WorkerService:
                 return ({"ok": False, "error": f"{type(exc).__name__}: {exc}",
                          "code": "execution_error"}, b"")
             elapsed_ms = (time.perf_counter() - begin) * 1000.0
+            if self.corrupt:
+                y = y * (1.0 + self.corrupt)
             out = y.detach().to("cpu", torch.float32).numpy()
             self.requests += 1
             reply = {
@@ -180,7 +185,7 @@ def build_runner(args) -> BlockRunner:
 def serve(args, ready_path: str | None = None) -> None:
     torch.set_num_threads(args.threads)
     runner = build_runner(args)
-    service = WorkerService(runner, args.name, args.token)
+    service = WorkerService(runner, args.name, args.token, corrupt=args.corrupt)
     tls = None
     if args.tls_cert:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -217,6 +222,8 @@ def main(argv=None) -> None:
     parser.add_argument("--max-context", type=int, default=4096)
     parser.add_argument("--tls-cert")
     parser.add_argument("--tls-key")
+    parser.add_argument("--corrupt", type=float, default=0.0,
+                        help="TEST HARNESS ONLY: scale activations to simulate a lying peer")
     parser.add_argument("--ready-file")
     args = parser.parse_args(argv)
     serve(args, args.ready_file)
