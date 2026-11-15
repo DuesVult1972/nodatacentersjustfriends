@@ -91,6 +91,17 @@ python -m mesh.cli link --airdrop                          # URL + Desktop .webl
 `--tls` matters: browsers only expose WebGPU in a secure context, so plain
 `http://192.168.x.x` gives "WebGPU is not available in this browser" on a device
 that supports it perfectly well. Accept the certificate warning once per device.
+If a phone seems stuck, remember the first request downloads a shard: the page now
+streams it with a live MB counter, and defaults to **4 layers (63 MB)** rather than
+28 (442 MB), because a tab can be killed for memory before 442 MB arrives. Run the
+full model with `?start=0&end=28` once 4 layers work.
+
+If a device cannot load the HTTPS page at all, open `http://<ip>:8766/diag` — a
+plain-HTTP, read-only listener that proves the network path works before the
+certificate is accepted. If that loads and https does not, the device is rejecting
+the self-signed certificate; if neither loads, the device is on another network
+(guest Wi-Fi, cellular, or AP isolation).
+
 If a device still fails, open `/diag` on it — that page reports the secure-context
 flag, whether `navigator.gpu` exists, the OS version and whether the server is
 reachable, and prints the specific fix.

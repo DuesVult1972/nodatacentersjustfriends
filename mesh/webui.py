@@ -85,7 +85,7 @@ async function ask() {
 
 
 
-DIAG_PAGE = """<!doctype html>
+DIAG_PAGE = r"""<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Qwen Mesh — device check</title>
@@ -309,6 +309,24 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
+class PlainHandler(Handler):
+    """HTTP (no TLS) listener for reachability checks only.
+
+    A device that cannot get past the self-signed certificate warning can still
+    open /diag here, which separates 'network unreachable' from 'certificate not
+    accepted'. Nothing that carries prompts is exposed: only /diag and /status.
+    """
+
+    def _route_get(self) -> None:  # noqa: D401 - see base
+        if self.path.split("?")[0] not in ("/diag", "/status"):
+            self._send(403, b'{"error":"use https for this page"}', "application/json")
+            return
+        super()._route_get()
+
+    def do_POST(self) -> None:  # noqa: N802 - stdlib API
+        self._send(403, b'{"error":"read-only over http"}', "application/json")
+
+
 def serve(coordinator, model_id: str, plan: list[dict], host: str = "127.0.0.1",
           port: int = 8765, model_path: str = "models/Qwen3-0.6B",
           hidden: int = 1024, tls: bool = False) -> None:
@@ -318,6 +336,8 @@ def serve(coordinator, model_id: str, plan: list[dict], host: str = "127.0.0.1",
     Handler.hidden = hidden
     Handler.plan = plan
     server = ThreadingHTTPServer((host, port), Handler)
+    from .link import lan_addresses
+
     scheme = "http"
     if tls:
         from .tlscert import ensure_cert, wrap_server
@@ -327,11 +347,15 @@ def serve(coordinator, model_id: str, plan: list[dict], host: str = "127.0.0.1",
         scheme = "https"
         print(json.dumps({"event": "tls", "cert": str(cert),
                           "created": created}), flush=True)
+        # second, plain-HTTP listener on port+1 for reachability checks
+        plain = ThreadingHTTPServer((host, port + 1), PlainHandler)
+        threading.Thread(target=plain.serve_forever, daemon=True).start()
+        info_plain = [f"http://{address}:{port + 1}/diag" for address in lan_addresses()]
     info = {"event": "web_ready", "url": f"{scheme}://{host}:{port}",
             "model": model_id, "tls": tls}
+    if tls:
+        info["check_urls"] = info_plain
     if host in ("0.0.0.0", "::", ""):
-        from .link import lan_addresses
-
         info["lan_urls"] = [f"{scheme}://{address}:{port}" for address in lan_addresses()]
     print(json.dumps(info), flush=True)
     try:

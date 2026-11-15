@@ -110,15 +110,22 @@ def main(argv=None) -> int:
     scheme = "https" if secure else "http"
     url = build_link(host, args.port, args.path, scheme)
     listening = port_open(host, args.port)
+    # When TLS is on, a plain-HTTP /diag sits on port+1 so a device can prove the
+    # network works before dealing with the certificate warning.
+    check_url = None
+    if scheme == "https" and port_open(host, args.port + 1):
+        check_url = f"http://{host}:{args.port + 1}/diag"
     out = Path(args.out) if args.out else Path.home() / "Desktop" / "Qwen Mesh.webloc"
     write_webloc(out, url)
 
     if args.json:
         print(json.dumps({"url": url, "listening": listening, "webloc": str(out),
-                          "addresses": addresses}))
+                          "addresses": addresses, "check_url": check_url}))
     else:
         print()
         print(f"  open on your phone:  {url}")
+        if check_url:
+            print(f"  if that won't load:  {check_url}   (plain HTTP, reachability only)")
         print(f"  link file (AirDrop): {out}")
         if len(addresses) > 1:
             print(f"  other addresses:     {', '.join(addresses[1:])}")

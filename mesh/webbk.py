@@ -251,7 +251,27 @@ export async function createEngine(shardUrl, opts = {}) {
   const metaResp = await fetch(metaUrl);
   if (!metaResp.ok) throw new Error('shard manifest: HTTP ' + metaResp.status);
   const manifest = await metaResp.json();
-  const blob = await (await fetch(shardUrl)).arrayBuffer();
+  const total = manifest.bytes;
+  const resp = await fetch(shardUrl);
+  if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
+  const reader = resp.body.getReader();
+  const parts = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    received += value.byteLength;
+    if (opts.onProgress) opts.onProgress(received, total);
+  }
+  if (received !== total) {
+    throw new Error('shard truncated: ' + received + ' of ' + total + ' bytes');
+  }
+  // writeBuffer() needs an ArrayBuffer view, not a Blob
+  const bytes = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+  let cursor = 0;
+  for (const part of parts) { bytes.set(new Uint8Array(part), cursor); cursor += part.byteLength; }
+  if (opts.onProgress) opts.onProgress(total, total);
   const module = device.createShaderModule({ code: SHADER_SRC });
   const info = await module.getCompilationInfo();
   const shaderErrors = info.messages.filter(m => m.type === 'error');
@@ -278,12 +298,14 @@ export async function createEngine(shardUrl, opts = {}) {
     const weightBytes = t.quant === 'int8' ? t.rows * t.cols : t.nbytes;
     const wbuf = device.createBuffer({ size: Math.max(16, Math.ceil(weightBytes / 4) * 4),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(wbuf, 0, blob, t.weight_offset, weightBytes);
+    device.queue.writeBuffer(wbuf, 0, bytes.subarray(t.weight_offset,
+                                                      t.weight_offset + weightBytes));
     let sbuf = null;
     if (t.quant === 'int8') {
       sbuf = device.createBuffer({ size: t.rows * 4,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(sbuf, 0, blob, t.scale_offset, t.rows * 4);
+      device.queue.writeBuffer(sbuf, 0,
+        bytes.subarray(t.scale_offset, t.scale_offset + t.rows * 4));
     }
     gpu.set(t.key, { w: wbuf, s: sbuf, rows: t.rows, cols: t.cols, quant: t.quant });
   }
@@ -484,7 +506,9 @@ const say = (s, cls) => { lines.push(cls ? `<span class="${cls}">${s}</span>` : 
                           el.innerHTML = lines.join('\\n'); };
 const params = new URLSearchParams(location.search);
 const START = Number(params.get('start') || 0);
-const END = Number(params.get('end') || 1);
+// Phones: start with a few layers. 28 layers is a 442 MB download and the tab
+// can be killed for memory before it finishes.
+const END = Number(params.get('end') || 4);
 const payload = { start: START, end: END, ua: navigator.userAgent };
 payload.console = [];
 const origError = console.error.bind(console);
@@ -495,10 +519,20 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 
 async function main() {
-  say('creating engine…');
-  const engine = await createEngine(`/shard?start=${START}&end=${END}`);
+  say(`requesting layers ${START}:${END}…`);
+  const engine = await createEngine(`/shard?start=${START}&end=${END}`, {
+    onProgress: (got, total) => {
+      const pct = total ? Math.floor((got / total) * 100) : 0;
+      say(`downloading shard: ${(got / 1e6).toFixed(0)} / ${(total / 1e6).toFixed(0)} MB (${pct}%)`);
+    },
+  });
   say('shard loaded: ' + (engine.manifest.bytes / 1e6).toFixed(1) + ' MB, ' +
       engine.manifest.layers + ' layer(s)', 'ok');
+  if (END < 28) {
+    say('next: all 28 layers at <a href="/gpu/selftest?start=0&end=28">' +
+        '/gpu/selftest?start=0&end=28</a> (442 MB — needs a few hundred MB of GPU ' +
+        'memory)', 'muted');
+  }
   const test = await (await fetch('/gpu/case')).json();
   const input = new Float32Array(test.input);
 
