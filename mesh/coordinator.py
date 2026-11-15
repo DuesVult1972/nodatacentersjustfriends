@@ -88,6 +88,28 @@ def plan_layers(cfg: Qwen3Config, weights: list[float]) -> list[tuple[int, int]]
     return ranges
 
 
+class StreamText:
+    """Turns tokens into text pieces that never split a character.
+
+    One emoji or accented letter can span several tokens; decoding each token on
+    its own streams replacement characters (\ufffd) instead. This decodes the
+    whole answer so far and hands out only the new, complete part.
+    """
+
+    def __init__(self, tokenizer):
+        self.tokenizer = tokenizer
+        self.tokens: list[int] = []
+        self.sent = ""
+
+    def push(self, token: int) -> str:
+        self.tokens.append(token)
+        full = self.tokenizer.decode(self.tokens, skip_special_tokens=True)
+        if full.endswith("\ufffd"):
+            return ""                      # wait for the rest of the character
+        piece, self.sent = full[len(self.sent):], full
+        return piece
+
+
 def session_id() -> str:
     return uuid.uuid4().hex
 
@@ -572,6 +594,22 @@ class Coordinator:
             return self._generate_speculative(ids, max_tokens, speculate_k, on_token,
                                               prefill_chunk)
 
+        try:
+            return self._generate_plain(ids, session, tokens, trace, recovered,
+                                        max_tokens, temperature, top_p, generator,
+                                        on_token, prefill_chunk, on_prefill)
+        finally:
+            # Free this prompt's KV cache on every stage, finished or failed.
+            # Without this each prompt kept its session and the Mac stage refused
+            # the 9th prompt with "session limit reached" (max_sessions=8).
+            try:
+                self.pipeline.reset(session)
+            except Exception:  # noqa: BLE001 - cleanup must never mask the answer
+                pass
+
+    def _generate_plain(self, ids, session, tokens, trace, recovered, max_tokens,
+                        temperature, top_p, generator, on_token, prefill_chunk,
+                        on_prefill) -> GenerationResult:
         prefill_begin = time.perf_counter()
         # Prefill in chunks: bounded memory, and a worker can now be lost at any
         # point in the prompt. The rebuild prefix is always tokens[:offset], so a
@@ -589,6 +627,7 @@ class Coordinator:
 
         decode_begin = time.perf_counter()
         produced = 0
+        stream = StreamText(self.tokenizer)
         while produced < max_tokens:
             token = sample(logits, temperature, top_p, generator)
             produced += 1
@@ -603,7 +642,7 @@ class Coordinator:
                 "workers": [stage.spec.name for stage in self.pipeline.stages],
             })
             if on_token is not None:
-                on_token(token, text)
+                on_token(token, stream.push(token))
             if token in self.eos_ids or position + 1 >= 4096:
                 break
             if produced >= max_tokens:
@@ -651,6 +690,7 @@ class Coordinator:
 
         decode_begin = time.perf_counter()
         produced = 0
+        stream = StreamText(self.tokenizer)
         while produced < max_tokens:
             token = sample(logits, 0.0, 1.0)
             tokens.append(token)
@@ -659,7 +699,7 @@ class Coordinator:
             trace.append({"position": position, "token": token, "text": text,
                           "speculated": 0, "accepted": 0})
             if on_token is not None:
-                on_token(token, text)
+                on_token(token, stream.push(token))
             if token in self.eos_ids or position + 1 >= 4096 or produced >= max_tokens:
                 break
 
@@ -698,7 +738,7 @@ class Coordinator:
                               "text": text, "speculated": len(drafts),
                               "accepted": accepted, "verify_ms": round(verify_ms, 3)})
                 if on_token is not None:
-                    on_token(candidate, text)
+                    on_token(candidate, stream.push(candidate))
                 if produced >= max_tokens or candidate in self.eos_ids:
                     break
             if produced >= max_tokens or tokens[-1] in self.eos_ids:

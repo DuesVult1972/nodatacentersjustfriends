@@ -313,9 +313,10 @@ export async function createEngine(shardUrl, opts = {}) {
     reportDiag(`layers: downloaded ${(total / 1e6).toFixed(0)} MB + checksum in ${(performance.now() - tLoad).toFixed(0)} ms`);
     if (cache) {
       try {
-        // Keep only this slice: older slices for other models/ranges are dropped
-        // so a phone does not fill its storage.
-        for (const key of await cache.keys()) await cache.delete(key);
+        // Keep the newest few slices (a device can be handed a different layer
+        // range after a restart); drop the oldest so storage stays bounded.
+        const keys = await cache.keys();
+        for (const key of keys.slice(0, Math.max(0, keys.length - 2))) await cache.delete(key);
         await cache.put(cacheKey, new Response(bytes,
                         { headers: { 'Content-Type': 'application/octet-stream' } }));
         say('layers saved on this device for next time', 'ok');

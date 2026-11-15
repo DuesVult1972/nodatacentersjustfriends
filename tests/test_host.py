@@ -27,3 +27,19 @@ class AssignRangesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MatchSavedTests(unittest.TestCase):
+    def test_devices_get_the_slices_they_hold(self):
+        from mesh.host import match_saved
+        have = {"a": {"M:4-8"}, "b": {"M:0-4"}}
+        self.assertEqual(match_saved(["a", "b"], [(0, 4), (4, 8)], have, "M"), ["b", "a"])
+
+    def test_no_saved_slices_keeps_join_order(self):
+        from mesh.host import match_saved
+        self.assertEqual(match_saved(["a", "b"], [(0, 4), (4, 8)], {}, "M"), ["a", "b"])
+
+    def test_other_models_do_not_count(self):
+        from mesh.host import match_saved
+        have = {"a": {"X:4-8"}, "b": {"X:0-4"}}
+        self.assertEqual(match_saved(["a", "b"], [(0, 4), (4, 8)], have, "M"), ["a", "b"])

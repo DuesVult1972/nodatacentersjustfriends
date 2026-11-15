@@ -82,8 +82,10 @@ function go() {
   const token = p.get('token') || '';
   const name = p.get('name') || 'browser';
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-  const wsUrl = `${scheme}://${location.host}/ws?token=${encodeURIComponent(token)}&name=${name}`;
-  say('connecting to ' + wsUrl, 'muted');
+  const base = `${scheme}://${location.host}/ws?token=${encodeURIComponent(token)}&name=${name}`;
+  savedSlices().then((have) => {
+  const wsUrl = base + (have.length ? '&have=' + encodeURIComponent(have.join(',')) : '');
+  say('connecting' + (have.length ? ' (saved: ' + have.join(', ') + ')' : ''), 'muted');
   workerMain({ shardUrl: '/shard', wsUrl, onStatus: (s, cls) => say(s, cls) })
     .catch((e) => say('worker stopped: ' + e, 'bad'))
     .then((result) => {
@@ -96,6 +98,18 @@ function go() {
       say('host gone; reloading as soon as it is back', 'muted');
       waitForHostThenReload();
     });
+  });
+}
+// Slices this device already holds ("model:start-end"), so the host can hand it
+// the same layers again instead of making it download someone else's.
+async function savedSlices() {
+  try {
+    const cache = await caches.open('qwenmesh-shards-v1');
+    return (await cache.keys()).map((req) => {
+      const m = new URL(req.url).pathname.match(new RegExp('^/shard-cache/([^/]+)/([0-9]+-[0-9]+)/'));
+      return m ? decodeURIComponent(m[1]) + ':' + m[2] : null;
+    }).filter(Boolean);
+  } catch (e) { return []; }
 }
 window.go = go;
 // Reloading (rather than redialling from this page) means a restarted host also
@@ -180,6 +194,7 @@ class HostState:
         self.done = threading.Event()
         self.max_workers = 1
         self.vacant: list = []          # browser stages whose device dropped
+        self.have: dict[str, set] = {}  # device name -> {"model:start-end"} it holds
         self.seat_lock = threading.Lock()
 
     def mark_vacant(self, stage) -> None:
@@ -330,6 +345,7 @@ def make_handler(state: HostState):
             from .protocol import Connection, recv_frame, send_frame
 
             conn = Connection(sock, f"ws:{name}")
+            state.have[name] = set(filter(None, (query.get("have") or [""])[0].split(",")))
             state.assigned[name] = True
             state.workers[name] = conn
             state.lock.set()
@@ -509,6 +525,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
             return 1
         names = list(state.workers)[:workers]
         ranges = assign_ranges(names, phone_layers, cfg.layers)
+        names = match_saved(names, ranges, state.have, Path(model_path).name)
         local_start = ranges[-1][1] if ranges else 0
         if local_start >= cfg.layers:
             print(json.dumps({"event": "check_failed",
@@ -769,7 +786,7 @@ class WSStage:
         from .protocol import send_frame
 
         if self._closed:
-            raise RuntimeError(f"{self.name} is reconnecting; try again in a few seconds")
+            raise ConnectionError(f"{self.name} is reconnecting")
         self._ensure_reader()
         with self._lock:
             self._id += 1
@@ -783,13 +800,12 @@ class WSStage:
                 # takes the seat back instead of the host waiting on it forever.
                 threading.Thread(target=self._lost, args=("no answer",),
                                  daemon=True).start()
-                raise RuntimeError(
+                raise ConnectionError(
                     f"{self.name} did not answer request {request_id} within "
                     f"{timeout:.0f}s. Check that its tab is in the foreground.")
             self._events.pop(request_id, None)
             if request_id not in self._pending:
-                raise RuntimeError(f"{self.name} disconnected; it will rejoin by itself, "
-                                   f"try again in a few seconds")
+                raise ConnectionError(f"{self.name} disconnected mid-request")
             reply, payload = self._pending.pop(request_id)
             if not reply.get("ok", True):
                 raise RuntimeError(f"{self.name}: {reply.get('error')}")
@@ -875,8 +891,30 @@ class HostPipeline:
         for stage in self.stages:
             stage.truncate(session, keep)
 
-    def recover(self, suspect=None):
-        raise RuntimeError("a browser worker dropped; reload its page")
+    def recover(self, suspect=None, wait: float = 45.0) -> list[str]:
+        """Wait for dropped devices to take their seats back.
+
+        The worker page reconnects by itself and loads its saved layers, so a
+        dropped device is usually back within seconds. Returning its name tells
+        the coordinator to rebuild the prompt's KV through the pipeline and carry
+        on mid-answer. Returning [] (nothing dropped, or it did not come back in
+        time) lets the coordinator surface the real error instead.
+        """
+        import time
+
+        dropped = [s for s in self.stages if isinstance(s, WSStage) and s._closed]
+        if not dropped:
+            return []
+        names = [s.name for s in dropped]
+        print(json.dumps({"event": "recovery_waiting", "workers": names}), flush=True)
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            if not any(s._closed for s in dropped):
+                print(json.dumps({"event": "recovered", "workers": names}), flush=True)
+                return names
+            time.sleep(0.25)
+        print(json.dumps({"event": "recovery_timeout", "workers": names}), flush=True)
+        return []
 
     def check_alive(self, timeout: float = 5.0) -> None:
         """Ask every browser stage for its stats with a short deadline.
@@ -897,6 +935,19 @@ class HostPipeline:
 
     def stats(self) -> dict:
         return {"stages": [stage.stats() for stage in self.stages]}
+
+
+def match_saved(names: list[str], ranges, have: dict, model_id: str) -> list[str]:
+    """Order devices so each gets a layer range it already holds where possible."""
+    left = list(names)
+    ordered = []
+    for start, end in ranges:
+        want = f"{model_id}:{start}-{end}"
+        pick = next((n for n in left if want in have.get(n, ())), None)
+        ordered.append(pick)
+        if pick is not None:
+            left.remove(pick)
+    return [n if n is not None else left.pop(0) for n in ordered]
 
 
 def assign_ranges(worker_names: list[str], phone_layers: int, total: int):
