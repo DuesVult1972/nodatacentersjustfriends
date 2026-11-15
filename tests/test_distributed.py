@@ -116,6 +116,26 @@ class DistributedTests(unittest.TestCase):
                 proc.stop()
             pipeline.close()
 
+    def test_worker_loss_during_prefill_recovers(self):
+        """A worker that dies before the first token must not double-replay the prompt."""
+        splits = self._splits()
+        standby = {"iphone-replica": splits["iphone"]}
+        _, pipeline, processes = make_pipeline(str(MODEL), splits, local="mac",
+                                               device_local="cpu", standby=standby)
+        victim = next(p for p in processes if p.name == "iphone")
+        try:
+            victim.kill()
+            coordinator = Coordinator(MODEL, pipeline, device="cpu")
+            ids = coordinator.chat_ids(self.prompt)
+            result = coordinator.generate_ids(ids, max_tokens=4, temperature=0.0)
+            expected = self.reference.greedy(ids, steps=4)
+            self.assertEqual(result.recovered, ["iphone->iphone-replica"])
+            self.assertEqual(result.tokens[len(ids):], expected)
+        finally:
+            for proc in processes:
+                proc.stop()
+            pipeline.close()
+
     def test_lost_worker_without_replica_raises(self):
         splits = self._splits()
         _, pipeline, processes = make_pipeline(str(MODEL), splits, local="mac",

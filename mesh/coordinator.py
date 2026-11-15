@@ -400,7 +400,9 @@ class Coordinator:
         recovered: list[str] = []
 
         prefill_begin = time.perf_counter()
-        hidden = self._forward(session, 0, tokens, tokens, recovered)
+        # Nothing precedes position 0, so a KV rebuild for a prefill failure
+        # replays an empty prefix; passing the prompt here would double-count it.
+        hidden = self._forward(session, 0, tokens, [], recovered)
         prefill_ms = (time.perf_counter() - prefill_begin) * 1000.0
         position = len(tokens)
         logits = self.logits(hidden[-1])
