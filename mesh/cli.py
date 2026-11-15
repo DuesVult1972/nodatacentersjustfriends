@@ -541,6 +541,17 @@ def main(argv=None) -> int:
     doctor.add_argument("--evidence")
     doctor.set_defaults(func=cmd_doctor)
 
+    host = sub.add_parser("host", help="serve a browser worker page over WebSocket")
+    host.add_argument("--model", default="models/Qwen3-0.6B")
+    host.add_argument("--layers", default="0:4", help="layer range the browser runs")
+    host.add_argument("--token", default=None)
+    host.add_argument("--host", default="0.0.0.0")
+    host.add_argument("--port", type=int, default=8770)
+    host.add_argument("--tls", action="store_true")
+    host.add_argument("--check", action="store_true",
+                      help="wait for one device, then verify its output against torch")
+    host.set_defaults(func=None)
+
     link = sub.add_parser("link", help="print a LAN link (and .webloc) for a phone")
     link.add_argument("--port", type=int, default=8765)
     link.add_argument("--path", default="/gpu/selftest?start=0&end=28")
@@ -587,6 +598,14 @@ def main(argv=None) -> int:
     chat.set_defaults(func=cmd_chat)
 
     args = parser.parse_args(argv)
+    if args.command == "host":
+        import secrets as _secrets
+
+        from .host import serve_host
+
+        start, end = (int(v) for v in args.layers.split(":"))
+        return serve_host(args.model, (start, end), args.token or _secrets.token_urlsafe(16),
+                          args.host, args.port, args.tls, args.check)
     if args.command == "link":
         from .link import main as link_main
 

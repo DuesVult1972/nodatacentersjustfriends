@@ -1,21 +1,21 @@
 {
   "start": 0,
-  "end": 4,
+  "end": 28,
   "quantized": {
-    "max_abs": 7.62939453125e-05,
-    "relative_l2": 1.3560651268562651e-06,
+    "max_abs": 0.0004425048828125,
+    "relative_l2": 4.632482159649953e-06,
     "cosine": 1.0000001192092896,
-    "output_norm": 80.0354995727539
+    "output_norm": 854.3486938476562
   },
   "float32": {
-    "max_abs": 1.4725532531738281,
-    "relative_l2": 0.022452954202890396,
-    "cosine": 0.9998394250869751,
-    "output_norm": 80.0354995727539
+    "max_abs": 9.315486907958984,
+    "relative_l2": 0.06634655594825745,
+    "cosine": 0.997808575630188,
+    "output_norm": 854.3486938476562
   },
-  "ms_per_token": 10.9,
-  "browser": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36",
+  "ms_per_token": 1541,
+  "browser": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.6.1 Safari/605.1.15",
   "error": null,
-  "outputNorm": 80.03549654096567,
+  "outputNorm": 854.348697630218,
   "console": []
 }

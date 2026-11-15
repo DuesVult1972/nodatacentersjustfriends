@@ -1,0 +1,23 @@
+{
+  "start": 0,
+  "end": 4,
+  "quantized": {
+    "max_abs": 7.62939453125e-05,
+    "relative_l2": 1.3560651268562651e-06,
+    "cosine": 1.0000001192092896,
+    "output_norm": 80.0354995727539
+  },
+  "float32": {
+    "max_abs": 1.4725532531738281,
+    "relative_l2": 0.022452954202890396,
+    "cosine": 0.9998394250869751,
+    "output_norm": 80.0354995727539
+  },
+  "transport": "websocket",
+  "worker": {
+    "op": "forward",
+    "ok": true,
+    "ms": 12.7,
+    "position": 1
+  }
+}

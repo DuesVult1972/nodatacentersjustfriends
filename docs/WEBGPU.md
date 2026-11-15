@@ -58,10 +58,29 @@ Timing: 37 ms for the first token, then **25.5 ms/token for all 28 layers**
 a browser tab, which is faster than torch on MPS (27.9 tok/s) because there are
 far fewer kernel launches per layer.
 
-What is still missing before a tab is a *node* in a pipeline: the WebSocket
-transport (the coordinator must accept an inbound worker), and the worker page
-loop that answers `hello/forward/reset/truncate/stats`. The maths is done and
-verified; the wiring is not.
+## A tab is now a worker on the wire
+
+```bash
+python -m mesh.cli host --model models/Qwen3-0.6B --layers 0:4 --tls --check
+# open the printed /worker?token=... URL on the device and press the button
+```
+
+The browser dials out over WSS, receives `hello`, downloads its shard, and answers
+`forward`/`reset`/`truncate`/`stats` frames — the same protocol the Python and
+Swift workers speak. `--check` sends one activation and compares the reply with
+torch:
+
+```
+worker_hello  {"model":"Qwen3-0.6B","start":0,"end":4,"device":"webgpu","hidden":1024}
+wire_parity   max_abs=7.6e-05  rel_l2=1.4e-06  cos=1.000000   forward 12.7 ms
+```
+
+Evidence: `evidence/wire-parity.json`. Transport is 150 lines of dependency-free
+RFC 6455 (`mesh/wsproto.py`) plus the worker loop in `mesh/webbk.py`.
+
+Still missing: `Stage` over a WebSocket connection so `mesh chat` can put a phone
+in a live pipeline — the transport and the compute are both proven, the plumbing
+into `Pipeline` is the remaining piece.
 
 ## Design for a browser worker
 

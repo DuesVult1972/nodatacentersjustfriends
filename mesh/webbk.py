@@ -460,6 +460,10 @@ export async function createEngine(shardUrl, opts = {}) {
   return {
     manifest,
     get position() { return position; },
+    reset() { position = 0; },
+    truncate(keep) { position = keep; },
+    stats() { return { position, layers: manifest.layers, start: manifest.start,
+                       end: manifest.end, hidden: H }; },
     async forward(input, startPos) {
       position = startPos;
       device.queue.writeBuffer(x, 0, input);
@@ -475,6 +479,112 @@ export async function createEngine(shardUrl, opts = {}) {
     },
     readX() { return x; },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Worker loop: dial out to the coordinator, answer frames.
+// One WebSocket binary message == one protocol frame:
+//   [u32 be json_len][u32 be blob_len][json][blob]
+export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
+  const say = onStatus || (() => {});
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  function encodeFrame(header, blob) {
+    const json = enc.encode(JSON.stringify(header));
+    const out = new Uint8Array(8 + json.byteLength + blob.byteLength);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, json.byteLength);
+    view.setUint32(4, blob.byteLength);
+    out.set(json, 8);
+    out.set(new Uint8Array(blob.buffer || blob), 8 + json.byteLength);
+    return out.buffer;
+  }
+
+  function decodeFrame(buffer) {
+    const view = new DataView(buffer);
+    const jsonLen = view.getUint32(0);
+    const blobLen = view.getUint32(4);
+    const json = JSON.parse(dec.decode(new Uint8Array(buffer, 8, jsonLen)));
+    const blob = new Uint8Array(buffer, 8 + jsonLen, blobLen);
+    return { header: json, blob };
+  }
+
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer';
+    let engine = null;
+
+    ws.onopen = () => say('connected to coordinator');
+    ws.onerror = () => { /* close handler reports */ };
+    ws.onclose = () => { say('coordinator closed the connection'); resolve({ closed: true }); };
+
+    ws.onmessage = async (event) => {
+      let header, blob;
+      try {
+        ({ header, blob } = decodeFrame(event.data));
+      } catch (e) {
+        say('bad frame: ' + e);
+        return;
+      }
+      try {
+        if (header.op === 'hello') {
+          say('hello: layers ' + header.start + ':' + header.end);
+          engine = await createEngine(
+            `${shardUrl}?start=${header.start}&end=${header.end}`,
+            { onProgress: (got, total) =>
+                say(`downloading ${(got / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB`) });
+          ws.send(encodeFrame({ op: 'hello', ok: true, model: header.model,
+                                start: header.start, end: header.end,
+                                device: 'webgpu', hidden: engine.manifest.hidden,
+                                layers: engine.manifest.layers }, new Uint8Array(0)));
+          return;
+        }
+        if (header.op === 'forward') {
+          if (!engine) throw new Error('no engine');
+          const n = header.n;
+          const hidden = header.hidden;
+          // The blob starts at 8 + jsonLen, which is not 4-byte aligned, so it
+          // must be copied rather than viewed in place.
+          const input = new Float32Array(n * hidden);
+          new Uint8Array(input.buffer).set(blob.subarray(0, n * hidden * 4));
+          const out = new Float32Array(n * hidden);
+          const t0 = performance.now();
+          for (let row = 0; row < n; row++) {
+            const slice = input.subarray(row * hidden, (row + 1) * hidden);
+            const y = await engine.forward(slice, header.start_pos + row);
+            out.set(y, row * hidden);
+          }
+          const ms = performance.now() - t0;
+          ws.send(encodeFrame({ op: 'forward', ok: true, ms: +ms.toFixed(2),
+                                position: engine.position }, out));
+          return;
+        }
+        if (header.op === 'reset') {
+          if (engine) engine.reset();
+          ws.send(encodeFrame({ op: 'reset', ok: true }, new Uint8Array(0)));
+          return;
+        }
+        if (header.op === 'truncate') {
+          if (engine) engine.truncate(header.keep);
+          ws.send(encodeFrame({ op: 'truncate', ok: true, positions: header.keep },
+                              new Uint8Array(0)));
+          return;
+        }
+        if (header.op === 'stats') {
+          ws.send(encodeFrame({ op: 'stats', ok: true, stats: engine ? engine.stats() : {} },
+                              new Uint8Array(0)));
+          return;
+        }
+        ws.send(encodeFrame({ op: header.op, ok: false, error: 'unknown op',
+                              code: 'bad_request' }, new Uint8Array(0)));
+      } catch (e) {
+        say('error handling ' + header.op + ': ' + e.message);
+        ws.send(encodeFrame({ op: header.op, ok: false, error: String(e.message) },
+                            new Uint8Array(0)));
+      }
+    };
+  });
 }
 """
 

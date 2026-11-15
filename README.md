@@ -48,8 +48,10 @@ What is one-click today and what still needs Xcode: [docs/INSTALLERS.md](docs/IN
 Phones: a browser tab runs the model itself via WebGPU — no signing, no cable, dials
 out so NAT does not matter. `/gpu/selftest?start=0&end=28` runs all 28 layers of
 Qwen3-0.6B on the device's GPU with parity to torch (max abs 3.8e-4, cosine
-1.000000) at ~25 ms/token on an M3. What remains before a tab joins a pipeline is
-the WebSocket transport: [docs/WEBGPU.md](docs/WEBGPU.md).
+1.000000) at ~25 ms/token on an M3. A tab is also a **worker** now: `python -m mesh.cli host --layers 0:4 --tls --check`
+prints a URL; open it on the phone, press the button, and the device dials out over
+WSS, downloads its shard and answers `forward` frames — verified at cosine 1.000000
+against torch: [docs/WEBGPU.md](docs/WEBGPU.md).
 Network/layer-split runbook: [docs/INSTALL.md](docs/INSTALL.md).
 
 ```bash

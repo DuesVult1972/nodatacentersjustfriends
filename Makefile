@@ -15,6 +15,9 @@ web-lan:
 link:
 	$(PY) -m mesh.cli link --airdrop
 
+host:
+	$(PY) -m mesh.cli host --model models/Qwen3-0.6B --layers 0:4 --tls --check
+
 ios-check:
 	./scripts/ios-preflight.sh
 
