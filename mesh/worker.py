@@ -190,7 +190,10 @@ class _Handler(socketserver.StreamRequestHandler):
             with service.lock:
                 for key, value in list(service.owner.items()):
                     if value == conn_id:
-                        service.runner.reset(key)
+                        # A pod worker hosts several models; the session id may live
+                        # in any of them, and reset() is a no-op where it does not.
+                        for runner in service.runners.values():
+                            runner.reset(key)
                         service.owner.pop(key, None)
 
 
