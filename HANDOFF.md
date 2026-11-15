@@ -6,6 +6,16 @@ Read this file first. It is written so that someone with no context — a new
 engineer, or another agent such as Claude Code — can pick the work up cold, know
 what is real, what is broken, and what to do next.
 
+**Status legend.** Every factual claim below carries one tag, and nothing is stated
+without one:
+
+| tag | meaning |
+|---|---|
+| `[M]` | **measured** on this machine; the evidence file is named |
+| `[P]` | **projection** from measured constants — not observed end to end |
+| `[U]` | **unverified**: code exists but was never executed in that environment |
+| `[X]` | **broken or not implemented**; do not present it as working |
+
 ---
 
 ## 1. The thesis
@@ -30,8 +40,11 @@ The two directions are not symmetric:
   models, each sharded across a small local "pod" of ~20 co-located machines.
 
 So the long-term shape is a network of **pods**, and the near-term shape is **one
-pod made of your own devices**: this MacBook, an iPad, two iPhones. That is what
-this repository builds, and it works — with one blocking defect described in §4.
+pod made of your own devices**: this MacBook, an iPad, two iPhones. That is what this
+repository builds. State of it today: `[M]` Qwen3-0.6B generates correct text across
+this Mac and two browser tabs at ~22 tok/s; `[X]` the pipeline does not yet survive a
+browser reply larger than ~64 KB, which blocks both the second prompt and the 1.7B
+model (§4).
 
 Why the browser on iOS (and not a native app):
 
@@ -60,15 +73,15 @@ Everything below was measured on this machine; the evidence files are in
 
 | item | result |
 |---|---|
-| token-for-token parity vs `transformers` | hidden diff 2.4e-4, logits ~4e-5 |
-| throughput, single CPU | 16.3 tok/s |
-| throughput, single MPS | 27.9 tok/s |
-| throughput, 3-stage pipeline (MPS + 2× CPU) | 12.5–16.4 tok/s |
-| 3-stage with the native Swift/Metal worker as one stage | 17.7–19.8 tok/s |
-| int8 stage (Swift) | 26.7 tok/s, ~2 % hidden error, greedy divergence after ~33 tokens |
-| failover: worker killed, standby promoted | works; KV rebuilt by replaying the prefix |
-| failover: two workers killed | aborts loudly, never returns wrong text |
-| lying peer (`--corrupt`) | quarantined by shadow verification (relative 0.048 > 0.02), text still correct |
+| `[M]` token-for-token parity vs `transformers` | hidden diff 2.4e-4, logits ~4e-5 |
+| `[M]` throughput, single CPU | 16.3 tok/s |
+| `[M]` throughput, single MPS | 27.9 tok/s |
+| `[M]` throughput, 3-stage pipeline (MPS + 2× CPU) | 12.5–16.4 tok/s |
+| `[M]` 3-stage with the native Swift/Metal worker as one stage | 17.7–19.8 tok/s |
+| `[M]` int8 stage (Swift) | 26.7 tok/s, ~2 % hidden error, greedy divergence after ~33 tokens |
+| `[M]` failover: worker killed, standby promoted | works; KV rebuilt by replaying the prefix |
+| `[M]` failover: two workers killed | aborts loudly, never returns wrong text |
+| `[M]` lying peer (`--corrupt`) | quarantined by shadow verification (relative 0.048 > 0.02), text still correct |
 
 ### 2.2 Browser GPU worker (the phone route)
 
@@ -78,19 +91,19 @@ command encoder per token; per-layer KV buffers.
 
 | item | result |
 |---|---|
-| 28 layers of 0.6B, int8, on one Apple GPU in a browser tab | max abs 3.8e-4, rel L2 4.2e-6, **cosine 1.000000** vs torch on the same int8 weights |
-| same, vs float32 torch | rel L2 6.6 % (the cost of int8, as expected) |
-| speed, whole 0.6B on one GPU, in-tab | 25.5 ms/token ≈ 39 tok/s (faster than torch/MPS: far fewer dispatches) |
-| two browser workers + Mac, all 28 layers in one pipeline | **cosine 1.000000**, 12.5 + 12.0 + 47.4 ms per stage |
-| text generation through the two phones + Mac | `"Two primary colours are **red** and **blue**."` at **22.2 tok/s** |
-| 1.7B (3× larger) | shards built (202 MB/stage), both phones load and compute 17 prefill rows in ~150 ms — then blocked by §4 |
+| `[M]` 28 layers of 0.6B, int8, on one Apple GPU in a browser tab | max abs 3.8e-4, rel L2 4.2e-6, **cosine 1.000000** vs torch on the same int8 weights |
+| `[M]` same, vs float32 torch | rel L2 6.6 % (the cost of int8, as expected) |
+| `[M]` speed, whole 0.6B on one GPU, in-tab | 25.5 ms/token ≈ 39 tok/s (faster than torch/MPS: far fewer dispatches) |
+| `[M]` two browser workers + Mac, all 28 layers in one pipeline | **cosine 1.000000**, 12.5 + 12.0 + 47.4 ms per stage |
+| `[M]` text generation through the two phones + Mac (one run, not a benchmark) | `"Two primary colours are **red** and **blue**."` at **22.2 tok/s** |
+| `[M]` 1.7B shards built; `[U]` full generation (blocked by §4) | shards built (202 MB/stage), both phones load and compute 17 prefill rows in ~150 ms — then blocked by §4 |
 
-### 2.3 Capacity planning (projection, calibrated)
+### 2.3 Capacity planning `[P]` (calibrated projection)
 
 Per-layer cost was measured on 0.6B and 1.7B and fitted; the model reproduces both
 measured points within 4 %.
 
-| model | dtype | Mac + 2 gaming PCs | projected |
+| model | dtype | Mac + 2 gaming PCs | projected `[P]` |
 |---|---|---|---|
 | Qwen3-8B | bf16 | 13.9 GB | ~12 tok/s |
 | Qwen3-14B | bf16 | 26.4 GB | ~9.8 tok/s |
@@ -98,10 +111,38 @@ measured points within 4 %.
 | Qwen3-30B-A3B (MoE) | int4 | 15.9 GB | ~13.4 tok/s |
 | Qwen3-235B-A22B | int4 | 124 GB — needs ~8 peers | — |
 
-Caveats: the `cuda` row is an assumption (no NVIDIA GPU here); int4 kernels do not
-exist in this repo; decode only (prefill and KV growth excluded).
+Status of that table: the layer-cost constants are `[M]` (0.6B and 1.7B, §2.2 and
+`evidence/layer-profile.json`); the projections themselves are `[P]`. The `cuda` row
+is `[U]` — 700 GB/s is an assumption, no NVIDIA GPU was available. The int4 column is
+`[X]` for this runtime: int4 kernels do not exist here (only the Swift worker has
+int8). Decode only — prefill and KV growth are excluded.
 
-### 2.4 A recorded negative result
+### 2.5 Claims register — one row per claim in this document
+
+| # | claim | tag | evidence / reason |
+|---|---|---|---|
+| 1 | 0.6B matches `transformers` token for token | `[M]` | `evidence/verify-3stage.json` |
+| 2 | 3-stage TCP pipeline runs and streams | `[M]` | `evidence/demo-3stage.json` |
+| 3 | Failover promotes a standby and rebuilds KV | `[M]` | `evidence/failover.json` |
+| 4 | Double failure aborts instead of answering wrongly | `[M]` | `tests/test_distributed.py` |
+| 5 | A lying worker is quarantined | `[M]` | `evidence/cheat.json` |
+| 6 | WGSL kernels match torch on int8 weights | `[M]` | `evidence/gpu-parity.json` (cos 1.000000) |
+| 7 | Two browser workers + Mac = one 28-layer pipeline | `[M]` | `evidence/wire-parity.json` |
+| 8 | Text generated through two browsers + Mac | `[M]` | `evidence/host-generate.json` (one run) |
+| 9 | Speculation is a loss with a same-family draft | `[M]` | `evidence/latency-matrix.json` |
+| 10 | Capacity projections for 8B–235B | `[P]` | `evidence/capacity.json`, constants `[M]` |
+| 11 | CUDA bandwidth 700 GB/s | `[U]` | no NVIDIA GPU available |
+| 12 | int4 weights at the projected speed | `[X]` | no int4 kernels in this runtime |
+| 13 | 1.7B end-to-end generation | `[X]` | blocked by §4; shards build `[M]` |
+| 14 | Second prompt on a live connection | `[X]` | §4 |
+| 15 | Fresh venv + model download in `install.py` | `[U]` | only the `--skip-deps` path was run |
+| 16 | Windows installer (`Windows-Install.bat`) | `[U]` | never executed on Windows |
+| 17 | iOS app | `[X]` | never compiled; no Xcode on this machine |
+| 18 | Chain mode (worker→worker forwarding) | `[X]` | not implemented |
+| 19 | Pods / placement planner / routing | `[X]` | design only (`docs/PODS.md`) |
+| 20 | Shard checksums to prove which weights a peer serves | `[X]` | not implemented |
+
+### 2.4 A recorded negative result `[M]`
 
 Speculative decoding was implemented (local early-exit draft, k+1-row verification,
 KV rollback) and **measured as a loss** with a same-checkpoint draft: 0.32× at 0 ms
@@ -234,6 +275,12 @@ install/Mac-Install.command       # venv, deps, model, native worker, nodes.json
 install/Mac-Start.command         # chat at http://127.0.0.1:8765 (local only)
 install/Mac-Start-Cluster.command # chat over nodes.json, doctor-gated
 ```
+
+`[M]` these three were executed on this Mac, but `install.py` was run with
+`--skip-deps` against an existing `.venv` and an already-downloaded model: the
+**fresh** venv + download path is `[U]`. `install/Windows-Install.bat` and the
+`Start-Worker.bat` it generates are `[U]` — they have never been executed on Windows.
+The iOS app is `[X]` — never compiled (no Xcode here).
 
 Stable URLs (token pinned) are produced by:
 
@@ -383,13 +430,14 @@ through the host's real `/ws` endpoint, not just the bare socket).
 
 ## 11. Honest summary for whoever reads this cold
 
-* A real transformer pipeline works across a Mac and two browser tabs, with parity
-  proven against torch at cosine 1.000000, and it generates coherent text at
-  ~22 tok/s. That part is genuine and reproducible.
-* A 1.7B model is installed and its shards load and compute on the phones, but the
-  pipeline cannot yet survive a reply larger than ~64 KB. This is one bug in the
-  HTTP/WebSocket boundary of `mesh/host.py`, with a clear structural fix.
-* Everything else in this document is measured, not projected, except the capacity
-  table (projection, calibrated to two measured checkpoints) and the CUDA row.
+* `[M]` A real transformer pipeline works across a Mac and two browser tabs, parity
+  proven against torch at cosine 1.000000, generating coherent text at ~22 tok/s
+  (one run). That part is genuine and reproducible from the harness in §6.4.
+* `[M]` 1.7B shards build and the phones compute a 17-row prefill in ~150 ms;
+  `[X]` the pipeline cannot yet survive that 131 KB reply. One bug in the
+  HTTP/WebSocket boundary of `mesh/host.py`, with a clear structural fix (§4).
+* Everything else is tagged: `[M]` measured, `[P]` projection, `[U]` unverified,
+  `[X]` broken/missing — see the claims register in §2.5. If a sentence in this
+  document lacks a tag, treat it as an unverified design note.
 * The repository is honest about its failures: speculation is recorded as a loss,
   the iOS app as never built, and the current blocker as the first thing to fix.
