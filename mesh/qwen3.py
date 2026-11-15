@@ -262,7 +262,8 @@ class BlockRunner:
         if x.dim() != 2 or x.shape[1] != cfg.hidden:
             raise ValueError(f"activation must be [n,{cfg.hidden}], got {tuple(x.shape)}")
         n = x.shape[0]
-        x = x.to(self.device)
+        # Activations arrive as float32 over the wire; match the weight dtype.
+        x = x.to(self.device, self.dtype)
         if start_pos < 0 or start_pos + n > self.max_context:
             raise ValueError("position outside context window")
         if session not in self.kv:

@@ -1,0 +1,1154 @@
+[
+  {
+    "model": "Qwen3-4B",
+    "dtype": "bfloat16",
+    "config": "mac only",
+    "params_b": 4.41,
+    "weights_gb": 7.3,
+    "layers": 36,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 36,
+        "weights_gb": 7.27,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 62.0
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 62.0,
+    "rtt_ms": 25.0,
+    "hops": 0,
+    "per_token_ms": 62.0,
+    "tokens_per_second": 16.13
+  },
+  {
+    "model": "Qwen3-4B",
+    "dtype": "bfloat16",
+    "config": "mac + 1 PC",
+    "params_b": 4.41,
+    "weights_gb": 7.3,
+    "layers": 36,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 14,
+        "weights_gb": 2.83,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 24.1
+      },
+      {
+        "name": "pc1",
+        "layers": 22,
+        "weights_gb": 4.44,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 7.7
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 31.8,
+    "rtt_ms": 25.0,
+    "hops": 1,
+    "per_token_ms": 56.8,
+    "tokens_per_second": 17.61
+  },
+  {
+    "model": "Qwen3-4B",
+    "dtype": "bfloat16",
+    "config": "mac + 2 PCs",
+    "params_b": 4.41,
+    "weights_gb": 7.3,
+    "layers": 36,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 8,
+        "weights_gb": 1.61,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 13.8
+      },
+      {
+        "name": "pc1",
+        "layers": 14,
+        "weights_gb": 2.83,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 4.9
+      },
+      {
+        "name": "pc2",
+        "layers": 14,
+        "weights_gb": 2.83,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 4.9
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 23.5,
+    "rtt_ms": 25.0,
+    "hops": 2,
+    "per_token_ms": 73.5,
+    "tokens_per_second": 13.6
+  },
+  {
+    "model": "Qwen3-4B",
+    "dtype": "int4",
+    "config": "mac only",
+    "params_b": 4.41,
+    "weights_gb": 1.8,
+    "layers": 36,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 36,
+        "weights_gb": 1.82,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 53.6
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 53.6,
+    "rtt_ms": 25.0,
+    "hops": 0,
+    "per_token_ms": 53.6,
+    "tokens_per_second": 18.67
+  },
+  {
+    "model": "Qwen3-4B",
+    "dtype": "int4",
+    "config": "mac + 1 PC",
+    "params_b": 4.41,
+    "weights_gb": 1.8,
+    "layers": 36,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 14,
+        "weights_gb": 0.71,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 20.8
+      },
+      {
+        "name": "pc1",
+        "layers": 22,
+        "weights_gb": 1.11,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 2.9
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 23.7,
+    "rtt_ms": 25.0,
+    "hops": 1,
+    "per_token_ms": 48.7,
+    "tokens_per_second": 20.52
+  },
+  {
+    "model": "Qwen3-4B",
+    "dtype": "int4",
+    "config": "mac + 2 PCs",
+    "params_b": 4.41,
+    "weights_gb": 1.8,
+    "layers": 36,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 8,
+        "weights_gb": 0.4,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 11.9
+      },
+      {
+        "name": "pc1",
+        "layers": 14,
+        "weights_gb": 0.71,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 1.8
+      },
+      {
+        "name": "pc2",
+        "layers": 14,
+        "weights_gb": 0.71,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 1.8
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 15.6,
+    "rtt_ms": 25.0,
+    "hops": 2,
+    "per_token_ms": 65.6,
+    "tokens_per_second": 15.24
+  },
+  {
+    "model": "Qwen3-8B",
+    "dtype": "bfloat16",
+    "config": "mac only",
+    "params_b": 8.19,
+    "weights_gb": 13.9,
+    "layers": 36,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 36,
+        "weights_gb": 13.89,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 72.2
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 72.2,
+    "rtt_ms": 25.0,
+    "hops": 0,
+    "per_token_ms": 72.2,
+    "tokens_per_second": 13.84
+  },
+  {
+    "model": "Qwen3-8B",
+    "dtype": "bfloat16",
+    "config": "mac + 1 PC",
+    "params_b": 8.19,
+    "weights_gb": 13.9,
+    "layers": 36,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 14,
+        "weights_gb": 5.4,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 28.1
+      },
+      {
+        "name": "pc1",
+        "layers": 22,
+        "weights_gb": 8.49,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 13.4
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 41.5,
+    "rtt_ms": 25.0,
+    "hops": 1,
+    "per_token_ms": 66.5,
+    "tokens_per_second": 15.03
+  },
+  {
+    "model": "Qwen3-8B",
+    "dtype": "bfloat16",
+    "config": "mac + 2 PCs",
+    "params_b": 8.19,
+    "weights_gb": 13.9,
+    "layers": 36,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 8,
+        "weights_gb": 3.09,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 16.1
+      },
+      {
+        "name": "pc1",
+        "layers": 14,
+        "weights_gb": 5.4,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 8.6
+      },
+      {
+        "name": "pc2",
+        "layers": 14,
+        "weights_gb": 5.4,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 8.6
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 33.2,
+    "rtt_ms": 25.0,
+    "hops": 2,
+    "per_token_ms": 83.2,
+    "tokens_per_second": 12.02
+  },
+  {
+    "model": "Qwen3-8B",
+    "dtype": "int4",
+    "config": "mac only",
+    "params_b": 8.19,
+    "weights_gb": 3.5,
+    "layers": 36,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 36,
+        "weights_gb": 3.47,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 56.1
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 56.1,
+    "rtt_ms": 25.0,
+    "hops": 0,
+    "per_token_ms": 56.1,
+    "tokens_per_second": 17.82
+  },
+  {
+    "model": "Qwen3-8B",
+    "dtype": "int4",
+    "config": "mac + 1 PC",
+    "params_b": 8.19,
+    "weights_gb": 3.5,
+    "layers": 36,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 14,
+        "weights_gb": 1.35,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 21.8
+      },
+      {
+        "name": "pc1",
+        "layers": 22,
+        "weights_gb": 2.12,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 4.4
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 26.2,
+    "rtt_ms": 25.0,
+    "hops": 1,
+    "per_token_ms": 51.2,
+    "tokens_per_second": 19.54
+  },
+  {
+    "model": "Qwen3-8B",
+    "dtype": "int4",
+    "config": "mac + 2 PCs",
+    "params_b": 8.19,
+    "weights_gb": 3.5,
+    "layers": 36,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 8,
+        "weights_gb": 0.77,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 12.5
+      },
+      {
+        "name": "pc1",
+        "layers": 14,
+        "weights_gb": 1.35,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 2.8
+      },
+      {
+        "name": "pc2",
+        "layers": 14,
+        "weights_gb": 1.35,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 2.8
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 18.0,
+    "rtt_ms": 25.0,
+    "hops": 2,
+    "per_token_ms": 68.0,
+    "tokens_per_second": 14.7
+  },
+  {
+    "model": "Qwen3-14B",
+    "dtype": "bfloat16",
+    "config": "mac only",
+    "params_b": 14.77,
+    "weights_gb": 26.4,
+    "layers": 40,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 40,
+        "weights_gb": 26.42,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 97.2
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 97.2,
+    "rtt_ms": 25.0,
+    "hops": 0,
+    "per_token_ms": 97.2,
+    "tokens_per_second": 10.28
+  },
+  {
+    "model": "Qwen3-14B",
+    "dtype": "bfloat16",
+    "config": "mac + 1 PC",
+    "params_b": 14.77,
+    "weights_gb": 26.4,
+    "layers": 40,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 16,
+        "weights_gb": 10.57,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 38.9
+      },
+      {
+        "name": "pc1",
+        "layers": 24,
+        "weights_gb": 15.85,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 24.1
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 63.0,
+    "rtt_ms": 25.0,
+    "hops": 1,
+    "per_token_ms": 88.0,
+    "tokens_per_second": 11.37
+  },
+  {
+    "model": "Qwen3-14B",
+    "dtype": "bfloat16",
+    "config": "mac + 2 PCs",
+    "params_b": 14.77,
+    "weights_gb": 26.4,
+    "layers": 40,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 9,
+        "weights_gb": 5.95,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 21.9
+      },
+      {
+        "name": "pc1",
+        "layers": 15,
+        "weights_gb": 9.91,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 15.1
+      },
+      {
+        "name": "pc2",
+        "layers": 15,
+        "weights_gb": 9.91,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 15.1
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 52.0,
+    "rtt_ms": 25.0,
+    "hops": 2,
+    "per_token_ms": 102.0,
+    "tokens_per_second": 9.8
+  },
+  {
+    "model": "Qwen3-14B",
+    "dtype": "int4",
+    "config": "mac only",
+    "params_b": 14.77,
+    "weights_gb": 6.6,
+    "layers": 40,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 40,
+        "weights_gb": 6.61,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 66.6
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 66.6,
+    "rtt_ms": 25.0,
+    "hops": 0,
+    "per_token_ms": 66.6,
+    "tokens_per_second": 15.01
+  },
+  {
+    "model": "Qwen3-14B",
+    "dtype": "int4",
+    "config": "mac + 1 PC",
+    "params_b": 14.77,
+    "weights_gb": 6.6,
+    "layers": 40,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 16,
+        "weights_gb": 2.64,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 26.6
+      },
+      {
+        "name": "pc1",
+        "layers": 24,
+        "weights_gb": 3.96,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 7.1
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 33.7,
+    "rtt_ms": 25.0,
+    "hops": 1,
+    "per_token_ms": 58.7,
+    "tokens_per_second": 17.02
+  },
+  {
+    "model": "Qwen3-14B",
+    "dtype": "int4",
+    "config": "mac + 2 PCs",
+    "params_b": 14.77,
+    "weights_gb": 6.6,
+    "layers": 40,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 9,
+        "weights_gb": 1.49,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 15.0
+      },
+      {
+        "name": "pc1",
+        "layers": 15,
+        "weights_gb": 2.48,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 4.4
+      },
+      {
+        "name": "pc2",
+        "layers": 15,
+        "weights_gb": 2.48,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 4.4
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 23.9,
+    "rtt_ms": 25.0,
+    "hops": 2,
+    "per_token_ms": 73.9,
+    "tokens_per_second": 13.54
+  },
+  {
+    "model": "Qwen3-32B",
+    "dtype": "bfloat16",
+    "config": "mac only",
+    "params_b": 32.76,
+    "weights_gb": 62.4,
+    "layers": 64,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 64,
+        "weights_gb": 62.41,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 186.7
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 186.7,
+    "rtt_ms": 25.0,
+    "hops": 0,
+    "per_token_ms": 186.7,
+    "tokens_per_second": 5.36
+  },
+  {
+    "model": "Qwen3-32B",
+    "dtype": "bfloat16",
+    "config": "mac + 1 PC",
+    "params_b": 32.76,
+    "weights_gb": 62.4,
+    "layers": 64,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 26,
+        "weights_gb": 25.35,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 75.8
+      },
+      {
+        "name": "pc1",
+        "layers": 38,
+        "weights_gb": 37.06,
+        "memory_gb": 22,
+        "fits": false,
+        "stage_ms": 55.2
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 131.1,
+    "rtt_ms": 25.0,
+    "hops": 1,
+    "per_token_ms": 156.1,
+    "tokens_per_second": 6.41
+  },
+  {
+    "model": "Qwen3-32B",
+    "dtype": "bfloat16",
+    "config": "mac + 2 PCs",
+    "params_b": 32.76,
+    "weights_gb": 62.4,
+    "layers": 64,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 15,
+        "weights_gb": 14.63,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 43.8
+      },
+      {
+        "name": "pc1",
+        "layers": 25,
+        "weights_gb": 24.38,
+        "memory_gb": 22,
+        "fits": false,
+        "stage_ms": 36.3
+      },
+      {
+        "name": "pc2",
+        "layers": 25,
+        "weights_gb": 24.38,
+        "memory_gb": 22,
+        "fits": false,
+        "stage_ms": 36.3
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 116.4,
+    "rtt_ms": 25.0,
+    "hops": 2,
+    "per_token_ms": 166.4,
+    "tokens_per_second": 6.01
+  },
+  {
+    "model": "Qwen3-32B",
+    "dtype": "int4",
+    "config": "mac only",
+    "params_b": 32.76,
+    "weights_gb": 15.6,
+    "layers": 64,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 64,
+        "weights_gb": 15.6,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 114.4
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 114.4,
+    "rtt_ms": 25.0,
+    "hops": 0,
+    "per_token_ms": 114.4,
+    "tokens_per_second": 8.74
+  },
+  {
+    "model": "Qwen3-32B",
+    "dtype": "int4",
+    "config": "mac + 1 PC",
+    "params_b": 32.76,
+    "weights_gb": 15.6,
+    "layers": 64,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 26,
+        "weights_gb": 6.34,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 46.5
+      },
+      {
+        "name": "pc1",
+        "layers": 38,
+        "weights_gb": 9.26,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 15.5
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 62.0,
+    "rtt_ms": 25.0,
+    "hops": 1,
+    "per_token_ms": 87.0,
+    "tokens_per_second": 11.5
+  },
+  {
+    "model": "Qwen3-32B",
+    "dtype": "int4",
+    "config": "mac + 2 PCs",
+    "params_b": 32.76,
+    "weights_gb": 15.6,
+    "layers": 64,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 15,
+        "weights_gb": 3.66,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 26.8
+      },
+      {
+        "name": "pc1",
+        "layers": 25,
+        "weights_gb": 6.09,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 10.2
+      },
+      {
+        "name": "pc2",
+        "layers": 25,
+        "weights_gb": 6.09,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 10.2
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 47.2,
+    "rtt_ms": 25.0,
+    "hops": 2,
+    "per_token_ms": 97.2,
+    "tokens_per_second": 10.29
+  },
+  {
+    "model": "Qwen3-30B-A3B",
+    "dtype": "bfloat16",
+    "config": "mac only",
+    "params_b": 32.33,
+    "weights_gb": 63.4,
+    "layers": 48,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 48,
+        "weights_gb": 63.42,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 81.7
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 81.7,
+    "rtt_ms": 25.0,
+    "hops": 0,
+    "per_token_ms": 81.7,
+    "tokens_per_second": 12.24
+  },
+  {
+    "model": "Qwen3-30B-A3B",
+    "dtype": "bfloat16",
+    "config": "mac + 1 PC",
+    "params_b": 32.33,
+    "weights_gb": 63.4,
+    "layers": 48,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 19,
+        "weights_gb": 25.1,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 32.3
+      },
+      {
+        "name": "pc1",
+        "layers": 29,
+        "weights_gb": 38.31,
+        "memory_gb": 22,
+        "fits": false,
+        "stage_ms": 9.6
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 41.9,
+    "rtt_ms": 25.0,
+    "hops": 1,
+    "per_token_ms": 66.9,
+    "tokens_per_second": 14.95
+  },
+  {
+    "model": "Qwen3-30B-A3B",
+    "dtype": "bfloat16",
+    "config": "mac + 2 PCs",
+    "params_b": 32.33,
+    "weights_gb": 63.4,
+    "layers": 48,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 11,
+        "weights_gb": 14.53,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 18.7
+      },
+      {
+        "name": "pc1",
+        "layers": 18,
+        "weights_gb": 23.78,
+        "memory_gb": 22,
+        "fits": false,
+        "stage_ms": 5.9
+      },
+      {
+        "name": "pc2",
+        "layers": 18,
+        "weights_gb": 23.78,
+        "memory_gb": 22,
+        "fits": false,
+        "stage_ms": 5.9
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 30.6,
+    "rtt_ms": 25.0,
+    "hops": 2,
+    "per_token_ms": 80.6,
+    "tokens_per_second": 12.41
+  },
+  {
+    "model": "Qwen3-30B-A3B",
+    "dtype": "int4",
+    "config": "mac only",
+    "params_b": 32.33,
+    "weights_gb": 15.9,
+    "layers": 48,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 48,
+        "weights_gb": 15.85,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 71.2
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 71.2,
+    "rtt_ms": 25.0,
+    "hops": 0,
+    "per_token_ms": 71.2,
+    "tokens_per_second": 14.05
+  },
+  {
+    "model": "Qwen3-30B-A3B",
+    "dtype": "int4",
+    "config": "mac + 1 PC",
+    "params_b": 32.33,
+    "weights_gb": 15.9,
+    "layers": 48,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 19,
+        "weights_gb": 6.28,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 28.2
+      },
+      {
+        "name": "pc1",
+        "layers": 29,
+        "weights_gb": 9.58,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 3.7
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 31.9,
+    "rtt_ms": 25.0,
+    "hops": 1,
+    "per_token_ms": 56.9,
+    "tokens_per_second": 17.58
+  },
+  {
+    "model": "Qwen3-30B-A3B",
+    "dtype": "int4",
+    "config": "mac + 2 PCs",
+    "params_b": 32.33,
+    "weights_gb": 15.9,
+    "layers": 48,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 11,
+        "weights_gb": 3.63,
+        "memory_gb": 12,
+        "fits": true,
+        "stage_ms": 16.3
+      },
+      {
+        "name": "pc1",
+        "layers": 18,
+        "weights_gb": 5.95,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 2.3
+      },
+      {
+        "name": "pc2",
+        "layers": 18,
+        "weights_gb": 5.95,
+        "memory_gb": 22,
+        "fits": true,
+        "stage_ms": 2.3
+      }
+    ],
+    "all_fit": true,
+    "compute_ms": 20.9,
+    "rtt_ms": 25.0,
+    "hops": 2,
+    "per_token_ms": 70.9,
+    "tokens_per_second": 14.1
+  },
+  {
+    "model": "Qwen3-235B-A22B",
+    "dtype": "bfloat16",
+    "config": "mac only",
+    "params_b": 249.24,
+    "weights_gb": 496.0,
+    "layers": 94,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 94,
+        "weights_gb": 495.98,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 241.0
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 241.0,
+    "rtt_ms": 25.0,
+    "hops": 0,
+    "per_token_ms": 241.0,
+    "tokens_per_second": 4.15
+  },
+  {
+    "model": "Qwen3-235B-A22B",
+    "dtype": "bfloat16",
+    "config": "mac + 1 PC",
+    "params_b": 249.24,
+    "weights_gb": 496.0,
+    "layers": 94,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 38,
+        "weights_gb": 200.5,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 97.4
+      },
+      {
+        "name": "pc1",
+        "layers": 56,
+        "weights_gb": 295.48,
+        "memory_gb": 22,
+        "fits": false,
+        "stage_ms": 63.1
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 160.5,
+    "rtt_ms": 25.0,
+    "hops": 1,
+    "per_token_ms": 185.5,
+    "tokens_per_second": 5.39
+  },
+  {
+    "model": "Qwen3-235B-A22B",
+    "dtype": "bfloat16",
+    "config": "mac + 2 PCs",
+    "params_b": 249.24,
+    "weights_gb": 496.0,
+    "layers": 94,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 22,
+        "weights_gb": 116.08,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 56.4
+      },
+      {
+        "name": "pc1",
+        "layers": 36,
+        "weights_gb": 189.95,
+        "memory_gb": 22,
+        "fits": false,
+        "stage_ms": 40.6
+      },
+      {
+        "name": "pc2",
+        "layers": 36,
+        "weights_gb": 189.95,
+        "memory_gb": 22,
+        "fits": false,
+        "stage_ms": 40.6
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 137.5,
+    "rtt_ms": 25.0,
+    "hops": 2,
+    "per_token_ms": 187.5,
+    "tokens_per_second": 5.33
+  },
+  {
+    "model": "Qwen3-235B-A22B",
+    "dtype": "int4",
+    "config": "mac only",
+    "params_b": 249.24,
+    "weights_gb": 124.0,
+    "layers": 94,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 94,
+        "weights_gb": 124.0,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 159.7
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 159.7,
+    "rtt_ms": 25.0,
+    "hops": 0,
+    "per_token_ms": 159.7,
+    "tokens_per_second": 6.26
+  },
+  {
+    "model": "Qwen3-235B-A22B",
+    "dtype": "int4",
+    "config": "mac + 1 PC",
+    "params_b": 249.24,
+    "weights_gb": 124.0,
+    "layers": 94,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 38,
+        "weights_gb": 50.13,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 64.5
+      },
+      {
+        "name": "pc1",
+        "layers": 56,
+        "weights_gb": 73.87,
+        "memory_gb": 22,
+        "fits": false,
+        "stage_ms": 18.3
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 82.8,
+    "rtt_ms": 25.0,
+    "hops": 1,
+    "per_token_ms": 107.8,
+    "tokens_per_second": 9.27
+  },
+  {
+    "model": "Qwen3-235B-A22B",
+    "dtype": "int4",
+    "config": "mac + 2 PCs",
+    "params_b": 249.24,
+    "weights_gb": 124.0,
+    "layers": 94,
+    "peers": [
+      {
+        "name": "mac",
+        "layers": 22,
+        "weights_gb": 29.02,
+        "memory_gb": 12,
+        "fits": false,
+        "stage_ms": 37.4
+      },
+      {
+        "name": "pc1",
+        "layers": 36,
+        "weights_gb": 47.49,
+        "memory_gb": 22,
+        "fits": false,
+        "stage_ms": 11.8
+      },
+      {
+        "name": "pc2",
+        "layers": 36,
+        "weights_gb": 47.49,
+        "memory_gb": 22,
+        "fits": false,
+        "stage_ms": 11.8
+      }
+    ],
+    "all_fit": false,
+    "compute_ms": 60.9,
+    "rtt_ms": 25.0,
+    "hops": 2,
+    "per_token_ms": 110.9,
+    "tokens_per_second": 9.02
+  }
+]

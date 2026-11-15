@@ -26,7 +26,7 @@ python3.13 -m venv .venv
 
 make demo                                # 3-way split: Mac Metal + 2 TCP workers
 make verify                              # compare against transformers
-make test                                # 40 tests
+make test                                # 46 tests
 ```
 
 Five demonstrable behaviours:
@@ -47,6 +47,7 @@ python -m mesh.worker --model models/Qwen3-0.6B --layers 13:28 --device cuda \
   --name alex-pc --host 0.0.0.0 --port 9101 --token '<long-random>' --model-id qwen3-0.6b
 
 # on yours
+python -m mesh.cli plan   --config configs/Qwen3-32B.json --nodes nodes.json --dtype int4
 python -m mesh.cli doctor --nodes nodes.json     # reachability, layers, RTT, per-stage ms
 python -m mesh.cli chat   --nodes nodes.json --prompt "Hello"
 ```
@@ -85,6 +86,7 @@ several runs exist.
 | 3-way split, torch only (MPS + 2 CPU) | 12.5–16.4 tok/s | prefill 203–490 ms |
 | 3-way split, Mac MPS + Swift/Metal + CPU | 17.7–19.8 tok/s | Swift stage 6–13 ms |
 | 3-way split, Swift stage int8 | 26.7 tok/s | Swift stage 2.7 ms |
+| Qwen3-1.7B, 3-way, MPS bf16 + 2 CPU fp32 | 7.5 tok/s | validates a second checkpoint size |
 | Swift worker alone, 8 layers fp32 | 6.45 ms/token | GPU attention, 1 sync/token |
 | Swift worker alone, 8 layers int8 | 3.14 ms/token | 2× faster, 4× smaller |
 
@@ -155,7 +157,9 @@ swift/
   build-macos.sh  builds the macOS worker with Command Line Tools only
   ios/            SwiftUI app, Info.plist, XcodeGen project (generated, not built)
 tests/            protocol, block, distributed and native Metal tests
-docs/             PROTOCOL.md, STATUS.md, AUDIT.md, IOS-BUILD.md, SPECULATION.md, PODS.md, MVP.md
+docs/             PROTOCOL.md, STATUS.md, AUDIT.md, IOS-BUILD.md, SPECULATION.md,
+                  PODS.md, MVP.md, CAPACITY.md
+configs/          config.json for the model ladder (planning needs no weights)
 evidence/         machine-readable results for every number above
 ```
 
@@ -168,6 +172,22 @@ built around. Depth does not scale (each extra stage is another RTT per token) b
 breadth does: 10,000 peers ≈ 120 TB of weights ≈ ~500 pods of 20 machines, enough
 for ~100 frontier models at 5 geographic replicas each. The arithmetic, cold-start
 costs and the missing control plane are in [docs/PODS.md](docs/PODS.md).
+
+## What fits, and how fast
+
+`mesh plan` answers "my Mac plus two friends' gaming PCs — can we run 14B/32B?" from
+a model's `config.json` alone, using per-layer constants fitted to measurements on
+this machine (validated at two checkpoint sizes within 4 %):
+
+| model | dtype | Mac + 2 PCs | tok/s |
+|---|---|---|---|
+| Qwen3-14B | bf16 | 26.4 GB, fits | 9.8 |
+| Qwen3-32B | int4 | 15.6 GB, fits | 10.3 |
+| Qwen3-30B-A3B (MoE) | int4 | 15.9 GB, fits | 13.4 |
+| Qwen3-235B-A22B | int4 | 124 GB, needs ~8 peers | — |
+
+More peers is not automatically faster: each extra hop costs an RTT while the extra
+compute saves less. Full tables and caveats in [docs/CAPACITY.md](docs/CAPACITY.md).
 
 ## Design decisions
 

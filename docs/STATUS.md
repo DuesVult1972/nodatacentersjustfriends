@@ -24,6 +24,8 @@ Tools only, no full Xcode).
 | Shadow verification against a replica, peer quarantine, KV rebuild | `evidence/cheat.json`, `test_lying_worker_is_quarantined` |
 | Double failure aborts instead of returning corrupt text | `test_double_failure_aborts_instead_of_corrupting` |
 | int8 weight-only quantization with per-row scales | `--native-quantize int8`, `scripts/quant_error.py` |
+| Capacity planner (`mesh plan`) from config.json: memory fit + projected tok/s, calibrated to measured per-layer costs | `mesh/capacity.py`, `tests/test_capacity.py`, `docs/CAPACITY.md` |
+| Second checkpoint validated end to end (Qwen3-1.7B, mixed bf16/fp32 stages) | `evidence/demo-1.7b.json` |
 | `nodes.json` cluster file: weight-based layer assignment, memory budget, gap/token validation | `tests/test_cluster.py`, `docs/MVP.md` |
 | `mesh doctor`: reachability, model/layer verification, RTT and per-stage forward timing | `mesh/cli.py doctor`, `scripts/cluster_smoke.py` |
 | `mesh chat --nodes`: serve a prompt through a configured cluster | `scripts/cluster_smoke.py` |
@@ -44,6 +46,7 @@ single device, Metal/MPS, 28 layers     27.92 tok/s
 3-way torch split (MPS + 2×CPU)         12.5–16.4 tok/s
 3-way with Swift/Metal stage            17.7–19.8 tok/s
 3-way with Swift/Metal int8 stage       26.7 tok/s
+Qwen3-1.7B, 3-way, mixed bf16/fp32      7.5 tok/s
 Swift/Metal worker, 8 layers, fp32       6.45 ms/token (GPU attention, 1 sync/token)
 Swift/Metal worker, 8 layers, int8       3.14 ms/token
 int8 vs fp32 hidden error, 8 layers      ~2.2 % relative

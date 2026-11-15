@@ -60,7 +60,7 @@ class WorkerProcess:
                "--model", str(model), "--layers", f"{layers[0]}:{layers[1]}",
                "--device", device, "--dtype", dtype, "--threads", str(threads),
                "--name", name, "--host", "127.0.0.1", "--port", "0",
-               "--token", self.token, "--corrupt", str(corrupt),
+               f"--token={self.token}", "--corrupt", str(corrupt),
                "--model-id", model_id,
                "--ready-file", str(self.ready_file)]
         env = dict(os.environ, PYTHONPATH=str(repo_root()))
@@ -125,7 +125,7 @@ class NativeWorkerProcess(WorkerProcess):
             raise SystemExit(
                 f"native worker binary missing at {binary}; run swift/build-macos.sh first")
         cmd = [binary, "--model", str(model), "--layers", f"{layers[0]}:{layers[1]}",
-               "--host", host, "--port", "0", "--token", self.token,
+               "--host", host, "--port", "0", f"--token={self.token}",
                "--name", name, "--ready-file", str(self.ready_file)]
         if quantize:
             cmd += ["--quantize", quantize]
@@ -140,7 +140,8 @@ def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
                   standby: dict[str, WorkerProcess] | None = None,
                   native: set[str] | None = None, native_binary: str | None = None,
                   corrupt: dict[str, float] | None = None,
-                  native_quantize: str = "", latency_ms: float = 0.0):
+                  native_quantize: str = "", latency_ms: float = 0.0,
+                  remote_dtype: str | None = None):
     """splits: {name: (start, end)} in pipeline order. `local` names the in-process node."""
     cfg, _ = load_config(model)
     nodes, processes = [], []
@@ -154,7 +155,8 @@ def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
             processes.append(proc)
             nodes.append(proc.spec((start, end), latency_ms=latency_ms, model_id=model_id))
         else:
-            proc = WorkerProcess(name, model, (start, end), device_remote, dtype,
+            proc = WorkerProcess(name, model, (start, end), device_remote,
+                                 remote_dtype or dtype,
                                  corrupt=(corrupt or {}).get(name, 0.0), model_id=model_id)
             processes.append(proc)
             nodes.append(proc.spec((start, end), latency_ms=latency_ms, model_id=model_id))
@@ -164,7 +166,8 @@ def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
             if native and name in native:
                 proc = NativeWorkerProcess(name, model, (start, end), native_binary)
             else:
-                proc = WorkerProcess(name, model, (start, end), device_remote, dtype,
+                proc = WorkerProcess(name, model, (start, end), device_remote,
+                                     remote_dtype or dtype,
                                      corrupt=(corrupt or {}).get(name, 0.0),
                                      model_id=model_id)
             processes.append(proc)
@@ -305,7 +308,8 @@ def cmd_demo(args) -> int:
                                            dtype=args.dtype, native=native_roles(args),
                                            native_binary=args.native_binary,
                                            native_quantize=getattr(args, "native_quantize", ""),
-                                           latency_ms=getattr(args, "latency_ms", 0.0))
+                                           latency_ms=getattr(args, "latency_ms", 0.0),
+                                           remote_dtype=getattr(args, "remote_dtype", None))
     try:
         coordinator = Coordinator(args.model, pipeline, device=args.coordinator_device,
                                   dtype=getattr(torch, args.dtype),
@@ -355,7 +359,8 @@ def cmd_verify(args) -> int:
                                            dtype=args.dtype, native=native_roles(args),
                                            native_binary=args.native_binary,
                                            native_quantize=getattr(args, "native_quantize", ""),
-                                           latency_ms=getattr(args, "latency_ms", 0.0))
+                                           latency_ms=getattr(args, "latency_ms", 0.0),
+                                           remote_dtype=getattr(args, "remote_dtype", None))
     try:
         coordinator = Coordinator(args.model, pipeline, device=args.coordinator_device,
                                   dtype=getattr(torch, args.dtype),
@@ -416,6 +421,8 @@ def main(argv=None) -> int:
     demo.add_argument("--remote-device", default="cpu", choices=["cpu", "mps"])
     demo.add_argument("--coordinator-device", default="cpu", choices=["cpu", "mps"])
     demo.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
+    demo.add_argument("--remote-dtype", default=None, choices=["float32", "bfloat16"],
+                      help="dtype for remote workers (CPU bf16 is slow in torch)")
     demo.add_argument("--max-tokens", type=int, default=24)
     demo.add_argument("--temperature", type=float, default=0.0)
     demo.add_argument("--top-p", type=float, default=0.9)
@@ -500,6 +507,15 @@ def main(argv=None) -> int:
     doctor.add_argument("--evidence")
     doctor.set_defaults(func=cmd_doctor)
 
+    plan = sub.add_parser("plan", help="can this cluster run that model, and how fast?")
+    plan.add_argument("--config", required=True, help="model config.json (no weights needed)")
+    plan.add_argument("--nodes", required=True)
+    plan.add_argument("--dtype", default="bfloat16",
+                      choices=["float32", "bfloat16", "int8", "int4"])
+    plan.add_argument("--rtt-ms", type=float, default=25.0)
+    plan.add_argument("--evidence")
+    plan.set_defaults(func=None)
+
     chat = sub.add_parser("chat", help="serve a prompt through a nodes.json cluster")
     chat.add_argument("--nodes", required=True)
     chat.add_argument("--prompt", default="Explain what a peer-to-peer inference pod is.")
@@ -513,6 +529,12 @@ def main(argv=None) -> int:
     chat.set_defaults(func=cmd_chat)
 
     args = parser.parse_args(argv)
+    if args.command == "plan":
+        from .capacity import main as capacity_main
+
+        return capacity_main(["--config", args.config, "--nodes", args.nodes,
+                              "--dtype", args.dtype, "--rtt-ms", str(args.rtt_ms)]
+                             + (["--evidence", args.evidence] if args.evidence else []))
     if args.command == "cheat":
         from .cheat_demo import cmd_cheat
 

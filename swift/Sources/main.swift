@@ -13,7 +13,15 @@ let argv = CommandLine.arguments
 while index < argv.count {
     let key = argv[index]
     guard key.hasPrefix("--") else { index += 1; continue }
-    let name = String(key.dropFirst(2))
+    let body = key.dropFirst(2)
+    if let equals = body.firstIndex(of: "=") {
+        // Support --key=value, which avoids argparse-style ambiguity for values
+        // that start with a dash (tokens can).
+        arguments[String(body[..<equals])] = String(body[body.index(after: equals)...])
+        index += 1
+        continue
+    }
+    let name = String(body)
     if index + 1 < argv.count && !argv[index + 1].hasPrefix("--") {
         arguments[name] = argv[index + 1]
         index += 2

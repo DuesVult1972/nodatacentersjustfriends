@@ -105,7 +105,7 @@ class Connection:
 DEFAULT_TLS: ssl.SSLContext | None = None
 
 
-def connect(host: str, port: int, timeout: float = 10.0,
+def connect(host: str, port: int, timeout: float = 180.0,
             tls: ssl.SSLContext | None = None) -> Connection:
     tls = tls or DEFAULT_TLS
     sock = socket.create_connection((host, port), timeout=timeout)

@@ -1,0 +1,634 @@
+{
+  "text": "A mountain is a large landform consisting of rocky terrain elevated above the surrounding area",
+  "tokens": [
+    151644,
+    872,
+    198,
+    641,
+    825,
+    11652,
+    11,
+    1128,
+    374,
+    264,
+    16301,
+    30,
+    151645,
+    198,
+    151644,
+    77091,
+    198,
+    151667,
+    271,
+    151668,
+    271,
+    32,
+    16301,
+    374,
+    264,
+    3460,
+    4268,
+    627,
+    30606,
+    315,
+    55517,
+    24869,
+    31289,
+    3403,
+    279,
+    14590,
+    3082
+  ],
+  "prompt_tokens": 21,
+  "generated_tokens": 16,
+  "prefill_ms": 984.106,
+  "decode_ms": 2136.297,
+  "tokens_per_second": 7.49,
+  "recovered": [],
+  "session": "a1fd44fde3b24d5988b25f6fb875d743",
+  "speculation": {},
+  "plan": [
+    {
+      "layers": [
+        0,
+        13
+      ],
+      "layer_count": 13,
+      "device": "apple-metal",
+      "torch_device": "mps",
+      "dtype": "bfloat16",
+      "layers_executed": 208,
+      "layer_tokens": 468,
+      "tokens_processed": 36,
+      "active_sessions": 1,
+      "name": "mac",
+      "transport": "in-process",
+      "model": "default",
+      "recoveries": 0,
+      "last_ms": 8.322,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
+    },
+    {
+      "layers": [
+        13,
+        21
+      ],
+      "layer_count": 8,
+      "device": "cpu",
+      "torch_device": "cpu",
+      "dtype": "float32",
+      "layers_executed": 128,
+      "layer_tokens": 288,
+      "tokens_processed": 36,
+      "active_sessions": 1,
+      "requests": 16,
+      "sessions": {
+        "a1fd44fde3b24d5988b25f6fb875d743": 4494226192
+      },
+      "name": "iphone",
+      "transport": "tcp",
+      "model": "default",
+      "recoveries": 0,
+      "last_ms": 42.749,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
+    },
+    {
+      "layers": [
+        21,
+        28
+      ],
+      "layer_count": 7,
+      "device": "cpu",
+      "torch_device": "cpu",
+      "dtype": "float32",
+      "layers_executed": 112,
+      "layer_tokens": 252,
+      "tokens_processed": 36,
+      "active_sessions": 1,
+      "requests": 16,
+      "sessions": {
+        "a1fd44fde3b24d5988b25f6fb875d743": 4564284176
+      },
+      "name": "ipad",
+      "transport": "tcp",
+      "model": "default",
+      "recoveries": 0,
+      "last_ms": 36.477,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
+    }
+  ],
+  "trace": [
+    {
+      "position": 21,
+      "token": 32,
+      "text": "A",
+      "stage_ms": [
+        81.438,
+        402.679,
+        312.568
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 154.88
+    },
+    {
+      "position": 22,
+      "token": 16301,
+      "text": " mountain",
+      "stage_ms": [
+        8.898,
+        52.516,
+        39.526
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 177.153
+    },
+    {
+      "position": 23,
+      "token": 374,
+      "text": " is",
+      "stage_ms": [
+        6.621,
+        75.799,
+        39.981
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 140.111
+    },
+    {
+      "position": 24,
+      "token": 264,
+      "text": " a",
+      "stage_ms": [
+        6.36,
+        43.999,
+        39.837
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 142.682
+    },
+    {
+      "position": 25,
+      "token": 3460,
+      "text": " large",
+      "stage_ms": [
+        6.728,
+        44.506,
+        39.571
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 136.414
+    },
+    {
+      "position": 26,
+      "token": 4268,
+      "text": " land",
+      "stage_ms": [
+        7.422,
+        45.152,
+        36.077
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 140.477
+    },
+    {
+      "position": 27,
+      "token": 627,
+      "text": "form",
+      "stage_ms": [
+        7.359,
+        44.758,
+        38.285
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 134.093
+    },
+    {
+      "position": 28,
+      "token": 30606,
+      "text": " consisting",
+      "stage_ms": [
+        6.737,
+        43.497,
+        38.983
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 142.522
+    },
+    {
+      "position": 29,
+      "token": 315,
+      "text": " of",
+      "stage_ms": [
+        7.075,
+        45.749,
+        40.037
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 135.515
+    },
+    {
+      "position": 30,
+      "token": 55517,
+      "text": " rocky",
+      "stage_ms": [
+        6.174,
+        42.465,
+        38.494
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 142.017
+    },
+    {
+      "position": 31,
+      "token": 24869,
+      "text": " terrain",
+      "stage_ms": [
+        6.607,
+        43.543,
+        37.499
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 134.592
+    },
+    {
+      "position": 32,
+      "token": 31289,
+      "text": " elevated",
+      "stage_ms": [
+        6.857,
+        44.425,
+        37.585
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 145.668
+    },
+    {
+      "position": 33,
+      "token": 3403,
+      "text": " above",
+      "stage_ms": [
+        6.779,
+        47.907,
+        39.45
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 144.209
+    },
+    {
+      "position": 34,
+      "token": 279,
+      "text": " the",
+      "stage_ms": [
+        7.274,
+        44.994,
+        40.139
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 135.643
+    },
+    {
+      "position": 35,
+      "token": 14590,
+      "text": " surrounding",
+      "stage_ms": [
+        6.884,
+        43.224,
+        36.258
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 126.895
+    },
+    {
+      "position": 36,
+      "token": 3082,
+      "text": " area",
+      "stage_ms": [
+        8.322,
+        42.749,
+        36.477
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ]
+    }
+  ],
+  "environment": {
+    "python": "3.13.14",
+    "torch": "2.15.0",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "mps_available": true,
+    "cpu_count": 8,
+    "mps_device": "Apple Silicon GPU (Metal Performance Shaders)"
+  },
+  "splits": {
+    "mac": [
+      0,
+      13
+    ],
+    "iphone": [
+      13,
+      21
+    ],
+    "ipad": [
+      21,
+      28
+    ]
+  },
+  "prompt": "In one sentence, what is a mountain?"
+}
