@@ -1,0 +1,361 @@
+{
+  "text": "\n\u00e2u    as the     ",
+  "tokens": [
+    151644,
+    872,
+    198,
+    675,
+    1378,
+    6028,
+    26138,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198,
+    151667,
+    271,
+    151668,
+    271,
+    198,
+    124692,
+    220,
+    220,
+    220,
+    438,
+    279,
+    220,
+    220,
+    220,
+    220,
+    220
+  ],
+  "prompt_tokens": 17,
+  "generated_tokens": 12,
+  "prefill_ms": 414.285,
+  "decode_ms": 548.976,
+  "tokens_per_second": 21.859,
+  "recovered": [],
+  "session": "dc5da597242945848efb96fdcfdac287",
+  "speculation": {},
+  "plan": {
+    "stages": [
+      {
+        "name": "phone-a",
+        "layers": [
+          0,
+          4
+        ],
+        "transport": "websocket",
+        "last_ms": 10.1
+      },
+      {
+        "layers": [
+          4,
+          28
+        ],
+        "layer_count": 24,
+        "device": "cpu",
+        "torch_device": "cpu",
+        "dtype": "float32",
+        "layers_executed": 288,
+        "layer_tokens": 672,
+        "tokens_processed": 28,
+        "active_sessions": 1,
+        "name": "mac",
+        "transport": "in-process",
+        "last_ms": 29.74229195388034
+      }
+    ]
+  },
+  "trace": [
+    {
+      "position": 17,
+      "token": 198,
+      "text": "\n",
+      "stage_ms": [
+        75.5,
+        334.59
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "mac"
+      ],
+      "roundtrip_ms": 50.401
+    },
+    {
+      "position": 18,
+      "token": 124692,
+      "text": "\u00e2u",
+      "stage_ms": [
+        10.4,
+        29.91
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "mac"
+      ],
+      "roundtrip_ms": 49.624
+    },
+    {
+      "position": 19,
+      "token": 220,
+      "text": " ",
+      "stage_ms": [
+        9.8,
+        29.818
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "mac"
+      ],
+      "roundtrip_ms": 54.217
+    },
+    {
+      "position": 20,
+      "token": 220,
+      "text": " ",
+      "stage_ms": [
+        9.6,
+        32.601
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "mac"
+      ],
+      "roundtrip_ms": 55.688
+    },
+    {
+      "position": 21,
+      "token": 220,
+      "text": " ",
+      "stage_ms": [
+        10.2,
+        34.103
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "mac"
+      ],
+      "roundtrip_ms": 54.318
+    },
+    {
+      "position": 22,
+      "token": 438,
+      "text": " as",
+      "stage_ms": [
+        8.2,
+        34.459
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "mac"
+      ],
+      "roundtrip_ms": 44.495
+    },
+    {
+      "position": 23,
+      "token": 279,
+      "text": " the",
+      "stage_ms": [
+        4.5,
+        29.907
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "mac"
+      ],
+      "roundtrip_ms": 44.801
+    },
+    {
+      "position": 24,
+      "token": 220,
+      "text": " ",
+      "stage_ms": [
+        4.7,
+        30.152
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "mac"
+      ],
+      "roundtrip_ms": 48.063
+    },
+    {
+      "position": 25,
+      "token": 220,
+      "text": " ",
+      "stage_ms": [
+        5.8,
+        31.421
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "mac"
+      ],
+      "roundtrip_ms": 47.051
+    },
+    {
+      "position": 26,
+      "token": 220,
+      "text": " ",
+      "stage_ms": [
+        5.7,
+        31.354
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "mac"
+      ],
+      "roundtrip_ms": 48.175
+    },
+    {
+      "position": 27,
+      "token": 220,
+      "text": " ",
+      "stage_ms": [
+        8.4,
+        29.91
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "mac"
+      ],
+      "roundtrip_ms": 49.633
+    },
+    {
+      "position": 28,
+      "token": 220,
+      "text": " ",
+      "stage_ms": [
+        10.1,
+        29.742
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "mac"
+      ]
+    }
+  ]
+}

@@ -549,7 +549,16 @@ def main(argv=None) -> int:
     host.add_argument("--port", type=int, default=8770)
     host.add_argument("--tls", action="store_true")
     host.add_argument("--check", action="store_true",
-                      help="wait for one device, then verify its output against torch")
+                      help="wait for the devices, then verify the whole pipeline")
+    host.add_argument("--workers", type=int, default=1,
+                      help="how many browser workers to wait for")
+    host.add_argument("--phone-layers", type=int, default=0,
+                      help="layers the phones run in total (default 8 per device)")
+    host.add_argument("--generate", action="store_true",
+                      help="generate text through the phones + this Mac")
+    host.add_argument("--prompt", default="In two sentences, what is a peer-to-peer "
+                                          "inference pod?")
+    host.add_argument("--max-tokens", type=int, default=48)
     host.set_defaults(func=None)
 
     link = sub.add_parser("link", help="print a LAN link (and .webloc) for a phone")
@@ -607,7 +616,10 @@ def main(argv=None) -> int:
 
         start, end = (int(v) for v in args.layers.split(":"))
         return serve_host(args.model, (start, end), args.token or _secrets.token_urlsafe(16),
-                          args.host, args.port, args.tls, args.check)
+                          args.host, args.port, args.tls, args.check,
+                          workers=args.workers, phone_layers=args.phone_layers,
+                          generate=args.generate, prompt=args.prompt,
+                          max_tokens=args.max_tokens)
     if args.command == "link":
         from .link import main as link_main
 

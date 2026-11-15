@@ -73,10 +73,19 @@ class HostState:
         self.model_path = model_path
         self.hidden = hidden
         self.token = token
-        self.worker: dict | None = None
-        self.conn = None
+        self.workers: dict[str, object] = {}
         self.lock = threading.Event()
         self.done = threading.Event()
+        self.max_workers = 1
+
+    def wait_for(self, count: int, timeout: float) -> bool:
+        deadline = __import__("time").time() + timeout
+        while len(self.workers) < count:
+            if __import__("time").time() > deadline:
+                return False
+            self.lock.wait(0.25)
+            self.lock.clear()
+        return True
 
 
 def make_handler(state: HostState):
@@ -157,16 +166,17 @@ def make_handler(state: HostState):
             )
             self.wfile.flush()
             sock = WSSocket(self.connection, "/ws", dict(self.headers.items()))
-            if state.conn is not None:
+            if name in state.workers or len(state.workers) >= state.max_workers:
                 # One worker per host until Stage-over-WebSocket lands: a second
                 # device would silently take over the first one's connection.
                 from .protocol import send_frame as _send
 
                 try:
                     _send(sock, {"op": "hello", "ok": False,
-                                 "error": "this host already has a worker. Stop the "
-                                          "other tab, or start a second host on "
-                                          "another port."})
+                                 "error": f"this host accepts {state.max_workers} "
+                                          f"worker(s) and already has "
+                                          f"{len(state.workers)}; add more with "
+                                          f"--workers N"})
                 finally:
                     sock.close()
                 print(json.dumps({"event": "worker_rejected", "reason": "busy"}),
@@ -175,7 +185,7 @@ def make_handler(state: HostState):
             from .protocol import Connection, recv_frame, send_frame
 
             conn = Connection(sock, f"ws:{name}")
-            state.conn, state.worker = conn, {"name": name}
+            state.workers[name] = conn
             state.lock.set()
             print(json.dumps({"event": "worker_connected", "name": name}), flush=True)
             # Keep this connection open for the coordinator thread, which owns all
@@ -194,11 +204,15 @@ def make_handler(state: HostState):
 
 
 def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
-               port: int, tls: bool, check: bool) -> int:
+               port: int, tls: bool, check: bool, workers: int = 1,
+               phone_layers: int = 0, generate: bool = False,
+               prompt: str = "In two sentences, what is a peer-to-peer inference pod?",
+               max_tokens: int = 48) -> int:
     from .qwen3 import load_config
 
     cfg, _ = load_config(model_path)
     state = HostState(model_path, cfg.hidden, token)
+    state.max_workers = max(1, workers)
     handler = make_handler(state)
     server = ThreadingHTTPServer((host, port), handler)
     scheme = "http"
@@ -213,63 +227,232 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
     addresses = lan_addresses() or ["127.0.0.1"]
     links = [f"{scheme}://{a}:{port}" for a in addresses]
     worker_url = f"{links[0]}/worker?token={token}&name=device"
-    print(json.dumps({"event": "host_ready", "urls": links, "layers": list(layers),
-                      "worker_page": worker_url, "tls": tls}), flush=True)
-    # Record the details so `mesh link --worker` can build an AirDrop-able file.
     Path("host.json").write_text(json.dumps(
         {"url": worker_url, "token": token, "port": port, "layers": list(layers),
-         "tls": tls, "urls": links}, indent=2) + "\n")
+         "tls": tls, "urls": links, "workers": workers}, indent=2) + "\n")
+    print(json.dumps({"event": "host_ready", "urls": links, "layers": list(layers),
+                      "workers": workers, "worker_page": worker_url, "tls": tls}),
+          flush=True)
 
-    if not check:
-        try:
-            while True:
-                threading.Event().wait(1.0)
-        except KeyboardInterrupt:
-            return 0
-
-    # --check: wait for a browser worker, then probe it over the wire
-    print(json.dumps({"event": "waiting_for_worker",
-                      "open": f"{links[0]}/worker?token={token}&name=probe"}), flush=True)
-    if not state.lock.wait(timeout=180):
-        print(json.dumps({"event": "check_failed", "error": "no worker connected"}),
+    print(json.dumps({"event": "waiting_for_workers", "need": workers,
+                      "open": worker_url}), flush=True)
+    if not state.wait_for(workers, timeout=600):
+        print(json.dumps({"event": "check_failed", "error": "not enough workers"}),
               flush=True)
         return 1
+
+    names = list(state.workers)
+    if phone_layers <= 0:
+        phone_layers = min(cfg.layers - 4, 8 * len(names))
+    ranges = assign_ranges(names, phone_layers, cfg.layers)
+    local_start = ranges[-1][1] if ranges else 0
+    if local_start >= cfg.layers:
+        print(json.dumps({"event": "check_failed",
+                          "error": "the phones would run every layer; reduce "
+                                   "--phone-layers"}), flush=True)
+        return 1
+
+    from .coordinator import Coordinator
+    from .qwen3 import BlockRunner, load_blocks
+
+    import torch
+
+    stages = []
+    for name, span in zip(names, ranges):
+        stages.append(WSStage(name, state.workers[name], span))
+    if generate:
+        blocks = load_blocks(model_path, cfg, local_start, cfg.layers, dtype=torch.float32)
+    else:
+        from .gpucheck import dequantized_blocks
+
+        blocks = dequantized_blocks(model_path, local_start, cfg.layers)
+    stages.append(LocalStage(BlockRunner(cfg, blocks, local_start, device="cpu"),
+                             (local_start, cfg.layers)))
+    pipeline = HostPipeline(stages, cfg)
+    print(json.dumps({"event": "pipeline", "stages": [
+        {"name": s.name, "layers": list(s.layers)} for s in pipeline.stages]}), flush=True)
+
     try:
-        from .gpucheck import case_vector, compare
+        # Every worker must load its shard before any forward is sent, in both
+        # modes; a forward arriving early fails with "no engine".
         from .protocol import recv_frame, send_frame
 
-        start, end = layers
-        hello = {"op": "hello", "proto": 1, "token": token, "model": Path(model_path).name,
-                 "start": start, "end": end, "session": "probe"}
-        send_frame(state.conn.sock, hello)
-        reply, _ = recv_frame(state.conn.sock)
-        print(json.dumps({"event": "worker_hello", "reply": reply}), flush=True)
+        for name, span in zip(names, ranges):
+            send_frame(state.workers[name].sock,
+                       {"op": "hello", "proto": 1, "token": token,
+                        "model": Path(model_path).name, "start": span[0],
+                        "end": span[1], "session": "probe"})
+            reply, _ = recv_frame(state.workers[name].sock)
+            print(json.dumps({"event": "worker_hello", "name": name, "reply": reply}),
+                  flush=True)
+            if not reply.get("ok"):
+                raise RuntimeError(f"{name}: {reply.get('error')}")
 
-        vector = case_vector(cfg.hidden)
-        frame = {"op": "forward", "session": "probe", "start_pos": 0, "n": 1,
-                 "hidden": cfg.hidden, "token": token}
-        send_frame(state.conn.sock, frame, vector.tobytes())
-        reply, blob = recv_frame(state.conn.sock)
-        got = __import__("numpy").frombuffer(blob, dtype="<f4")
-        report = compare(model_path, start, end, got)
-        report["transport"] = "websocket"
-        report["worker"] = reply
+        if generate:
+            coordinator = Coordinator(model_path, pipeline, device="cpu",
+                                      dtype=torch.float32)
+            result = coordinator.generate(prompt, max_tokens=max_tokens, temperature=0.0,
+                                          on_token=lambda _t, text: print(text, end="",
+                                                                          flush=True))
+            print(flush=True)
+            report = result.to_dict()
+            Path("evidence").mkdir(exist_ok=True)
+            Path("evidence/host-generate.json").write_text(
+                json.dumps(report, indent=2) + "\n")
+            print(json.dumps({"event": "generated", "text": result.text,
+                              "tokens_per_second": report.get("tokens_per_second"),
+                              "stages": [s.stats() for s in pipeline.stages]}), flush=True)
+            return 0
+
+        # parity: one activation through every stage, compared with torch
+        from .gpucheck import case_vector, compare
+
+        vector = torch.from_numpy(case_vector(cfg.hidden)).reshape(1, -1)
+        import time
+
+        begin = time.perf_counter()
+        hidden = pipeline.forward("probe", 0, vector)
+        total_ms = (time.perf_counter() - begin) * 1000.0
+        got = hidden.numpy().reshape(-1)
+        report = compare(model_path, 0, cfg.layers, got)
+        report["per_stage_ms"] = {s.name: round(s.last_ms, 2) for s in pipeline.stages}
+        report["total_ms"] = round(total_ms, 2)
+        report["transport"] = "websocket+in-process"
         Path("evidence").mkdir(exist_ok=True)
         Path("evidence/wire-parity.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps({"event": "wire_parity", "report": report}), flush=True)
-        ok = report["quantized"]["relative_l2"] < 1e-3
-        print(json.dumps({"event": "check_done", "ok": ok,
-                          "note": "keeping the worker connected; reload the page to "
-                                  "re-run, Ctrl-C to stop"}), flush=True)
-        # Keep serving so the AirDropped link stays useful; the device stays
-        # connected and idle instead of being dropped after one probe.
-        try:
-            while True:
-                threading.Event().wait(1.0)
-        except KeyboardInterrupt:
-            return 0
-        return 0 if ok else 1
-    except Exception as exc:  # noqa: BLE001 - report the failure
-        print(json.dumps({"event": "check_failed", "error": str(exc)}), flush=True)
+        return 0 if report["quantized"]["relative_l2"] < 1e-3 else 1
+    finally:
         state.done.set()
-        return 1
+
+
+class _Spec:
+    """What Coordinator.describe() reads off a stage (`spec.name`)."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.latency_ms = 0.0
+        self.model_id = "browser"
+
+
+class WSStage:
+    """One remote browser worker, driven over its WebSocket connection."""
+
+    spec = None
+
+    def __init__(self, name: str, conn, layers: tuple[int, int]):
+        self.name = name
+        self.conn = conn
+        self.layers = layers
+        self.last_ms = 0.0
+        self.spec = _Spec(name)
+
+    def forward(self, session: str, start: int, x):
+        import numpy as np
+        from .protocol import recv_frame, send_frame
+
+        rows, hidden = x.shape
+        frame = {"op": "forward", "session": session, "start_pos": int(start),
+                 "n": int(rows), "hidden": int(hidden)}
+        send_frame(self.conn.sock, frame, x.detach().cpu().numpy().astype("<f4").tobytes())
+        reply, blob = recv_frame(self.conn.sock)
+        if not reply.get("ok"):
+            raise RuntimeError(f"{self.name}: {reply.get('error')}")
+        self.last_ms = float(reply.get("ms", 0.0))
+        out = np.frombuffer(blob, dtype="<f4")
+        if out.size != rows * hidden:
+            raise RuntimeError(f"{self.name}: expected {rows*hidden} values, got {out.size}")
+        return __import__("torch").from_numpy(out.reshape(rows, hidden).copy())
+
+    def reset(self, session: str) -> None:
+        from .protocol import recv_frame, send_frame
+
+        send_frame(self.conn.sock, {"op": "reset", "session": session})
+        recv_frame(self.conn.sock)
+
+    def truncate(self, session: str, keep: int) -> None:
+        from .protocol import recv_frame, send_frame
+
+        send_frame(self.conn.sock, {"op": "truncate", "session": session, "keep": int(keep)})
+        recv_frame(self.conn.sock)
+
+    def stats(self) -> dict:
+        return {"name": self.name, "layers": list(self.layers), "transport": "websocket",
+                "last_ms": self.last_ms}
+
+
+class LocalStage:
+    """The Mac's own layers, in-process (same shape as WSStage)."""
+
+    spec = None
+
+    def __init__(self, runner, layers: tuple[int, int], name: str = "mac"):
+        self.runner = runner
+        self.layers = layers
+        self.name = name
+        self.last_ms = 0.0
+        self.spec = _Spec(name)
+
+    def forward(self, session: str, start: int, x):
+        import time
+
+        begin = time.perf_counter()
+        out = self.runner.forward(session, start, x)
+        self.last_ms = (time.perf_counter() - begin) * 1000.0
+        return out
+
+    def reset(self, session: str) -> None:
+        self.runner.reset(session)
+
+    def truncate(self, session: str, keep: int) -> None:
+        self.runner.truncate(session, keep)
+
+    def stats(self) -> dict:
+        return dict(self.runner.stats(), name=self.name, transport="in-process",
+                    last_ms=self.last_ms)
+
+
+class HostPipeline:
+    """Ordered stages; the same duck type `Coordinator` expects from Pipeline."""
+
+    verify_every = 0
+
+    def __init__(self, stages, cfg=None):
+        self.stages = stages
+        self.cfg = cfg
+
+    def forward(self, session: str, start: int, x):
+        for stage in self.stages:
+            x = stage.forward(session, start, x)
+        return x
+
+    def reset(self, session: str) -> None:
+        for stage in self.stages:
+            try:
+                stage.reset(session)
+            except Exception:  # noqa: BLE001 - a dead phone should not block reset
+                pass
+
+    def truncate(self, session: str, keep: int) -> None:
+        for stage in self.stages:
+            stage.truncate(session, keep)
+
+    def recover(self, suspect=None):
+        raise RuntimeError("a browser worker dropped; reload its page")
+
+    def stats(self) -> dict:
+        return {"stages": [stage.stats() for stage in self.stages]}
+
+
+def assign_ranges(worker_names: list[str], phone_layers: int, total: int):
+    """Split the phone-run layers evenly; the Mac keeps the remainder."""
+    count = len(worker_names)
+    if count == 0:
+        return []
+    per = max(1, phone_layers // count)
+    ranges, cursor = [], 0
+    for index, name in enumerate(worker_names):
+        end = total if index == count - 1 and phone_layers >= total else cursor + per
+        ranges.append((cursor, end))
+        cursor = end
+    return ranges
