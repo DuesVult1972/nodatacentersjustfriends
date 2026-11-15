@@ -12,6 +12,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .probe import PAGE as PROBE_PAGE
+from .webbk import ENGINE_JS, SHADER, SELFTEST_PAGE
 
 REPORTS: list[dict] = []
 
@@ -87,6 +88,8 @@ class Handler(BaseHTTPRequestHandler):
     coordinator = None
     plan: list[dict] = []
     model_id = "model"
+    model_path = "models/Qwen3-0.6B"
+    hidden = 1024
     lock = threading.Lock()
 
     def _send(self, status: int, body: bytes, content_type: str) -> None:
@@ -95,11 +98,53 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        # A single 400 MB write to a socket fails with ENOBUFS; stream it.
+        view = memoryview(body)
+        chunk = 1 << 20
+        for offset in range(0, len(view), chunk):
+            self.wfile.write(view[offset:offset + chunk])
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib API
+        try:
+            self._route_get()
+        except Exception as exc:  # noqa: BLE001 - never drop the connection silently
+            import traceback
+
+            traceback.print_exc()
+            self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
+
+    def _route_get(self) -> None:
         if self.path.split("?")[0] == "/":
             self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+            return
+        route = self.path.split("?")[0]
+        if route == "/gpu/selftest":
+            self._send(200, SELFTEST_PAGE.encode(), "text/html; charset=utf-8")
+            return
+        if route == "/shader.js":
+            body = ("window.SHADER_SRC = " + json.dumps(SHADER) + ";\n" + ENGINE_JS)
+            self._send(200, body.encode(), "text/javascript; charset=utf-8")
+            return
+        if route == "/shard":
+            from urllib.parse import parse_qs, urlparse
+
+            query = parse_qs(urlparse(self.path).query)
+            start = int(query.get("start", ["0"])[0])
+            end = int(query.get("end", ["1"])[0])
+            from .shard import get_shard
+
+            manifest, blob = get_shard(self.model_path, start, end)
+            if query.get("meta"):
+                self._send(200, json.dumps(manifest).encode(), "application/json")
+            else:
+                self._send(200, blob, "application/octet-stream")
+            return
+        if route == "/gpu/case":
+            from .gpucheck import case_vector
+
+            body = json.dumps({"input": case_vector(self.hidden).tolist(),
+                               "position": 0}).encode()
+            self._send(200, body, "application/json")
             return
         if self.path.split("?")[0] == "/probe":
             self._send(200, PROBE_PAGE.encode(), "text/html; charset=utf-8")
@@ -117,6 +162,23 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b'{"error":"not found"}', "application/json")
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib API
+        if self.path.split("?")[0] == "/gpu/report":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length))
+                from pathlib import Path
+
+                from .gpucheck import run_report
+
+                report = run_report(self.model_path, payload,
+                                    Path("evidence/gpu-parity.json"))
+                print(json.dumps({"event": "gpu_parity", "report": report}), flush=True)
+                self._send(200, json.dumps(report).encode(), "application/json")
+            except Exception as exc:  # noqa: BLE001 - report the failure to the page
+                print(json.dumps({"event": "gpu_parity_error", "error": str(exc)}), flush=True)
+                self._send(400, json.dumps({"error": str(exc)}).encode(),
+                           "application/json")
+            return
         if self.path.split("?")[0] == "/probe/report":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -179,9 +241,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(coordinator, model_id: str, plan: list[dict], host: str = "127.0.0.1",
-          port: int = 8765) -> None:
+          port: int = 8765, model_path: str = "models/Qwen3-0.6B",
+          hidden: int = 1024) -> None:
     Handler.coordinator = coordinator
     Handler.model_id = model_id
+    Handler.model_path = model_path
+    Handler.hidden = hidden
     Handler.plan = plan
     server = ThreadingHTTPServer((host, port), Handler)
     print(json.dumps({"event": "web_ready", "url": f"http://{host}:{port}",

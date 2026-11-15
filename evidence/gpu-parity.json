@@ -1,0 +1,21 @@
+{
+  "start": 0,
+  "end": 28,
+  "quantized": {
+    "max_abs": 0.000377655029296875,
+    "relative_l2": 4.219255515636178e-06,
+    "cosine": 1.0000001192092896,
+    "output_norm": 854.3486328125
+  },
+  "float32": {
+    "max_abs": 9.31539535522461,
+    "relative_l2": 0.0663461983203888,
+    "cosine": 0.9978085160255432,
+    "output_norm": 854.3486328125
+  },
+  "ms_per_token": 37.2,
+  "browser": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36",
+  "error": null,
+  "outputNorm": 854.3486215947876,
+  "console": []
+}

@@ -45,9 +45,11 @@ Installers: double-click `install/Mac-Install.command`, then
 `install/Mac-Start.command` (browser chat at `127.0.0.1:8765`). Friends' PCs:
 double-click `install/Windows-Install.bat`, then `Start-Worker.bat`.
 What is one-click today and what still needs Xcode: [docs/INSTALLERS.md](docs/INSTALLERS.md).
-Phones: a browser tab can be the worker via WebGPU — no signing, no cable, dials out
-so NAT does not matter. Open `http://<mac-ip>:8765/probe` on each device to measure
-what it can hold: [docs/WEBGPU.md](docs/WEBGPU.md).
+Phones: a browser tab runs the model itself via WebGPU — no signing, no cable, dials
+out so NAT does not matter. `/gpu/selftest?start=0&end=28` runs all 28 layers of
+Qwen3-0.6B on the device's GPU with parity to torch (max abs 3.8e-4, cosine
+1.000000) at ~25 ms/token on an M3. What remains before a tab joins a pipeline is
+the WebSocket transport: [docs/WEBGPU.md](docs/WEBGPU.md).
 Network/layer-split runbook: [docs/INSTALL.md](docs/INSTALL.md).
 
 ```bash

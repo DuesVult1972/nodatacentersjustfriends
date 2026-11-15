@@ -29,6 +29,33 @@ The probe posts a JSON report back, so the coordinator's terminal and
 iPhone, the iPad and your wife's iPhone** — the memory line is the number that decides
 each device's share.
 
+## It computes: full Qwen3-0.6B, all 28 layers, in a tab
+
+`/gpu/selftest?start=0&end=28` runs the whole model on the device's GPU and the
+coordinator compares the result with torch on the same int8 weights.
+
+Measured on this Mac (Chrome 157, headless, M3 GPU, int8 shard 442 MB):
+
+| comparison | max abs | relative L2 | cosine |
+|---|---|---|---|
+| vs torch on the **same int8 weights** | 3.8e-4 | 4.2e-6 | 1.000000 |
+| vs torch on the original **float32** weights | 9.3 | 6.6 % | 0.99781 |
+
+The first row means the WGSL kernels are right: float32 rounding noise only. The
+second row is the cost of int8 itself, accumulated over 28 layers — the same
+caveat as the Metal worker (token divergence after ~33 greedy tokens), so treat
+int8 output as test-grade, not production-grade.
+
+Timing: 37 ms for the first token, then **25.5 ms/token for all 28 layers**
+(~0.9 ms/layer) — i.e. ~39 tok/s for a whole 0.6B model on one Apple GPU, inside
+a browser tab, which is faster than torch on MPS (27.9 tok/s) because there are
+far fewer kernel launches per layer.
+
+What is still missing before a tab is a *node* in a pipeline: the WebSocket
+transport (the coordinator must accept an inbound worker), and the worker page
+loop that answers `hello/forward/reset/truncate/stats`. The maths is done and
+verified; the wiring is not.
+
 ## Design for a browser worker
 
 ```

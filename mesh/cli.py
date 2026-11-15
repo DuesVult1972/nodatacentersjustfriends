@@ -319,7 +319,8 @@ def cmd_web(args) -> int:
                                   dtype=getattr(torch, dtype), draft_layers=args.draft_layers)
         from .webui import serve
 
-        serve(coordinator, model_id, pipeline.plan(), host=args.host, port=args.port)
+        serve(coordinator, model_id, pipeline.plan(), host=args.host, port=args.port,
+              model_path=model_path, hidden=cfg.hidden)
     finally:
         pipeline.close()
     return 0

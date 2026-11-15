@@ -1,0 +1,114 @@
+"""Parity harness for the browser block: compares the GPU result to torch.
+
+Two references, so a failure tells you *which* thing is wrong:
+
+* `quantized` — torch running the exact int8 weights the browser received
+  (dequantised). Catches kernel bugs.
+* `float32`   — torch running the original fp32 weights. Adds the error the
+  quantisation itself introduces.
+
+The input vector is fixed by a seed, so a run is reproducible.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from .qwen3 import BlockRunner, load_blocks, load_config
+from .shard import LAYER_TENSORS, get_shard, quantize_rows
+
+CASE_SEED = 20261115
+
+
+def case_vector(hidden: int) -> np.ndarray:
+    rng = np.random.default_rng(CASE_SEED)
+    return (rng.standard_normal(hidden) * 0.5).astype(np.float32)
+
+
+def dequantized_blocks(model_dir: str, start: int, end: int) -> list[dict]:
+    """torch blocks whose weights are exactly the int8 values the GPU got."""
+    cfg, _ = load_config(model_dir)
+    reader_blocks = load_blocks(model_dir, cfg, start, end, dtype=torch.float32)
+    from .qwen3 import ShardReader
+
+    reader = ShardReader(model_dir)
+    blocks = []
+    for offset, layer in enumerate(range(start, end)):
+        block = {}
+        for key in LAYER_TENSORS:
+            name = {
+                "in_norm": f"model.layers.{layer}.input_layernorm.weight",
+                "post_norm": f"model.layers.{layer}.post_attention_layernorm.weight",
+                "q_norm": f"model.layers.{layer}.self_attn.q_norm.weight",
+                "k_norm": f"model.layers.{layer}.self_attn.k_norm.weight",
+            }.get(key)
+            if name is None:
+                name = {
+                    "q": "self_attn.q_proj.weight", "k": "self_attn.k_proj.weight",
+                    "v": "self_attn.v_proj.weight", "o": "self_attn.o_proj.weight",
+                    "gate": "mlp.gate_proj.weight", "up": "mlp.up_proj.weight",
+                    "down": "mlp.down_proj.weight",
+                }[key]
+                name = f"model.layers.{layer}." + name
+            original = reader.get(name).numpy()
+            if key in ("q", "k", "v", "o", "gate", "up", "down"):
+                q, scale = quantize_rows(original)
+                deq = (q.astype(np.float32) * scale[:, None])   # [out, in]
+                # BlockRunner multiplies x @ W with W as [in, out]
+                block[key] = torch.from_numpy(np.ascontiguousarray(deq.T))
+            else:
+                block[key] = torch.from_numpy(original.astype(np.float32).copy())
+        blocks.append(block)
+    return blocks
+
+
+def expected(model_dir: str, start: int, end: int, kind: str) -> np.ndarray:
+    cfg, _ = load_config(model_dir)
+    if kind == "quantized":
+        blocks = dequantized_blocks(model_dir, start, end)
+    elif kind == "float32":
+        blocks = load_blocks(model_dir, cfg, start, end, dtype=torch.float32)
+    else:
+        raise ValueError(kind)
+    runner = BlockRunner(cfg, blocks, start, device="cpu")
+    x = torch.from_numpy(case_vector(cfg.hidden)).reshape(1, -1)
+    with torch.no_grad():
+        return runner.forward("case", 0, x).numpy().reshape(-1)
+
+
+def compare(model_dir: str, start: int, end: int, got: np.ndarray) -> dict:
+    result = {"start": start, "end": end}
+    for kind in ("quantized", "float32"):
+        want = expected(model_dir, start, end, kind)
+        diff = got - want
+        denom = float(np.linalg.norm(want)) or 1.0
+        cosine = float(np.dot(got, want) / (np.linalg.norm(got) * denom))
+        result[kind] = {
+            "max_abs": float(np.abs(diff).max()),
+            "relative_l2": float(np.linalg.norm(diff) / denom),
+            "cosine": cosine if np.isfinite(cosine) else None,
+            "output_norm": float(np.linalg.norm(got)),
+        }
+    return result
+
+
+def run_report(model_dir: str, payload: dict, out_path: Path) -> dict:
+    start = int(payload.get("start", 0))
+    end = int(payload.get("end", 1))
+    output = payload.get("output")
+    got = np.asarray(output, dtype=np.float32)
+    cfg, _ = load_config(model_dir)
+    if got.shape != (cfg.hidden,):
+        raise ValueError(f"expected {cfg.hidden} values, got {got.shape}")
+    report = compare(model_dir, start, end, got)
+    report["ms_per_token"] = payload.get("ms")
+    report["browser"] = payload.get("ua")
+    report["error"] = payload.get("error")
+    report["outputNorm"] = payload.get("outputNorm")
+    report["console"] = payload.get("console")
+    out_path.parent.mkdir(exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2) + "\n")
+    return report
