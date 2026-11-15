@@ -1,19 +1,15 @@
 {
-  "text": "The sky appears blue because of the way light interacts with the Earth's atmosphere. Short wavelengths of light, such as blue, are scattered more efficiently by the atmosphere",
+  "text": "Hello! How can I assist you today?",
   "tokens": [
     151644,
     872,
     198,
-    641,
-    2326,
-    22870,
-    11,
-    10339,
-    3170,
-    279,
-    12884,
-    7952,
-    6303,
+    45764,
+    23811,
+    304,
+    825,
+    2805,
+    11652,
     13,
     151645,
     198,
@@ -24,46 +20,24 @@
     271,
     151668,
     271,
-    785,
-    12884,
-    7952,
-    6303,
-    1576,
-    315,
-    279,
-    1616,
-    3100,
-    83161,
-    448,
-    279,
-    9237,
-    594,
-    16566,
-    13,
-    10698,
-    92859,
-    315,
-    3100,
-    11,
-    1741,
-    438,
-    6303,
-    11,
-    525,
-    36967,
-    803,
-    29720,
-    553,
-    279,
-    16566
+    9707,
+    0,
+    2585,
+    646,
+    358,
+    7789,
+    498,
+    3351,
+    30,
+    151645
   ],
-  "prompt_tokens": 23,
-  "generated_tokens": 32,
-  "prefill_ms": 324.745,
-  "decode_ms": 1600.235,
-  "tokens_per_second": 19.997,
+  "prompt_tokens": 19,
+  "generated_tokens": 10,
+  "prefill_ms": 297.903,
+  "decode_ms": 431.598,
+  "tokens_per_second": 23.17,
   "recovered": [],
-  "session": "1beb317a9a8f40a4abcc06111550cefe",
+  "session": "3b4eb5c638a94fd2af3b4f9578cc7370",
   "plan": [
     {
       "layers": [
@@ -74,35 +48,36 @@
       "device": "apple-metal",
       "torch_device": "mps",
       "dtype": "float32",
-      "layers_executed": 416,
-      "layer_tokens": 702,
-      "tokens_processed": 54,
+      "layers_executed": 130,
+      "layer_tokens": 364,
+      "tokens_processed": 28,
       "active_sessions": 1,
       "name": "mac",
       "transport": "in-process",
       "recoveries": 0,
-      "last_ms": 5.501
+      "last_ms": 6.169
     },
     {
-      "dtype": "float32",
-      "transport": "tcp",
-      "name": "iphone",
+      "requests": 10,
+      "tokens_processed": 28,
       "layer_count": 8,
       "layers": [
         13,
         21
       ],
-      "layers_executed": 256,
-      "gpu": "Apple M3",
-      "torch_device": "metal",
       "max_sessions": 8,
-      "requests": 32,
-      "tokens_processed": 54,
       "device": "apple-metal",
-      "active_sessions": 1,
       "max_context": 4096,
+      "layer_tokens": 224,
+      "active_sessions": 1,
+      "transport": "tcp",
+      "layers_executed": 80,
+      "gpu": "Apple M3",
+      "dtype": "float32",
+      "name": "iphone",
+      "torch_device": "metal",
       "recoveries": 0,
-      "last_ms": 11.122
+      "last_ms": 10.9
     },
     {
       "layers": [
@@ -113,29 +88,29 @@
       "device": "cpu",
       "torch_device": "cpu",
       "dtype": "float32",
-      "layers_executed": 224,
-      "layer_tokens": 378,
-      "tokens_processed": 54,
+      "layers_executed": 70,
+      "layer_tokens": 196,
+      "tokens_processed": 28,
       "active_sessions": 1,
-      "requests": 32,
+      "requests": 10,
       "sessions": {
-        "1beb317a9a8f40a4abcc06111550cefe": 4486441216
+        "3b4eb5c638a94fd2af3b4f9578cc7370": 4529973504
       },
       "name": "ipad",
       "transport": "tcp",
       "recoveries": 0,
-      "last_ms": 10.249
+      "last_ms": 9.039
     }
   ],
   "trace": [
     {
-      "position": 23,
-      "token": 785,
-      "text": "The",
+      "position": 19,
+      "token": 9707,
+      "text": "Hello",
       "stage_ms": [
-        34.87,
-        238.054,
-        28.169
+        46.288,
+        199.16,
+        35.443
       ],
       "layers": [
         [
@@ -156,16 +131,136 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 49.88
+      "roundtrip_ms": 50.391
+    },
+    {
+      "position": 20,
+      "token": 0,
+      "text": "!",
+      "stage_ms": [
+        7.579,
+        12.099,
+        9.201
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 47.842
+    },
+    {
+      "position": 21,
+      "token": 2585,
+      "text": " How",
+      "stage_ms": [
+        6.035,
+        11.1,
+        9.716
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 46.909
+    },
+    {
+      "position": 22,
+      "token": 646,
+      "text": " can",
+      "stage_ms": [
+        6.085,
+        10.223,
+        9.009
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 47.162
+    },
+    {
+      "position": 23,
+      "token": 358,
+      "text": " I",
+      "stage_ms": [
+        6.483,
+        10.694,
+        9.006
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 47.329
     },
     {
       "position": 24,
-      "token": 12884,
-      "text": " sky",
+      "token": 7789,
+      "text": " assist",
       "stage_ms": [
-        6.972,
-        11.595,
-        9.052
+        6.003,
+        11.25,
+        9.173
       ],
       "layers": [
         [
@@ -186,16 +281,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 51.563
+      "roundtrip_ms": 47.637
     },
     {
       "position": 25,
-      "token": 7952,
-      "text": " appears",
+      "token": 498,
+      "text": " you",
       "stage_ms": [
-        6.014,
-        12.741,
-        9.444
+        6.007,
+        11.318,
+        9.201
       ],
       "layers": [
         [
@@ -216,16 +311,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 55.563
+      "roundtrip_ms": 47.696
     },
     {
       "position": 26,
-      "token": 6303,
-      "text": " blue",
+      "token": 3351,
+      "text": " today",
       "stage_ms": [
-        8.44,
-        12.628,
-        9.52
+        6.392,
+        10.784,
+        8.897
       ],
       "layers": [
         [
@@ -246,16 +341,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 55.914
+      "roundtrip_ms": 47.871
     },
     {
       "position": 27,
-      "token": 1576,
-      "text": " because",
+      "token": 30,
+      "text": "?",
       "stage_ms": [
-        7.101,
-        13.101,
-        9.452
+        6.519,
+        11.238,
+        9.039
       ],
       "layers": [
         [
@@ -276,796 +371,16 @@
         "iphone",
         "ipad"
       ],
-      "roundtrip_ms": 51.699
+      "roundtrip_ms": 47.253
     },
     {
       "position": 28,
-      "token": 315,
-      "text": " of",
+      "token": 151645,
+      "text": "",
       "stage_ms": [
-        5.674,
-        11.037,
-        9.065
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 47.697
-    },
-    {
-      "position": 29,
-      "token": 279,
-      "text": " the",
-      "stage_ms": [
-        5.611,
-        10.292,
-        9.375
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 49.618
-    },
-    {
-      "position": 30,
-      "token": 1616,
-      "text": " way",
-      "stage_ms": [
-        6.122,
-        11.359,
-        9.087
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 49.801
-    },
-    {
-      "position": 31,
-      "token": 3100,
-      "text": " light",
-      "stage_ms": [
-        5.753,
-        10.484,
-        10.385
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 51.791
-    },
-    {
-      "position": 32,
-      "token": 83161,
-      "text": " interacts",
-      "stage_ms": [
-        5.664,
-        12.0,
-        9.731
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 55.749
-    },
-    {
-      "position": 33,
-      "token": 448,
-      "text": " with",
-      "stage_ms": [
-        5.822,
-        12.334,
-        9.942
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 51.642
-    },
-    {
-      "position": 34,
-      "token": 279,
-      "text": " the",
-      "stage_ms": [
-        5.501,
-        12.245,
-        10.339
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 53.06
-    },
-    {
-      "position": 35,
-      "token": 9237,
-      "text": " Earth",
-      "stage_ms": [
-        5.604,
-        13.091,
-        9.312
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 53.922
-    },
-    {
-      "position": 36,
-      "token": 594,
-      "text": "'s",
-      "stage_ms": [
-        5.709,
-        13.002,
-        9.343
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 53.262
-    },
-    {
-      "position": 37,
-      "token": 16566,
-      "text": " atmosphere",
-      "stage_ms": [
-        5.813,
-        11.225,
-        9.362
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 50.335
-    },
-    {
-      "position": 38,
-      "token": 13,
-      "text": ".",
-      "stage_ms": [
-        5.674,
-        11.137,
-        9.298
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 49.231
-    },
-    {
-      "position": 39,
-      "token": 10698,
-      "text": " Short",
-      "stage_ms": [
-        5.64,
-        11.106,
-        9.935
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 49.284
-    },
-    {
-      "position": 40,
-      "token": 92859,
-      "text": " wavelengths",
-      "stage_ms": [
-        6.049,
-        11.129,
-        9.426
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 51.736
-    },
-    {
-      "position": 41,
-      "token": 315,
-      "text": " of",
-      "stage_ms": [
-        5.661,
-        13.057,
-        9.724
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 53.386
-    },
-    {
-      "position": 42,
-      "token": 3100,
-      "text": " light",
-      "stage_ms": [
-        5.705,
-        12.657,
-        10.813
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 54.26
-    },
-    {
-      "position": 43,
-      "token": 11,
-      "text": ",",
-      "stage_ms": [
-        5.623,
-        13.329,
-        9.944
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 53.832
-    },
-    {
-      "position": 44,
-      "token": 1741,
-      "text": " such",
-      "stage_ms": [
-        5.344,
-        13.208,
-        9.254
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 52.228
-    },
-    {
-      "position": 45,
-      "token": 438,
-      "text": " as",
-      "stage_ms": [
-        5.467,
-        12.112,
-        9.147
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 48.234
-    },
-    {
-      "position": 46,
-      "token": 6303,
-      "text": " blue",
-      "stage_ms": [
-        5.755,
-        10.901,
-        9.437
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 48.734
-    },
-    {
-      "position": 47,
-      "token": 11,
-      "text": ",",
-      "stage_ms": [
-        6.27,
-        11.215,
-        9.381
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 47.766
-    },
-    {
-      "position": 48,
-      "token": 525,
-      "text": " are",
-      "stage_ms": [
-        5.976,
-        10.583,
-        9.303
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 49.354
-    },
-    {
-      "position": 49,
-      "token": 36967,
-      "text": " scattered",
-      "stage_ms": [
-        5.967,
-        11.432,
-        9.764
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 51.726
-    },
-    {
-      "position": 50,
-      "token": 803,
-      "text": " more",
-      "stage_ms": [
-        5.813,
-        11.879,
-        10.299
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 53.437
-    },
-    {
-      "position": 51,
-      "token": 29720,
-      "text": " efficiently",
-      "stage_ms": [
-        5.848,
-        13.696,
-        9.386
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 51.392
-    },
-    {
-      "position": 52,
-      "token": 553,
-      "text": " by",
-      "stage_ms": [
-        5.635,
-        10.809,
-        9.265
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 47.13
-    },
-    {
-      "position": 53,
-      "token": 279,
-      "text": " the",
-      "stage_ms": [
-        5.441,
-        10.653,
-        9.236
-      ],
-      "layers": [
-        [
-          0,
-          13
-        ],
-        [
-          13,
-          21
-        ],
-        [
-          21,
-          28
-        ]
-      ],
-      "workers": [
-        "mac",
-        "iphone",
-        "ipad"
-      ],
-      "roundtrip_ms": 52.278
-    },
-    {
-      "position": 54,
-      "token": 16566,
-      "text": " atmosphere",
-      "stage_ms": [
-        5.501,
-        11.122,
-        10.249
+        6.169,
+        10.9,
+        9.039
       ],
       "layers": [
         [
@@ -1111,5 +426,5 @@
       28
     ]
   },
-  "prompt": "In three sentences, explain why the sky appears blue."
+  "prompt": "Say hello in one short sentence."
 }

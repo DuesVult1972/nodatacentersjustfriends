@@ -1,0 +1,1365 @@
+{
+  "text": "A **peer-to-peer inference mesh** is a decentralized network of devices (such as smartphones, IoT devices, or sensors) that communicate and share data in real time. The key feature is that **",
+  "tokens": [
+    151644,
+    872,
+    198,
+    840,
+    20772,
+    1128,
+    264,
+    14397,
+    4686,
+    78597,
+    44378,
+    11294,
+    374,
+    11,
+    26753,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198,
+    151667,
+    271,
+    151668,
+    271,
+    32,
+    3070,
+    16537,
+    4686,
+    78597,
+    44378,
+    11294,
+    334,
+    374,
+    264,
+    47963,
+    3922,
+    315,
+    7611,
+    320,
+    20805,
+    438,
+    35022,
+    11,
+    49080,
+    7611,
+    11,
+    476,
+    25092,
+    8,
+    429,
+    19032,
+    323,
+    4332,
+    821,
+    304,
+    1931,
+    882,
+    13,
+    576,
+    1376,
+    4565,
+    374,
+    429,
+    3070
+  ],
+  "prompt_tokens": 25,
+  "generated_tokens": 40,
+  "prefill_ms": 487.406,
+  "decode_ms": 2153.641,
+  "tokens_per_second": 18.573,
+  "recovered": [],
+  "session": "377334c042b5462893c22d8549f58d0b",
+  "plan": [
+    {
+      "layers": [
+        0,
+        13
+      ],
+      "layer_count": 13,
+      "device": "apple-metal",
+      "torch_device": "mps",
+      "dtype": "float32",
+      "layers_executed": 520,
+      "layer_tokens": 832,
+      "tokens_processed": 64,
+      "active_sessions": 1,
+      "name": "mac",
+      "transport": "in-process",
+      "recoveries": 0,
+      "last_ms": 125.208
+    },
+    {
+      "gpu": "Apple M3",
+      "tokens_processed": 64,
+      "transport": "tcp",
+      "max_context": 4096,
+      "active_sessions": 1,
+      "layers": [
+        13,
+        21
+      ],
+      "requests": 40,
+      "max_sessions": 8,
+      "name": "iphone",
+      "dtype": "float32",
+      "layers_executed": 320,
+      "torch_device": "metal",
+      "layer_count": 8,
+      "device": "apple-metal",
+      "recoveries": 0,
+      "last_ms": 14.459
+    },
+    {
+      "layers": [
+        21,
+        28
+      ],
+      "layer_count": 7,
+      "device": "cpu",
+      "torch_device": "cpu",
+      "dtype": "float32",
+      "layers_executed": 280,
+      "layer_tokens": 448,
+      "tokens_processed": 64,
+      "active_sessions": 1,
+      "requests": 40,
+      "sessions": {
+        "377334c042b5462893c22d8549f58d0b": 4529121536
+      },
+      "name": "ipad",
+      "transport": "tcp",
+      "recoveries": 0,
+      "last_ms": 11.848
+    }
+  ],
+  "trace": [
+    {
+      "position": 25,
+      "token": 32,
+      "text": "A",
+      "stage_ms": [
+        162.771,
+        262.238,
+        32.888
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 53.423
+    },
+    {
+      "position": 26,
+      "token": 3070,
+      "text": " **",
+      "stage_ms": [
+        7.529,
+        11.869,
+        10.38
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 48.799
+    },
+    {
+      "position": 27,
+      "token": 16537,
+      "text": "peer",
+      "stage_ms": [
+        6.048,
+        10.91,
+        9.414
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 49.33
+    },
+    {
+      "position": 28,
+      "token": 4686,
+      "text": "-to",
+      "stage_ms": [
+        6.521,
+        10.5,
+        9.8
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 49.297
+    },
+    {
+      "position": 29,
+      "token": 78597,
+      "text": "-peer",
+      "stage_ms": [
+        6.125,
+        10.787,
+        9.494
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 49.993
+    },
+    {
+      "position": 30,
+      "token": 44378,
+      "text": " inference",
+      "stage_ms": [
+        6.058,
+        11.275,
+        9.644
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 53.8
+    },
+    {
+      "position": 31,
+      "token": 11294,
+      "text": " mesh",
+      "stage_ms": [
+        5.891,
+        12.016,
+        9.72
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 54.358
+    },
+    {
+      "position": 32,
+      "token": 334,
+      "text": "**",
+      "stage_ms": [
+        6.387,
+        11.514,
+        9.652
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 50.011
+    },
+    {
+      "position": 33,
+      "token": 374,
+      "text": " is",
+      "stage_ms": [
+        6.346,
+        10.803,
+        10.293
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 50.141
+    },
+    {
+      "position": 34,
+      "token": 264,
+      "text": " a",
+      "stage_ms": [
+        5.916,
+        11.191,
+        10.141
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 49.333
+    },
+    {
+      "position": 35,
+      "token": 47963,
+      "text": " decentralized",
+      "stage_ms": [
+        5.721,
+        11.331,
+        9.514
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 51.538
+    },
+    {
+      "position": 36,
+      "token": 3922,
+      "text": " network",
+      "stage_ms": [
+        5.822,
+        11.779,
+        9.769
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 54.135
+    },
+    {
+      "position": 37,
+      "token": 315,
+      "text": " of",
+      "stage_ms": [
+        6.772,
+        12.849,
+        9.663
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 55.749
+    },
+    {
+      "position": 38,
+      "token": 7611,
+      "text": " devices",
+      "stage_ms": [
+        5.966,
+        12.958,
+        9.511
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 52.142
+    },
+    {
+      "position": 39,
+      "token": 320,
+      "text": " (",
+      "stage_ms": [
+        5.835,
+        10.745,
+        9.507
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 51.253
+    },
+    {
+      "position": 40,
+      "token": 20805,
+      "text": "such",
+      "stage_ms": [
+        6.246,
+        12.021,
+        9.715
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 49.022
+    },
+    {
+      "position": 41,
+      "token": 438,
+      "text": " as",
+      "stage_ms": [
+        5.575,
+        11.099,
+        9.62
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 50.018
+    },
+    {
+      "position": 42,
+      "token": 35022,
+      "text": " smartphones",
+      "stage_ms": [
+        5.626,
+        11.754,
+        9.398
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 50.374
+    },
+    {
+      "position": 43,
+      "token": 11,
+      "text": ",",
+      "stage_ms": [
+        5.608,
+        11.556,
+        9.74
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 52.888
+    },
+    {
+      "position": 44,
+      "token": 49080,
+      "text": " IoT",
+      "stage_ms": [
+        5.663,
+        12.899,
+        9.77
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 56.722
+    },
+    {
+      "position": 45,
+      "token": 7611,
+      "text": " devices",
+      "stage_ms": [
+        5.625,
+        15.778,
+        9.415
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 53.233
+    },
+    {
+      "position": 46,
+      "token": 11,
+      "text": ",",
+      "stage_ms": [
+        6.114,
+        11.795,
+        9.437
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 49.43
+    },
+    {
+      "position": 47,
+      "token": 476,
+      "text": " or",
+      "stage_ms": [
+        5.928,
+        11.328,
+        9.515
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 49.475
+    },
+    {
+      "position": 48,
+      "token": 25092,
+      "text": " sensors",
+      "stage_ms": [
+        5.776,
+        10.862,
+        9.225
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 49.859
+    },
+    {
+      "position": 49,
+      "token": 8,
+      "text": ")",
+      "stage_ms": [
+        5.603,
+        11.225,
+        9.603
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 51.777
+    },
+    {
+      "position": 50,
+      "token": 429,
+      "text": " that",
+      "stage_ms": [
+        5.728,
+        11.381,
+        10.008
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 52.598
+    },
+    {
+      "position": 51,
+      "token": 19032,
+      "text": " communicate",
+      "stage_ms": [
+        5.685,
+        12.517,
+        10.096
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 52.64
+    },
+    {
+      "position": 52,
+      "token": 323,
+      "text": " and",
+      "stage_ms": [
+        5.707,
+        13.29,
+        9.588
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 57.125
+    },
+    {
+      "position": 53,
+      "token": 4332,
+      "text": " share",
+      "stage_ms": [
+        5.785,
+        13.373,
+        9.498
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 53.822
+    },
+    {
+      "position": 54,
+      "token": 821,
+      "text": " data",
+      "stage_ms": [
+        5.645,
+        11.752,
+        9.356
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 48.159
+    },
+    {
+      "position": 55,
+      "token": 304,
+      "text": " in",
+      "stage_ms": [
+        5.525,
+        10.94,
+        9.432
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 47.714
+    },
+    {
+      "position": 56,
+      "token": 1931,
+      "text": " real",
+      "stage_ms": [
+        5.457,
+        11.066,
+        9.549
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 49.922
+    },
+    {
+      "position": 57,
+      "token": 882,
+      "text": " time",
+      "stage_ms": [
+        5.912,
+        11.676,
+        9.443
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 48.903
+    },
+    {
+      "position": 58,
+      "token": 13,
+      "text": ".",
+      "stage_ms": [
+        5.465,
+        11.371,
+        9.344
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 53.552
+    },
+    {
+      "position": 59,
+      "token": 576,
+      "text": " The",
+      "stage_ms": [
+        5.947,
+        12.644,
+        9.678
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 54.914
+    },
+    {
+      "position": 60,
+      "token": 1376,
+      "text": " key",
+      "stage_ms": [
+        5.628,
+        13.45,
+        9.815
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 54.553
+    },
+    {
+      "position": 61,
+      "token": 4565,
+      "text": " feature",
+      "stage_ms": [
+        5.672,
+        13.459,
+        9.472
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 54.562
+    },
+    {
+      "position": 62,
+      "token": 374,
+      "text": " is",
+      "stage_ms": [
+        5.641,
+        13.032,
+        9.702
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 53.945
+    },
+    {
+      "position": 63,
+      "token": 429,
+      "text": " that",
+      "stage_ms": [
+        5.668,
+        11.799,
+        10.199
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ],
+      "roundtrip_ms": 178.453
+    },
+    {
+      "position": 64,
+      "token": 3070,
+      "text": " **",
+      "stage_ms": [
+        125.208,
+        14.459,
+        11.848
+      ],
+      "layers": [
+        [
+          0,
+          13
+        ],
+        [
+          13,
+          21
+        ],
+        [
+          21,
+          28
+        ]
+      ],
+      "workers": [
+        "mac",
+        "iphone",
+        "ipad"
+      ]
+    }
+  ],
+  "environment": {
+    "python": "3.13.14",
+    "torch": "2.15.0",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "mps_available": true,
+    "cpu_count": 8,
+    "mps_device": "Apple Silicon GPU (Metal Performance Shaders)"
+  },
+  "splits": {
+    "mac": [
+      0,
+      13
+    ],
+    "iphone": [
+      13,
+      21
+    ],
+    "ipad": [
+      21,
+      28
+    ]
+  },
+  "prompt": "Explain what a peer-to-peer inference mesh is, briefly."
+}

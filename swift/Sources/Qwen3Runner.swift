@@ -319,6 +319,7 @@ final class Qwen3Runner {
             "torch_device": "metal",
             "dtype": "float32",
             "layers_executed": layersExecuted,
+            "layer_tokens": layerTokens,
             "tokens_processed": tokensProcessed,
             "active_sessions": sessions.count,
             "max_context": maxContext,
