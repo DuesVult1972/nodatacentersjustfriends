@@ -1,0 +1,13 @@
+const port = process.argv[2], url = process.argv[3];
+const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+const page = list.find(t => t.type === 'page');
+const ws = new WebSocket(page.webSocketDebuggerUrl);
+let id = 0; const pending = new Map();
+ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m.result); pending.delete(m.id); } };
+await new Promise(r => ws.addEventListener('open', r));
+const send = (method, params = {}) => new Promise(res => { const i = ++id; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
+await send('Page.navigate', { url });
+await new Promise(r => setTimeout(r, 1800));
+await send('Runtime.evaluate', { expression: 'go()' });
+await new Promise(r => setTimeout(r, 24000));
+ws.close(); process.exit(0);

@@ -1,6 +1,6 @@
 # Qwen Mesh — complete handoff
 
-**Date:** 2026-11-15 · **Repo:** `~/QwenMesh` · **HEAD:** `0649e28` · **Tests:** 67 passing
+**Date:** 2026-11-15 · **Repo:** `~/QwenMesh` · **Tests:** 67 passing · see `git log` for HEAD
 
 Read this file first. It is written so that someone with no context — a new
 engineer, or another agent such as Claude Code — can pick the work up cold, know
@@ -270,15 +270,15 @@ PYTHONPATH=. ./.venv/bin/python -m unittest discover -s tests -t .
   --remote-debugging-port=9333 --user-data-dir=/tmp/cdpA about:blank &
 
 # one worker tab, driving /worker and pressing Start
-node /tmp/worker.mjs 9333 "https://<ip>:<port>/worker?token=<token>&name=phone-a"
+node scripts/worker_cdp.mjs 9333 "https://<ip>:<port>/worker?token=<token>&name=phone-a"
 
 # a second, independent browser (do not put both tabs in one browser)
 --remote-debugging-port=9334 --user-data-dir=/tmp/cdpB
 ```
 
 `scripts/cdp.mjs` prints console + exceptions from any page — use it instead of
-screenshots when debugging. Note `worker.mjs` is a scratch file in `/tmp`; recreate it
-from `scripts/cdp.mjs` if missing.
+screenshots when debugging. `scripts/worker_cdp.mjs <port> <url>` connects one worker
+tab and presses Start; use two *separate browsers* (9333, 9334) for two workers.
 
 ### 6.5 Regenerate evidence
 
