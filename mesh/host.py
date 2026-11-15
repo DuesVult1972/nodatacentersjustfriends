@@ -472,6 +472,7 @@ def make_handler(state: HostState):
                                       "prompt_tokens": result.prompt_tokens,
                                       "generated": len(result.tokens) - result.prompt_tokens,
                                       "text": result.text[:80],
+                                      "timing": _token_timing(result),
                                       "stages": [st.stats() for st in
                                                  state.pipeline.stages]}), flush=True)
             except KeyboardInterrupt:
@@ -661,6 +662,28 @@ class _Spec:
         self.name = name
         self.latency_ms = 0.0
         self.model_id = "browser"
+
+
+def _token_timing(result) -> dict:
+    """Where a decode step's time goes: device compute vs everything else.
+
+    roundtrip_ms is the host's wall time for one token through every stage;
+    stage_ms is each stage's own compute (devices report it themselves). The gap
+    is network legs + framing + host overhead.
+    """
+    steps = [t for t in result.trace if "roundtrip_ms" in t]
+    if not steps:
+        return {}
+    n = len(steps)
+    wall = sum(t["roundtrip_ms"] for t in steps) / n
+    per_stage = [sum(t["stage_ms"][i] for t in steps) / n
+                 for i in range(len(steps[0]["stage_ms"]))]
+    compute = sum(per_stage)
+    return {"tokens": n, "ms_per_token": round(wall, 1),
+            "stage_compute_ms": [round(v, 1) for v in per_stage],
+            "compute_ms": round(compute, 1), "network_and_overhead_ms": round(wall - compute, 1),
+            "tok_per_s": round(1000.0 / wall, 1) if wall else None,
+            "prefill_ms": round(result.prefill_ms, 1)}
 
 
 def load_workers(state, names, ranges, token, model_id) -> list[str]:
