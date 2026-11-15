@@ -1,5 +1,5 @@
 {
-  "text": "\n\u00e2u    as the     ",
+  "text": "Two primary colours are **red** and **blue**.",
   "tokens": [
     151644,
     872,
@@ -18,26 +18,27 @@
     271,
     151668,
     271,
-    198,
-    124692,
-    220,
-    220,
-    220,
-    438,
-    279,
-    220,
-    220,
-    220,
-    220,
-    220
+    11613,
+    6028,
+    26138,
+    525,
+    3070,
+    1151,
+    334,
+    323,
+    3070,
+    12203,
+    334,
+    13,
+    151645
   ],
   "prompt_tokens": 17,
-  "generated_tokens": 12,
-  "prefill_ms": 414.285,
-  "decode_ms": 548.976,
-  "tokens_per_second": 21.859,
+  "generated_tokens": 13,
+  "prefill_ms": 368.901,
+  "decode_ms": 584.299,
+  "tokens_per_second": 22.249,
   "recovered": [],
-  "session": "dc5da597242945848efb96fdcfdac287",
+  "session": "f737151013b149638d80a54a33ad8e38",
   "speculation": {},
   "plan": {
     "stages": [
@@ -48,35 +49,45 @@
           4
         ],
         "transport": "websocket",
-        "last_ms": 10.1
+        "last_ms": 4.8
+      },
+      {
+        "name": "phone-b",
+        "layers": [
+          4,
+          8
+        ],
+        "transport": "websocket",
+        "last_ms": 5.2
       },
       {
         "layers": [
-          4,
+          8,
           28
         ],
-        "layer_count": 24,
+        "layer_count": 20,
         "device": "cpu",
         "torch_device": "cpu",
         "dtype": "float32",
-        "layers_executed": 288,
-        "layer_tokens": 672,
-        "tokens_processed": 28,
+        "layers_executed": 260,
+        "layer_tokens": 580,
+        "tokens_processed": 29,
         "active_sessions": 1,
         "name": "mac",
         "transport": "in-process",
-        "last_ms": 29.74229195388034
+        "last_ms": 29.228541010525078
       }
     ]
   },
   "trace": [
     {
       "position": 17,
-      "token": 198,
-      "text": "\n",
+      "token": 11613,
+      "text": "Two",
       "stage_ms": [
-        75.5,
-        334.59
+        81.4,
+        57.6,
+        222.517
       ],
       "layers": [
         [
@@ -85,22 +96,28 @@
         ],
         [
           4,
+          8
+        ],
+        [
+          8,
           28
         ]
       ],
       "workers": [
         "phone-a",
+        "phone-b",
         "mac"
       ],
-      "roundtrip_ms": 50.401
+      "roundtrip_ms": 46.045
     },
     {
       "position": 18,
-      "token": 124692,
-      "text": "\u00e2u",
+      "token": 6028,
+      "text": " primary",
       "stage_ms": [
-        10.4,
-        29.91
+        4.8,
+        5.8,
+        24.742
       ],
       "layers": [
         [
@@ -109,22 +126,28 @@
         ],
         [
           4,
+          8
+        ],
+        [
+          8,
           28
         ]
       ],
       "workers": [
         "phone-a",
+        "phone-b",
         "mac"
       ],
-      "roundtrip_ms": 49.624
+      "roundtrip_ms": 46.416
     },
     {
       "position": 19,
-      "token": 220,
-      "text": " ",
+      "token": 26138,
+      "text": " colours",
       "stage_ms": [
-        9.8,
-        29.818
+        6.1,
+        5.2,
+        24.656
       ],
       "layers": [
         [
@@ -133,22 +156,28 @@
         ],
         [
           4,
+          8
+        ],
+        [
+          8,
           28
         ]
       ],
       "workers": [
         "phone-a",
+        "phone-b",
         "mac"
       ],
-      "roundtrip_ms": 54.217
+      "roundtrip_ms": 47.707
     },
     {
       "position": 20,
-      "token": 220,
-      "text": " ",
+      "token": 525,
+      "text": " are",
       "stage_ms": [
-        9.6,
-        32.601
+        7.0,
+        5.8,
+        24.718
       ],
       "layers": [
         [
@@ -157,22 +186,28 @@
         ],
         [
           4,
+          8
+        ],
+        [
+          8,
           28
         ]
       ],
       "workers": [
         "phone-a",
+        "phone-b",
         "mac"
       ],
-      "roundtrip_ms": 55.688
+      "roundtrip_ms": 49.582
     },
     {
       "position": 21,
-      "token": 220,
-      "text": " ",
+      "token": 3070,
+      "text": " **",
       "stage_ms": [
-        10.2,
-        34.103
+        8.7,
+        5.5,
+        24.769
       ],
       "layers": [
         [
@@ -181,22 +216,28 @@
         ],
         [
           4,
+          8
+        ],
+        [
+          8,
           28
         ]
       ],
       "workers": [
         "phone-a",
+        "phone-b",
         "mac"
       ],
-      "roundtrip_ms": 54.318
+      "roundtrip_ms": 50.719
     },
     {
       "position": 22,
-      "token": 438,
-      "text": " as",
+      "token": 1151,
+      "text": "red",
       "stage_ms": [
-        8.2,
-        34.459
+        9.7,
+        5.8,
+        24.742
       ],
       "layers": [
         [
@@ -205,22 +246,28 @@
         ],
         [
           4,
+          8
+        ],
+        [
+          8,
           28
         ]
       ],
       "workers": [
         "phone-a",
+        "phone-b",
         "mac"
       ],
-      "roundtrip_ms": 44.495
+      "roundtrip_ms": 54.151
     },
     {
       "position": 23,
-      "token": 279,
-      "text": " the",
+      "token": 334,
+      "text": "**",
       "stage_ms": [
-        4.5,
-        29.907
+        10.0,
+        9.0,
+        24.838
       ],
       "layers": [
         [
@@ -229,22 +276,28 @@
         ],
         [
           4,
+          8
+        ],
+        [
+          8,
           28
         ]
       ],
       "workers": [
         "phone-a",
+        "phone-b",
         "mac"
       ],
-      "roundtrip_ms": 44.801
+      "roundtrip_ms": 54.569
     },
     {
       "position": 24,
-      "token": 220,
-      "text": " ",
+      "token": 323,
+      "text": " and",
       "stage_ms": [
-        4.7,
-        30.152
+        9.9,
+        9.6,
+        24.839
       ],
       "layers": [
         [
@@ -253,22 +306,28 @@
         ],
         [
           4,
+          8
+        ],
+        [
+          8,
           28
         ]
       ],
       "workers": [
         "phone-a",
+        "phone-b",
         "mac"
       ],
-      "roundtrip_ms": 48.063
+      "roundtrip_ms": 47.995
     },
     {
       "position": 25,
-      "token": 220,
-      "text": " ",
+      "token": 3070,
+      "text": " **",
       "stage_ms": [
-        5.8,
-        31.421
+        7.7,
+        4.7,
+        24.629
       ],
       "layers": [
         [
@@ -277,22 +336,28 @@
         ],
         [
           4,
+          8
+        ],
+        [
+          8,
           28
         ]
       ],
       "workers": [
         "phone-a",
+        "phone-b",
         "mac"
       ],
-      "roundtrip_ms": 47.051
+      "roundtrip_ms": 43.602
     },
     {
       "position": 26,
-      "token": 220,
-      "text": " ",
+      "token": 12203,
+      "text": "blue",
       "stage_ms": [
-        5.7,
-        31.354
+        4.2,
+        4.2,
+        24.878
       ],
       "layers": [
         [
@@ -301,22 +366,28 @@
         ],
         [
           4,
+          8
+        ],
+        [
+          8,
           28
         ]
       ],
       "workers": [
         "phone-a",
+        "phone-b",
         "mac"
       ],
-      "roundtrip_ms": 48.175
+      "roundtrip_ms": 44.482
     },
     {
       "position": 27,
-      "token": 220,
-      "text": " ",
+      "token": 334,
+      "text": "**",
       "stage_ms": [
-        8.4,
-        29.91
+        4.7,
+        4.8,
+        24.575
       ],
       "layers": [
         [
@@ -325,22 +396,28 @@
         ],
         [
           4,
+          8
+        ],
+        [
+          8,
           28
         ]
       ],
       "workers": [
         "phone-a",
+        "phone-b",
         "mac"
       ],
-      "roundtrip_ms": 49.633
+      "roundtrip_ms": 45.065
     },
     {
       "position": 28,
-      "token": 220,
-      "text": " ",
+      "token": 13,
+      "text": ".",
       "stage_ms": [
-        10.1,
-        29.742
+        5.2,
+        4.7,
+        24.594
       ],
       "layers": [
         [
@@ -349,11 +426,46 @@
         ],
         [
           4,
+          8
+        ],
+        [
+          8,
           28
         ]
       ],
       "workers": [
         "phone-a",
+        "phone-b",
+        "mac"
+      ],
+      "roundtrip_ms": 51.756
+    },
+    {
+      "position": 29,
+      "token": 151645,
+      "text": "",
+      "stage_ms": [
+        4.8,
+        5.2,
+        29.229
+      ],
+      "layers": [
+        [
+          0,
+          4
+        ],
+        [
+          4,
+          8
+        ],
+        [
+          8,
+          28
+        ]
+      ],
+      "workers": [
+        "phone-a",
+        "phone-b",
         "mac"
       ]
     }

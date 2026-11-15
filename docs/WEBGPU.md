@@ -78,9 +78,18 @@ wire_parity   max_abs=7.6e-05  rel_l2=1.4e-06  cos=1.000000   forward 12.7 ms
 Evidence: `evidence/wire-parity.json`. Transport is 150 lines of dependency-free
 RFC 6455 (`mesh/wsproto.py`) plus the worker loop in `mesh/webbk.py`.
 
-Still missing: `Stage` over a WebSocket connection so `mesh chat` can put a phone
-in a live pipeline — the transport and the compute are both proven, the plumbing
-into `Pipeline` is the remaining piece.
+Then the whole model, split across two phones and the Mac:
+
+```
+pipeline     device 0:4 | device-2 4:8 | mac 8:28
+--check      cos=1.000000   per-stage 12.5 / 12.0 / 47.4 ms
+--generate   "Two primary colours are **red** and **blue**."   22.2 tok/s
+```
+
+One bug worth remembering: the KV cache was a single buffer shared by every layer,
+so each layer overwrote the previous layer's keys. With one row (batch of one, first
+token) that is harmless, which is why the single-activation checks passed; two rows
+— i.e. every real prompt — diverged (cosine 0.977). Per-layer KV caches fixed it.
 
 ## Design for a browser worker
 

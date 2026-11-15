@@ -320,10 +320,18 @@ export async function createEngine(shardUrl, opts = {}) {
   const q = storage(QD), k = storage(KVD), v = storage(KVD);
   const attn = storage(QD), proj = storage(H);
   const gate = storage(INTER), up = storage(INTER), act = storage(INTER);
-  const kcache = device.createBuffer({ size: MAX_CTX * KVD * 4,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  const vcache = device.createBuffer({ size: MAX_CTX * KVD * 4,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  // One KV cache PER LAYER. A single shared cache is subtly wrong: each layer
+  // overwrites the previous layer's keys, which only happens to be harmless
+  // when the whole cache is one position long (batch of one, first token).
+  const kv = new Map();
+  for (let layer = manifest.start; layer < manifest.end; layer++) {
+    kv.set(layer, {
+      k: device.createBuffer({ size: MAX_CTX * KVD * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+      v: device.createBuffer({ size: MAX_CTX * KVD * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+    });
+  }
 
   const unif = (n = 16) => device.createBuffer({ size: Math.max(16, n),
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -399,9 +407,9 @@ export async function createEngine(shardUrl, opts = {}) {
     pass.setBindGroup(0, bindRope(layer, 'k', k, manifest.kv_heads));
     pass.dispatchWorkgroups(manifest.kv_heads);
     pass.setPipeline(pipe.kv_write);
-    pass.setBindGroup(0, kvWrite(layer, 'kvk', k, kcache));
+    pass.setBindGroup(0, kvWrite(layer, 'kvk', k, kv.get(layer).k));
     pass.dispatchWorkgroups(1);
-    pass.setBindGroup(0, kvWrite(layer, 'kvv', v, vcache));
+    pass.setBindGroup(0, kvWrite(layer, 'kvv', v, kv.get(layer).v));
     pass.dispatchWorkgroups(1);
     pass.setPipeline(pipe.attention);
     pass.setBindGroup(0, attnBind(layer));
@@ -437,8 +445,10 @@ export async function createEngine(shardUrl, opts = {}) {
     device.queue.writeBuffer(u[layer].attn, 0, new Uint32Array([manifest.kv_heads,
       manifest.heads / manifest.kv_heads, HD, position, MAX_CTX, 0, 0, 0]));
     return device.createBindGroup({ layout: pipe.attention.getBindGroupLayout(0),
-      entries: [{binding:0,resource:{buffer:q}}, {binding:1,resource:{buffer:kcache}},
-                {binding:2,resource:{buffer:vcache}}, {binding:3,resource:{buffer:attn}},
+      entries: [{binding:0,resource:{buffer:q}},
+                {binding:1,resource:{buffer:kv.get(layer).k}},
+                {binding:2,resource:{buffer:kv.get(layer).v}},
+                {binding:3,resource:{buffer:attn}},
                 {binding:4,resource:{buffer:u[layer].attn}}] });
   }
 
