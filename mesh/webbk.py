@@ -246,6 +246,10 @@ export async function createEngine(shardUrl, opts = {}) {
   device.addEventListener('uncapturederror', (e) => {
     console.error('GPU error:', e.error.message);
   });
+  device.lost.then((info) => {
+    console.error('GPU device lost:', info.reason, info.message);
+    if (opts.onStatus) opts.onStatus('GPU device lost: ' + info.reason, 'bad');
+  });
 
   const metaUrl = shardUrl + (shardUrl.includes('?') ? '&' : '?') + 'meta=1';
   const metaResp = await fetch(metaUrl);
@@ -501,6 +505,16 @@ export async function createEngine(shardUrl, opts = {}) {
 // iOS suspends a background tab, which stops the GPU work this device is
 // responsible for. Holding a screen wake lock keeps the page (and the session)
 // alive while it contributes; it must be re-acquired after a visibility change.
+// A second, HTTP-based channel for the page's own failures. If a WebSocket send
+// dies there is no way to report it over that same socket, so errors go here.
+function reportDiag(msg) {
+  const name = new URLSearchParams(location.search).get('name') || 'device';
+  try {
+    fetch('/diag/report?msg=' + encodeURIComponent(msg) + '&name=' +
+          encodeURIComponent(name), { keepalive: true }).catch(() => {});
+  } catch (e) { /* nothing more we can do */ }
+}
+
 async function holdWakeLock(say) {
   if (!('wakeLock' in navigator)) {
     say('no wake-lock API: keep this tab open and the screen awake', 'muted');
@@ -573,6 +587,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
         return;
       }
       try {
+        say('<- ' + header.op + ' #' + (header.id ?? '?'), 'muted');
         if (header.op === 'hello' && header.ok === false) {
           say('refused: ' + header.error, 'bad');
           ws.close();
@@ -592,6 +607,8 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           return;
         }
         if (header.op === 'forward') {
+          say('forward #' + header.id + ' n=' + header.n + ' at ' + header.start_pos,
+              'muted');
           if (!engine) throw new Error('no engine');
           const n = header.n;
           const hidden = header.hidden;
@@ -607,8 +624,20 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             out.set(y, row * hidden);
           }
           const ms = performance.now() - t0;
-          ws.send(encodeFrame({ op: 'forward', ok: true, id: header.id, ms: +ms.toFixed(2),
-                                position: engine.position }, out));
+          say('forward #' + header.id + ' done in ' + ms.toFixed(1) + ' ms', 'ok');
+          try {
+            const frame = encodeFrame({ op: 'forward', ok: true, id: header.id,
+                                        ms: +ms.toFixed(2), position: engine.position },
+                                      out);
+            if (ws.readyState !== 1) {
+              reportDiag('ws readyState=' + ws.readyState + ' before forward reply #' + header.id);
+            }
+            ws.send(frame);
+          } catch (e) {
+            reportDiag('forward reply #' + header.id + ' failed: ' + e.message);
+            say('reply failed: ' + e.message, 'bad');
+            throw e;
+          }
           return;
         }
         if (header.op === 'reset') {

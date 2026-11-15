@@ -121,6 +121,15 @@ def make_handler(state: HostState):
                                    "peers": stages}).encode()
                 self._send(200, body, "application/json")
                 return
+            if route == "/diag/report":
+                from urllib.parse import parse_qs, urlparse
+
+                query = parse_qs(urlparse(self.path).query)
+                message = (query.get("msg") or [""])[0][:400]
+                print(json.dumps({"event": "page_diag", "worker": query.get("name", [""])[0],
+                                  "msg": message}), flush=True)
+                self._send(200, b'{"ok":true}', "application/json")
+                return
             if route == "/worker":
                 self._send(200, WORKER_PAGE.encode(), "text/html; charset=utf-8")
                 return
@@ -242,6 +251,7 @@ def make_handler(state: HostState):
                            "application/json")
                 return
 
+
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Connection", "close")
@@ -249,7 +259,11 @@ def make_handler(state: HostState):
             self.end_headers()
             self.close_connection = True
 
+            produced = {"tokens": 0, "chars": 0}
+
             def emit(_token: int, text: str) -> None:
+                produced["tokens"] += 1
+                produced["chars"] += len(text)
                 try:
                     self.wfile.write(text.encode())
                     self.wfile.flush()
@@ -262,9 +276,16 @@ def make_handler(state: HostState):
                     # Every stage starts each prompt from position 0: the browser
                     # keeps one KV cache and ignores session ids.
                     state.pipeline.reset_all()
-                    coordinator.generate(prompt, max_tokens=max_tokens,
-                                         temperature=0.0, on_token=emit)
+                    result = coordinator.generate(prompt, max_tokens=max_tokens,
+                                                  temperature=0.0, on_token=emit)
+                    print(json.dumps({"event": "chat_done", **produced,
+                                      "prompt_tokens": result.prompt_tokens,
+                                      "generated": len(result.tokens) - result.prompt_tokens,
+                                      "text": result.text[:80],
+                                      "stages": [st.stats() for st in
+                                                 state.pipeline.stages]}), flush=True)
             except KeyboardInterrupt:
+                print(json.dumps({"event": "chat_aborted", **produced}), flush=True)
                 return
             except Exception as exc:  # noqa: BLE001 - surface it in the page
                 import traceback
@@ -465,31 +486,75 @@ class WSStage:
         self.spec = _Spec(name)
         self._id = 0
         self._lock = threading.Lock()
+        self._reader = None
+        self._closed = False
 
-    def _call(self, header: dict, blob: bytes = b"", skip: int = 8,
-              timeout: float = 180.0):
-        import socket as _socket
+    def _ensure_reader(self) -> None:
+        """One thread owns the socket and files replies by request id.
 
-        from .protocol import recv_frame, send_frame
+        Reading on demand (read until the id matches) loses replies the moment
+        anything is in flight on another code path: the frame is consumed here and
+        the waiter times out even though the device answered.
+        """
+        if getattr(self, "_reader", None) is not None:
+            return
+        from .protocol import recv_frame
 
+        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+        self._pending: dict[int, tuple] = {}
+        self._events: dict[int, threading.Event] = {}
+        self._reader.start()
+
+        def _noop():
+            return None
+
+        self._recv = recv_frame
+        _noop()
+
+    def _read_loop(self) -> None:
+        from .protocol import recv_frame
+
+        while True:
+            try:
+                reply, payload = recv_frame(self.conn.sock)
+            except Exception as exc:  # noqa: BLE001 - socket gone; waiters time out
+                import traceback
+
+                traceback.print_exc()
+                print(json.dumps({"event": "reader_exit", "worker": self.name,
+                                  "error": str(exc)}), flush=True)
+                self._closed = True
+                for event in list(self._events.values()):
+                    event.set()
+                return
+            print(json.dumps({"event": "reader_frame", "worker": self.name,
+                              "id": reply.get("id"), "op": reply.get("op"),
+                              "bytes": len(payload)}), flush=True)
+            self._pending[reply.get("id")] = (reply, payload)
+            event = self._events.get(reply.get("id"))
+            if event is not None:
+                event.set()
+
+    def _call(self, header: dict, blob: bytes = b"", timeout: float = 180.0):
+        from .protocol import send_frame
+
+        self._ensure_reader()
         with self._lock:
             self._id += 1
-            header = dict(header, id=self._id)
-            send_frame(self.conn.sock, header, blob)
-            self.conn.sock.settimeout(timeout)
-            for _ in range(skip):
-                try:
-                    reply, payload = recv_frame(self.conn.sock)
-                except _socket.timeout:
-                    raise RuntimeError(
-                        f"{self.name} did not answer request {self._id} within "
-                        f"{timeout:.0f}s. A backgrounded browser tab has its GPU "
-                        f"work throttled - bring that tab to the foreground.") from None
-                if reply.get("id") == self._id:
-                    if not reply.get("ok", True):
-                        raise RuntimeError(f"{self.name}: {reply.get('error')}")
-                    return reply, payload
-            raise RuntimeError(f"{self.name}: no reply for request {self._id}")
+            request_id = self._id
+            event = threading.Event()
+            self._events[request_id] = event
+            send_frame(self.conn.sock, dict(header, id=request_id), blob)
+            if not event.wait(timeout):
+                self._events.pop(request_id, None)
+                raise RuntimeError(
+                    f"{self.name} did not answer request {request_id} within "
+                    f"{timeout:.0f}s. Check that its tab is in the foreground.")
+            self._events.pop(request_id, None)
+            reply, payload = self._pending.pop(request_id)
+            if not reply.get("ok", True):
+                raise RuntimeError(f"{self.name}: {reply.get('error')}")
+            return reply, payload
 
     def forward(self, session: str, start: int, x):
         import numpy as np
