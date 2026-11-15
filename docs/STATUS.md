@@ -24,6 +24,7 @@ Tools only, no full Xcode).
 | Shadow verification against a replica, peer quarantine, KV rebuild | `evidence/cheat.json`, `test_lying_worker_is_quarantined` |
 | Double failure aborts instead of returning corrupt text | `test_double_failure_aborts_instead_of_corrupting` |
 | int8 weight-only quantization with per-row scales | `--native-quantize int8`, `scripts/quant_error.py` |
+| Browser capability probe (`/probe`): WebGPU availability, max buffer, matvec parity | `mesh/probe.py`, `docs/WEBGPU.md`, `evidence/webgpu-probe.json` |
 | Two-machine install runbook with exact commands and known failure modes | `docs/INSTALL.md` |
 | Capacity planner (`mesh plan`) from config.json: memory fit + projected tok/s, calibrated to measured per-layer costs | `mesh/capacity.py`, `tests/test_capacity.py`, `docs/CAPACITY.md` |
 | Second checkpoint validated end to end (Qwen3-1.7B, mixed bf16/fp32 stages) | `evidence/demo-1.7b.json` |

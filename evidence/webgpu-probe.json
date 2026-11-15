@@ -1,0 +1,106 @@
+[
+  {
+    "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36",
+    "time": "2026-11-15T13:21:06.126Z",
+    "webgpu": true,
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "device": "",
+      "description": ""
+    },
+    "limits": {
+      "maxBufferSize": 4294967292,
+      "maxStorageBufferBindingSize": 4294967292,
+      "maxComputeWorkgroupStorageSize": 32768,
+      "maxComputeInvocationsPerWorkgroup": 1024
+    },
+    "allocations": [
+      {
+        "mb": 64,
+        "ok": true
+      },
+      {
+        "mb": 128,
+        "ok": true
+      },
+      {
+        "mb": 256,
+        "ok": true
+      },
+      {
+        "mb": 512,
+        "ok": true
+      },
+      {
+        "mb": 1024,
+        "ok": true
+      },
+      {
+        "mb": 2048,
+        "ok": true
+      }
+    ],
+    "maxAllocMb": 2048,
+    "gpuError": "Buffer size (2147483648) exceeds the max buffer size limit (268435456). This adapter supports a higher maxBufferSize of 4294967292, which can be specified in requiredLimits when calling requestDevice(). Limits differ by hardware, so always check the adapter limits prior to requesting a higher limit.",
+    "matvecMaxError": 1.900599615467513e-07,
+    "stage": "limits"
+  },
+  {
+    "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36",
+    "time": "2026-11-15T13:21:06.126Z",
+    "webgpu": true,
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "device": "",
+      "description": ""
+    },
+    "limits": {
+      "maxBufferSize": 4294967292,
+      "maxStorageBufferBindingSize": 4294967292,
+      "maxComputeWorkgroupStorageSize": 32768,
+      "maxComputeInvocationsPerWorkgroup": 1024
+    },
+    "allocations": [
+      {
+        "mb": 64,
+        "ok": true
+      },
+      {
+        "mb": 128,
+        "ok": true
+      },
+      {
+        "mb": 256,
+        "ok": true
+      },
+      {
+        "mb": 512,
+        "ok": true
+      },
+      {
+        "mb": 1024,
+        "ok": true
+      },
+      {
+        "mb": 2048,
+        "ok": true
+      }
+    ],
+    "maxAllocMb": 2048,
+    "gpuError": "Buffer size (2147483648) exceeds the max buffer size limit (268435456). This adapter supports a higher maxBufferSize of 4294967292, which can be specified in requiredLimits when calling requestDevice(). Limits differ by hardware, so always check the adapter limits prior to requesting a higher limit.",
+    "matvecMaxError": 1.900599615467513e-07,
+    "matvec": {
+      "rows": 1024,
+      "cols": 1024,
+      "ms": 0,
+      "gbs": null
+    },
+    "layersThatFit": {
+      "qwen3_0_6b_int8": 130,
+      "qwen3_1_7b_int8": 40,
+      "qwen3_8b_int8": 8
+    }
+  }
+]

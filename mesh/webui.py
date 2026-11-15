@@ -11,6 +11,10 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .probe import PAGE as PROBE_PAGE
+
+REPORTS: list[dict] = []
+
 PAGE = """<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -97,6 +101,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.split("?")[0] == "/":
             self._send(200, PAGE.encode(), "text/html; charset=utf-8")
             return
+        if self.path.split("?")[0] == "/probe":
+            self._send(200, PROBE_PAGE.encode(), "text/html; charset=utf-8")
+            return
         if self.path.split("?")[0] == "/status":
             body = json.dumps({"model": self.model_id, "peers": self.plan}).encode()
             self._send(200, body, "application/json")
@@ -104,6 +111,23 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b'{"error":"not found"}', "application/json")
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib API
+        if self.path.split("?")[0] == "/probe/report":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 64_000:
+                    raise ValueError("bad report size")
+                report = json.loads(self.rfile.read(length))
+                REPORTS.append(report)
+                print(json.dumps({"event": "probe_report", "report": report}), flush=True)
+                from pathlib import Path
+
+                Path("evidence").mkdir(exist_ok=True)
+                Path("evidence/webgpu-probe.json").write_text(
+                    json.dumps(REPORTS, indent=2) + "\n")
+                self._send(200, b'{"ok":true}', "application/json")
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send(400, json.dumps({"error": str(exc)}).encode(), "application/json")
+            return
         if self.path.split("?")[0] != "/chat":
             self._send(404, b'{"error":"not found"}', "application/json")
             return
