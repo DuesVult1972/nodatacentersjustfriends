@@ -42,6 +42,7 @@ WORKER_PAGE = """<!doctype html>
 <p class="muted">Keeps this tab in the foreground. The coordinator sends layer work
 here; nothing else is uploaded.</p>
 <button id="btn" onclick="go()">Start contributing</button>
+<p class="muted">Starts automatically and reconnects by itself. The button is only a fallback.</p>
 <pre id="log">idle</pre>
 <script type="module">
 import { workerMain } from '/shader.js';
@@ -51,7 +52,13 @@ const say = (s, cls) => {
   lines.push(cls ? `<span class="${cls}">${s}</span>` : s);
   el.innerHTML = lines.slice(-14).join('\\n');
 };
+// Starts by itself and keeps itself connected: if the host restarts or drops
+// this device, the page dials back in after a short pause. No taps, no reloads.
+let running = false;
+const RETRY_MS = 4000;
 function go() {
+  if (running) return;
+  running = true;
   document.getElementById('btn').disabled = true;
   const p = new URLSearchParams(location.search);
   const token = p.get('token') || '';
@@ -60,9 +67,19 @@ function go() {
   const wsUrl = `${scheme}://${location.host}/ws?token=${encodeURIComponent(token)}&name=${name}`;
   say('connecting to ' + wsUrl, 'muted');
   workerMain({ shardUrl: '/shard', wsUrl, onStatus: (s, cls) => say(s, cls) })
-    .then(() => { document.getElementById('btn').disabled = false; });
+    .catch((e) => say('worker stopped: ' + e, 'bad'))
+    .then(() => {
+      running = false;
+      say('reconnecting in ' + (RETRY_MS / 1000) + ' s', 'muted');
+      setTimeout(go, RETRY_MS);
+    });
 }
 window.go = go;
+// Some browsers only grant the screen wake lock after a tap; any tap re-asks.
+document.addEventListener('click', () => {
+  if ('wakeLock' in navigator) navigator.wakeLock.request('screen').catch(() => {});
+});
+go();
 </script>
 </main></body></html>
 """
@@ -383,11 +400,15 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
         # modes; a forward arriving early fails with "no engine".
         from .protocol import recv_frame, send_frame
 
+        # Send every device its assignment first, then collect the replies, so all
+        # devices download and build their layers at the same time instead of
+        # one after another.
         for name, span in zip(names, ranges):
             send_frame(state.workers[name].sock,
                        {"op": "hello", "proto": 1, "token": token, "name": name,
                         "model": Path(model_path).name, "start": span[0],
                         "end": span[1], "session": "probe"})
+        for name, span in zip(names, ranges):
             reply, _ = recv_frame(state.workers[name].sock)
             print(json.dumps({"event": "worker_hello", "name": name, "reply": reply}),
                   flush=True)
