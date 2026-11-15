@@ -1,5 +1,8 @@
 # Qwen Mesh
 
+**New here? Read [HANDOFF.md](HANDOFF.md) first** — the thesis, what is proven with
+numbers, the one blocking bug and its fix, and the 90-minute resume plan.
+
 Peer-to-peer inference for large language models, built as a real layer pipeline:
 every participating device holds a contiguous range of complete transformer
 blocks and executes them for tokens produced anywhere in the mesh.
