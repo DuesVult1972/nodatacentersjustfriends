@@ -63,8 +63,23 @@ Evidence chain (reproducible with two headless workers):
 * the page's own error channel (`/diag/report`, a separate HTTP path) reports nothing,
   so the browser believes `ws.send` succeeded
 
-So the request arrives and is computed; the reply disappears between the page's
-`ws.send` and the host's reader. Next experiments, in order:
+**Nailed further with the 1.7B model:** the same failure happens on the *first*
+prompt, because its prefill reply is 131 KB instead of 65 KB. The page reports
+`buffered=0->131138` and it never drains — the browser queued the bytes and the host
+never read them. Framing itself is fine: `scripts/ws_large_frame.py` round-trips
+1 MB frames over a plain socket. So the defect is specific to the connection wrapped
+by `ThreadingHTTPServer`.
+
+Attempted and **reverted**: reading through an unbuffered `rfile` (broke everything),
+and `read1()` through the buffered `rfile` (still lost the reply). The 0.6B path was
+restored to a working state before stopping.
+
+The structural fix to try next: stop upgrading inside `BaseHTTPRequestHandler`. Accept
+on a raw socket, peek the first line, and route `/ws` connections to the WebSocket
+loop directly — no `rfile`, no buffered reader, no mixing of streams. Keep the HTTP
+routes on the existing server.
+
+Older experiments, in order:
 
 1. Have the page send a tiny `stats` frame immediately after the forward reply. If
    the stats arrives, the loss is specific to the large (64 KB) reply frame.
