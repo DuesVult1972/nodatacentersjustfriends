@@ -105,7 +105,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, PROBE_PAGE.encode(), "text/html; charset=utf-8")
             return
         if self.path.split("?")[0] == "/status":
-            body = json.dumps({"model": self.model_id, "peers": self.plan}).encode()
+            body = json.dumps({
+                "model": self.model_id,
+                "peers": self.plan,
+                "roles": {"coordinator": True, "worker": True, "client": True},
+                "note": "browser clients can chat; a browser is not a worker until "
+                        "the WGSL block kernels exist (docs/WEBGPU.md)",
+            }).encode()
             self._send(200, body, "application/json")
             return
         self._send(404, b'{"error":"not found"}', "application/json")

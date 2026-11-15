@@ -39,6 +39,8 @@ function log(s, cls) {
   logEl.innerHTML = lines.join('\\n');
 }
 const report = { userAgent: navigator.userAgent, time: new Date().toISOString() };
+const role_client = 'client';   // can open the chat UI today
+const role_worker = 'worker';   // can run layers — needs the WGSL kernels
 
 const shader = `
 struct Params { rows: u32, cols: u32 };
@@ -217,6 +219,14 @@ async function main() {
 
   // ---- what that implies for Qwen3 layers --------------------------------
   const layerMb = { qwen3_0_6b_int8: 15.7, qwen3_1_7b_int8: 50, qwen3_8b_int8: 250 };
+  report.roles = {
+    role_client: true,
+    role_worker: false,
+    worker_blocker: 'the WGSL block kernels are not implemented yet (docs/WEBGPU.md)',
+  };
+  log('role: CLIENT — this device can chat through the coordinator today', 'ok');
+  log('role: WORKER — not yet: the browser worker kernels are not built',
+      'bad');
   report.layersThatFit = {};
   for (const [name, mb] of Object.entries(layerMb)) {
     report.layersThatFit[name] = Math.floor(maxOk / mb);
