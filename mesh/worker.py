@@ -88,6 +88,16 @@ class WorkerService:
                 self.owner.pop(session, None)
                 return {"ok": True}, b""
 
+            if op == "truncate":
+                keep = header.get("keep")
+                if type(keep) is not int or keep < 0:
+                    return {"ok": False, "error": "invalid keep", "code": "bad_request"}, b""
+                try:
+                    self.runner.truncate(session, keep)
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc), "code": "bad_request"}, b""
+                return {"ok": True, "positions": keep}, b""
+
             if op == "stats":
                 own = {k: v for k, v in self.owner.items() if v == conn_id}
                 stats = self.runner.stats()

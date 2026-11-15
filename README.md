@@ -26,7 +26,7 @@ python3.13 -m venv .venv
 
 make demo                                # 3-way split: Mac Metal + 2 TCP workers
 make verify                              # compare against transformers
-make test                                # full suite
+make test                                # 33 tests
 ```
 
 Five demonstrable behaviours:
@@ -94,6 +94,9 @@ one GPU; on separate devices that contention disappears.
 | lying peer (`--corrupt 0.05`) | quarantined, output still correct |
 | worker killed mid-decode / mid-prefill | replica promoted, KV rebuilt, identical output |
 | worker killed twice | raises; never returns silently wrong text |
+| speculative vs baseline greedy tokens | identical (same 24-token completion) |
+| injected 15 ms RTT per hop | tokens unchanged |
+| speculation at 0/25/50/150 ms RTT | 0.32×/0.54×/0.65×/1.02× of baseline (negative result) |
 
 Evidence: `evidence/verify-*.json`, `evidence/demo-*.json`,
 `evidence/failover.json`, `evidence/cheat.json`, `evidence/bench-single.json`.
@@ -134,7 +137,7 @@ swift/
   build-macos.sh  builds the macOS worker with Command Line Tools only
   ios/            SwiftUI app, Info.plist, XcodeGen project (generated, not built)
 tests/            protocol, block, distributed and native Metal tests
-docs/             PROTOCOL.md, STATUS.md, AUDIT.md, IOS-BUILD.md
+docs/             PROTOCOL.md, STATUS.md, AUDIT.md, IOS-BUILD.md, SPECULATION.md
 evidence/         machine-readable results for every number above
 ```
 

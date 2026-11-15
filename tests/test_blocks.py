@@ -87,6 +87,29 @@ class BlockMathTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.forward("a", 5, x)
 
+    def test_truncate_rolls_back_kv_exactly(self):
+        blocks = load_blocks(MODEL, self.cfg, 0, 2)
+        runner = BlockRunner(self.cfg, blocks, 0, device="cpu")
+        fresh = BlockRunner(self.cfg, blocks, 0, device="cpu")
+        x = self.embed[torch.tensor(self.ids[:4])].float()
+        with torch.no_grad():
+            runner.forward("s", 0, x)
+            runner.truncate("s", 2)
+            self.assertEqual(runner.session_positions("s"), 2)
+            resumed = runner.forward("s", 2, x[2:])
+            expected = fresh.forward("s", 0, x)
+        # Batched vs split prefill differ by float32 accumulation order only.
+        self.assertLess(float((resumed - expected[2:]).abs().max()), 1e-5)
+
+    def test_truncate_rejects_out_of_range(self):
+        blocks = load_blocks(MODEL, self.cfg, 0, 1)
+        runner = BlockRunner(self.cfg, blocks, 0, device="cpu")
+        x = self.embed[torch.tensor(self.ids[:2])].float()
+        with torch.no_grad():
+            runner.forward("s", 0, x)
+        with self.assertRaises(ValueError):
+            runner.truncate("s", 5)
+
     def test_checkpoint_layout_is_row_major_input_by_output(self):
         reader = ShardReader(MODEL)
         weight = reader.get("model.layers.0.self_attn.q_proj.weight")

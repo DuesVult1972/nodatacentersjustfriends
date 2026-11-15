@@ -194,6 +194,19 @@ final class Qwen3Runner {
 
     func reset(_ session: String) { sessions.removeValue(forKey: session) }
 
+    /// Rewinds a session's KV cache to `keep` positions (speculation rollback).
+    func truncate(_ session: String, keep: Int) throws {
+        guard let caches = sessions[session] else {
+            guard keep == 0 else { throw MeshFailure("cannot truncate a session with no cache") }
+            return
+        }
+        let have = caches.first?.count ?? 0
+        guard keep >= 0, keep <= have else {
+            throw MeshFailure("cannot truncate \(have) positions to \(keep)")
+        }
+        for cache in caches { cache.count = keep }
+    }
+
     func positions(_ session: String) -> Int { sessions[session]?.first?.count ?? 0 }
 
     func forward(session: String, startPos: Int, input: [Float], count: Int) throws -> [Float] {

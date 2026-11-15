@@ -1,0 +1,204 @@
+{
+  "text": "The capital of France is **Paris**",
+  "tokens": [
+    151644,
+    872,
+    198,
+    3838,
+    374,
+    279,
+    6722,
+    315,
+    9625,
+    30,
+    151645,
+    198,
+    151644,
+    77091,
+    198,
+    151667,
+    271,
+    151668,
+    271,
+    785,
+    6722,
+    315,
+    9625,
+    374,
+    3070,
+    59604,
+    334
+  ],
+  "prompt_tokens": 19,
+  "generated_tokens": 8,
+  "prefill_ms": 692.847,
+  "decode_ms": 2100.245,
+  "tokens_per_second": 3.809,
+  "recovered": [],
+  "session": "6a2ec8ed0a474268a6407529d95d6899",
+  "speculation": {
+    "rounds": 7,
+    "drafted": 28,
+    "accepted": 0,
+    "acceptance_rate": 0.0,
+    "draft_layers": 8
+  },
+  "plan": [
+    {
+      "layers": [
+        0,
+        13
+      ],
+      "layer_count": 13,
+      "device": "apple-metal",
+      "torch_device": "mps",
+      "dtype": "float32",
+      "layers_executed": 104,
+      "layer_tokens": 702,
+      "tokens_processed": 54,
+      "active_sessions": 1,
+      "name": "mac",
+      "transport": "in-process",
+      "recoveries": 0,
+      "last_ms": 8.228,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
+    },
+    {
+      "layers": [
+        13,
+        21
+      ],
+      "layer_count": 8,
+      "device": "cpu",
+      "torch_device": "cpu",
+      "dtype": "float32",
+      "layers_executed": 64,
+      "layer_tokens": 432,
+      "tokens_processed": 54,
+      "active_sessions": 1,
+      "requests": 8,
+      "sessions": {
+        "6a2ec8ed0a474268a6407529d95d6899": 4481739680
+      },
+      "name": "iphone",
+      "transport": "tcp",
+      "recoveries": 0,
+      "last_ms": 20.119,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
+    },
+    {
+      "layers": [
+        21,
+        28
+      ],
+      "layer_count": 7,
+      "device": "cpu",
+      "torch_device": "cpu",
+      "dtype": "float32",
+      "layers_executed": 56,
+      "layer_tokens": 378,
+      "tokens_processed": 54,
+      "active_sessions": 1,
+      "requests": 8,
+      "sessions": {
+        "6a2ec8ed0a474268a6407529d95d6899": 4483492768
+      },
+      "name": "ipad",
+      "transport": "tcp",
+      "recoveries": 0,
+      "last_ms": 13.925,
+      "verified_tokens": 0,
+      "verify_max_rel_diff": 0.0,
+      "mismatches": 0,
+      "quarantined": false
+    }
+  ],
+  "trace": [
+    {
+      "position": 19,
+      "token": 785,
+      "text": "The",
+      "speculated": 0,
+      "accepted": 0
+    },
+    {
+      "position": 20,
+      "token": 6722,
+      "text": " capital",
+      "speculated": 0,
+      "accepted": 0
+    },
+    {
+      "position": 21,
+      "token": 315,
+      "text": " of",
+      "speculated": 0,
+      "accepted": 0
+    },
+    {
+      "position": 22,
+      "token": 9625,
+      "text": " France",
+      "speculated": 0,
+      "accepted": 0
+    },
+    {
+      "position": 23,
+      "token": 374,
+      "text": " is",
+      "speculated": 0,
+      "accepted": 0
+    },
+    {
+      "position": 24,
+      "token": 3070,
+      "text": " **",
+      "speculated": 0,
+      "accepted": 0
+    },
+    {
+      "position": 25,
+      "token": 59604,
+      "text": "Paris",
+      "speculated": 0,
+      "accepted": 0
+    },
+    {
+      "position": 26,
+      "token": 334,
+      "text": "**",
+      "speculated": 0,
+      "accepted": 0
+    }
+  ],
+  "environment": {
+    "python": "3.13.14",
+    "torch": "2.15.0",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "mps_available": true,
+    "cpu_count": 8,
+    "mps_device": "Apple Silicon GPU (Metal Performance Shaders)"
+  },
+  "splits": {
+    "mac": [
+      0,
+      13
+    ],
+    "iphone": [
+      13,
+      21
+    ],
+    "ipad": [
+      21,
+      28
+    ]
+  },
+  "prompt": "What is the capital of France?"
+}

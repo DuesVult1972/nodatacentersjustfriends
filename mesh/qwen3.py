@@ -235,6 +235,22 @@ class BlockRunner:
     def reset(self, session: str) -> None:
         self.kv.pop(session, None)
 
+    def truncate(self, session: str, keep: int) -> int:
+        """Rewinds a session's KV cache to `keep` positions (speculation rollback)."""
+        state = self.kv.get(session)
+        if state is None:
+            if keep != 0:
+                raise ValueError("cannot truncate a session that has no cache")
+            return 0
+        have = state[0][0].shape[1]
+        if not 0 <= keep <= have:
+            raise ValueError(f"cannot truncate {have} positions to {keep}")
+        if keep == have:
+            return keep
+        for index, (keys, values) in enumerate(state):
+            state[index] = (keys[:, :keep, :].contiguous(), values[:, :keep, :].contiguous())
+        return keep
+
     def session_positions(self, session: str) -> int:
         state = self.kv.get(session)
         return 0 if not state else state[0][0].shape[1]

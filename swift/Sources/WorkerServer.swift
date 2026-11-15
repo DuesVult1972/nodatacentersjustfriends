@@ -63,6 +63,17 @@ final class MeshWorkerService {
             owners.removeValue(forKey: session)
             return (["ok": true], Data())
 
+        case "truncate":
+            guard let keep = header["keep"] as? Int, keep >= 0 else {
+                return (["ok": false, "error": "invalid keep", "code": "bad_request"], Data())
+            }
+            do {
+                try runner.truncate(session, keep: keep)
+            } catch {
+                return (["ok": false, "error": "\(error)", "code": "bad_request"], Data())
+            }
+            return (["ok": true, "positions": keep], Data())
+
         case "stats":
             var stats = runner.stats()
             stats["name"] = name

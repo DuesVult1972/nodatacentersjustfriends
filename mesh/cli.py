@@ -137,7 +137,7 @@ def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
                   standby: dict[str, WorkerProcess] | None = None,
                   native: set[str] | None = None, native_binary: str | None = None,
                   corrupt: dict[str, float] | None = None,
-                  native_quantize: str = ""):
+                  native_quantize: str = "", latency_ms: float = 0.0):
     """splits: {name: (start, end)} in pipeline order. `local` names the in-process node."""
     cfg, _ = load_config(model)
     nodes, processes = [], []
@@ -149,12 +149,12 @@ def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
             proc = NativeWorkerProcess(name, model, (start, end), native_binary,
                                        quantize=native_quantize)
             processes.append(proc)
-            nodes.append(proc.spec((start, end)))
+            nodes.append(proc.spec((start, end), latency_ms=latency_ms))
         else:
             proc = WorkerProcess(name, model, (start, end), device_remote, dtype,
                                  corrupt=(corrupt or {}).get(name, 0.0))
             processes.append(proc)
-            nodes.append(proc.spec((start, end)))
+            nodes.append(proc.spec((start, end), latency_ms=latency_ms))
     for name, (start, end) in (standby or {}).items():
         proc = standby[name] if isinstance(standby[name], WorkerProcess) else None
         if proc is None:
@@ -164,7 +164,7 @@ def make_pipeline(model: str, splits: dict[str, tuple[int, int]], local: str,
                 proc = WorkerProcess(name, model, (start, end), device_remote, dtype,
                                      corrupt=(corrupt or {}).get(name, 0.0))
             processes.append(proc)
-        nodes.append(proc.spec((start, end), standby=True))
+        nodes.append(proc.spec((start, end), standby=True, latency_ms=latency_ms))
     try:
         pipeline = Pipeline.from_spec(model, nodes)
     except Exception:
@@ -190,10 +190,12 @@ def cmd_demo(args) -> int:
                                            device_remote=args.remote_device,
                                            dtype=args.dtype, native=native_roles(args),
                                            native_binary=args.native_binary,
-                                           native_quantize=getattr(args, "native_quantize", ""))
+                                           native_quantize=getattr(args, "native_quantize", ""),
+                                           latency_ms=getattr(args, "latency_ms", 0.0))
     try:
         coordinator = Coordinator(args.model, pipeline, device=args.coordinator_device,
-                                  dtype=getattr(torch, args.dtype))
+                                  dtype=getattr(torch, args.dtype),
+                                  draft_layers=getattr(args, "draft_layers", 0))
         print(json.dumps({"event": "connected", "plan": pipeline.plan(),
                           "environment": environment()}), flush=True)
         result = coordinator.generate(
@@ -201,6 +203,7 @@ def cmd_demo(args) -> int:
             top_p=args.top_p, seed=args.seed,
             prefill_chunk=args.prefill_chunk,
             verify_every=getattr(args, "verify_every", 0),
+            speculate_k=getattr(args, "speculate_k", 0),
             on_token=None if args.quiet else (lambda tok, text: print(text, end="", flush=True)),
         )
         if not args.quiet:
@@ -237,10 +240,12 @@ def cmd_verify(args) -> int:
                                            device_remote=args.remote_device,
                                            dtype=args.dtype, native=native_roles(args),
                                            native_binary=args.native_binary,
-                                           native_quantize=getattr(args, "native_quantize", ""))
+                                           native_quantize=getattr(args, "native_quantize", ""),
+                                           latency_ms=getattr(args, "latency_ms", 0.0))
     try:
         coordinator = Coordinator(args.model, pipeline, device=args.coordinator_device,
-                                  dtype=getattr(torch, args.dtype))
+                                  dtype=getattr(torch, args.dtype),
+                                  draft_layers=getattr(args, "draft_layers", 0))
         ids = coordinator.chat_ids(args.prompt)
         result = coordinator.generate_ids(ids, max_tokens=args.max_tokens, temperature=0.0)
 
@@ -302,6 +307,12 @@ def main(argv=None) -> int:
     demo.add_argument("--top-p", type=float, default=0.9)
     demo.add_argument("--seed", type=int, default=None)
     demo.add_argument("--prefill-chunk", type=int, default=None)
+    demo.add_argument("--latency-ms", type=float, default=0.0,
+                      help="artificial one-way delay per direction on remote stages")
+    demo.add_argument("--draft-layers", type=int, default=0,
+                      help="early-exit draft depth for speculative decoding (0=off)")
+    demo.add_argument("--speculate-k", type=int, default=0,
+                      help="draft tokens per pipeline round trip (requires --draft-layers)")
     demo.add_argument("--verify-every", type=int, default=0,
                       help="mirror every token through the replica and compare")
     demo.add_argument("--native", default="", help="comma separated roles to run as Swift/Metal workers")
@@ -322,6 +333,12 @@ def main(argv=None) -> int:
     verify.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
     verify.add_argument("--max-tokens", type=int, default=8)
     verify.add_argument("--prefill-chunk", type=int, default=None)
+    verify.add_argument("--latency-ms", type=float, default=0.0,
+                      help="artificial one-way delay per direction on remote stages")
+    verify.add_argument("--draft-layers", type=int, default=0,
+                      help="early-exit draft depth for speculative decoding (0=off)")
+    verify.add_argument("--speculate-k", type=int, default=0,
+                      help="draft tokens per pipeline round trip (requires --draft-layers)")
     verify.add_argument("--verify-every", type=int, default=0)
     verify.add_argument("--native", default="", help="comma separated roles to run as Swift/Metal workers")
     verify.add_argument("--native-binary", default=None)

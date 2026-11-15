@@ -29,6 +29,12 @@ failover:
 bench:
 	$(PY) scripts/bench_single.py cpu mps
 
+latency:
+	$(PY) scripts/latency_matrix.py
+
+spec:
+	$(PY) -m mesh.cli demo --draft-layers 24 --speculate-k 4 --max-tokens 24
+
 test:
 	$(PY) -m unittest discover -s tests -t . -v
 

@@ -136,6 +136,42 @@ class DistributedTests(unittest.TestCase):
                 proc.stop()
             pipeline.close()
 
+    def test_speculation_matches_baseline_tokens(self):
+        splits = self._splits()
+        _, pipeline, processes = make_pipeline(str(MODEL), splits, local="mac",
+                                               device_local="cpu")
+        try:
+            coordinator = Coordinator(MODEL, pipeline, device="cpu", draft_layers=24)
+            ids = coordinator.chat_ids(self.prompt)
+            baseline = coordinator.generate_ids(ids, max_tokens=6, temperature=0.0)
+            speculative = coordinator.generate_ids(ids, max_tokens=6, temperature=0.0,
+                                                   speculate_k=4)
+            self.assertEqual(speculative.tokens, baseline.tokens)
+            self.assertGreater(speculative.speculation["rounds"], 0)
+        finally:
+            for proc in processes:
+                proc.stop()
+            pipeline.close()
+
+    def test_latency_injection_does_not_change_tokens(self):
+        splits = self._splits()
+        _, fast, fast_processes = make_pipeline(str(MODEL), splits, local="mac",
+                                                device_local="cpu")
+        _, slow, slow_processes = make_pipeline(str(MODEL), splits, local="mac",
+                                                device_local="cpu", latency_ms=15.0)
+        try:
+            ids = Coordinator(MODEL, fast, device="cpu").chat_ids(self.prompt)
+            quick = Coordinator(MODEL, fast, device="cpu").generate_ids(
+                ids, max_tokens=3, temperature=0.0)
+            slowed = Coordinator(MODEL, slow, device="cpu").generate_ids(
+                ids, max_tokens=3, temperature=0.0)
+            self.assertEqual(quick.tokens, slowed.tokens)
+        finally:
+            for proc in fast_processes + slow_processes:
+                proc.stop()
+            fast.close()
+            slow.close()
+
     def test_worker_loss_during_chunked_prefill_recovers(self):
         """A loss between prefill chunks must replay exactly the executed prefix."""
         splits = self._splits()

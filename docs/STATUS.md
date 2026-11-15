@@ -24,6 +24,9 @@ Tools only, no full Xcode).
 | Shadow verification against a replica, peer quarantine, KV rebuild | `evidence/cheat.json`, `test_lying_worker_is_quarantined` |
 | Double failure aborts instead of returning corrupt text | `test_double_failure_aborts_instead_of_corrupting` |
 | int8 weight-only quantization with per-row scales | `--native-quantize int8`, `scripts/quant_error.py` |
+| Protocol `truncate` op (KV rollback) in Python and Swift workers | `test_truncate_rolls_back_kv_exactly`, `tests/test_native.py` |
+| WAN latency injection per hop | `--latency-ms`, `test_latency_injection_does_not_change_tokens` |
+| Speculative decoding with distributed KV rollback; exact, but a measured loss here | `docs/SPECULATION.md`, `evidence/latency-matrix.json` |
 | Swift worker as a pipeline stage (production path for the iOS app) | `evidence/verify-native.json` |
 | Auth token on every frame, session ownership, frame/shape/dtype validation | `tests/test_protocol.py` |
 | Separate OS processes per remote role, real sockets, real auth | `mesh/cli.py WorkerProcess` |

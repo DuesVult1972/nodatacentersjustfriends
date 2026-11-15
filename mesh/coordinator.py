@@ -42,6 +42,7 @@ class NodeSpec:
     device: str = "cpu"
     dtype: str = "float32"
     standby: bool = False
+    latency_ms: float = 0.0
 
     @classmethod
     def from_dict(cls, raw: dict) -> "NodeSpec":
@@ -58,6 +59,7 @@ class NodeSpec:
             device=str(raw.get("device", "cpu")),
             dtype=str(raw.get("dtype", "float32")),
             standby=bool(raw.get("standby", False)),
+            latency_ms=float(raw.get("latency_ms", 0.0)),
         )
 
 
@@ -137,6 +139,10 @@ class Stage:
     # -- execution ----------------------------------------------------------
     def _remote_forward(self, conn: Connection, token: str, session: str, start: int,
                         x: torch.Tensor) -> torch.Tensor:
+        # Artificial one-way delay per direction, used to model WAN latency.
+        half = self.spec.latency_ms / 2000.0
+        if half:
+            time.sleep(half)
         hidden = self.cfg.hidden
         n = x.shape[0]
         blob = np.ascontiguousarray(
@@ -149,6 +155,8 @@ class Stage:
             raise RemoteError(
                 f"worker returned {len(payload)} bytes, expected {n * hidden * 4}")
         self.last_ms = float(reply.get("ms", 0.0))
+        if half:
+            time.sleep(half)
         array = np.frombuffer(payload, dtype="<f4").reshape(n, hidden)
         return torch.from_numpy(array.copy())
 
@@ -190,6 +198,16 @@ class Stage:
         if self.conn is None:
             return
         self.conn.request({"op": "reset", "session": session, "token": self.spec.token})
+
+    def truncate(self, session: str, keep: int) -> None:
+        """Roll back a session to `keep` positions (speculation rejected drafts)."""
+        if self.runner is not None:
+            self.runner.truncate(session, keep)
+            return
+        if self.conn is None:
+            return
+        self.conn.request({"op": "truncate", "session": session, "keep": keep,
+                           "token": self.spec.token})
 
     def worker_stats(self) -> dict:
         if self.runner is not None:
@@ -240,6 +258,7 @@ class Stage:
             "standby": (None if self.standby_spec is None else
                         {"name": self.standby_spec.name, "host": self.standby_spec.host,
                          "port": self.standby_spec.port}),
+            "latency_ms": self.spec.latency_ms,
             "replaced_from": self.replaced_from,
             "recoveries": self.recovered,
         }
@@ -300,6 +319,10 @@ class Pipeline:
             except (RemoteError, ConnectionError, OSError):
                 pass
 
+    def truncate(self, session: str, keep: int) -> None:
+        for stage in self.stages:
+            stage.truncate(session, keep)
+
     def recover(self, suspect: str | None = None) -> list[str]:
         """Promote standbys for dead stages and for an explicitly suspect peer.
 
@@ -346,6 +369,51 @@ class Pipeline:
         return sum(end - start for start, end in (s.layers for s in self.stages))
 
 
+
+class DraftModel:
+    """Cheap local proposer for speculative decoding.
+
+    The draft is the first N layers of the same checkpoint with the same
+    embedding and LM head — an early-exit model. It shares weights (no extra
+    download) and costs N/28 of a full forward pass.
+    """
+
+    def __init__(self, model_dir, cfg: Qwen3Config, layers: int, device, dtype,
+                 embed, norm, head):
+        if not 0 < layers < cfg.layers:
+            raise PlanError(f"draft layers must be in 1..{cfg.layers - 1}")
+        blocks = load_blocks(model_dir, cfg, 0, layers, dtype=dtype, device=device)
+        self.runner = BlockRunner(cfg, blocks, 0, device=device, dtype=dtype)
+        self.cfg = cfg
+        self.layers = layers
+        self.embed = embed
+        self.norm = norm
+        self.head = head  # [vocab, hidden] float32
+        self.forwarded = 0
+
+    def reset(self, session: str) -> None:
+        self.runner.reset(session)
+
+    def truncate(self, session: str, keep: int) -> None:
+        self.runner.truncate(session, keep)
+
+    def logits(self, hidden: torch.Tensor) -> torch.Tensor:
+        x = hidden.float()
+        normed = (x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.cfg.eps)) * self.norm.float()
+        return normed @ self.head.float().t()
+
+    def prefill(self, session: str, ids: list[int]) -> torch.Tensor:
+        index = torch.tensor(ids, device=self.runner.device)
+        hidden = self.embed.index_select(0, index).to(self.runner.dtype)
+        self.forwarded += len(ids)
+        return self.logits(self.runner.forward(session, 0, hidden))
+
+    def step(self, session: str, position: int, token: int) -> torch.Tensor:
+        x = self.embed[token].reshape(1, -1).to(self.runner.device)
+        self.forwarded += 1
+        return self.logits(self.runner.forward(session, position, x))[-1]
+
+
 def sample(logits: torch.Tensor, temperature: float, top_p: float,
            generator: torch.Generator | None = None) -> int:
     logits = logits.float().flatten()
@@ -376,6 +444,7 @@ class GenerationResult:
     worker_stats: list[dict] = field(default_factory=list)
     recovered: list[str] = field(default_factory=list)
     session: str = ""
+    speculation: dict = field(default_factory=dict)
 
     @property
     def tokens_per_second(self) -> float:
@@ -393,6 +462,7 @@ class GenerationResult:
             "tokens_per_second": round(self.tokens_per_second, 3),
             "recovered": self.recovered,
             "session": self.session,
+            "speculation": self.speculation,
             "plan": self.worker_stats,
             "trace": self.trace,
         }
@@ -400,7 +470,7 @@ class GenerationResult:
 
 class Coordinator:
     def __init__(self, model_dir: str | Path, pipeline: Pipeline, device: str = "cpu",
-                 dtype=torch.float32):
+                 dtype=torch.float32, draft_layers: int = 0):
         self.model_dir = str(model_dir)
         self.cfg = pipeline.cfg
         self.pipeline = pipeline
@@ -411,6 +481,10 @@ class Coordinator:
         # Materialise [hidden, vocab] once: the transposed view is a strided
         # operand that costs several ms per token on the GPU.
         self.head_matrix = head.float().t().contiguous()
+        self.draft = None
+        if draft_layers:
+            self.draft = DraftModel(model_dir, self.cfg, draft_layers, self.device,
+                                    torch.float32, embed, norm, head)
         from transformers import AutoTokenizer
 
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_dir)
@@ -438,16 +512,18 @@ class Coordinator:
     def generate(self, prompt: str, max_tokens: int = 32, temperature: float = 0.0,
                  top_p: float = 0.9, seed: int | None = None, system: str | None = None,
                  thinking: bool = False, on_token=None, prefill_chunk: int | None = None,
-                 verify_every: int = 0) -> GenerationResult:
+                 verify_every: int = 0, speculate_k: int = 0) -> GenerationResult:
         ids = self.chat_ids(prompt, system=system, thinking=thinking)
         return self.generate_ids(ids, max_tokens=max_tokens, temperature=temperature,
                                  top_p=top_p, seed=seed, on_token=on_token,
-                                 prefill_chunk=prefill_chunk, verify_every=verify_every)
+                                 prefill_chunk=prefill_chunk, verify_every=verify_every,
+                                 speculate_k=speculate_k)
 
     def generate_ids(self, ids: list[int], max_tokens: int = 32, temperature: float = 0.0,
                      top_p: float = 0.9, seed: int | None = None,
                      on_token=None, prefill_chunk: int | None = None,
-                     on_prefill=None, verify_every: int = 0) -> GenerationResult:
+                     on_prefill=None, verify_every: int = 0,
+                     speculate_k: int = 0) -> GenerationResult:
         if not ids:
             raise ValueError("prompt must contain at least one token")
         if len(ids) >= 4096:
@@ -463,6 +539,13 @@ class Coordinator:
         trace: list[dict] = []
         recovered: list[str] = []
         self.pipeline.verify_every = max(0, int(verify_every))
+        if speculate_k:
+            if temperature > 0:
+                raise ValueError("speculative decoding supports greedy sampling only")
+            if self.draft is None:
+                raise ValueError("speculation needs a draft model (draft_layers > 0)")
+            return self._generate_speculative(ids, max_tokens, speculate_k, on_token,
+                                              prefill_chunk)
 
         prefill_begin = time.perf_counter()
         # Prefill in chunks: bounded memory, and a worker can now be lost at any
@@ -516,6 +599,100 @@ class Coordinator:
             text=text, tokens=tokens, prompt_tokens=len(ids), trace=trace,
             prefill_ms=prefill_ms, decode_ms=decode_ms,
             worker_stats=self.pipeline.stats(), recovered=recovered, session=session,
+        )
+
+    # -- speculative decoding ----------------------------------------------
+    def _generate_speculative(self, ids: list[int], max_tokens: int, k: int,
+                              on_token, prefill_chunk: int | None = None) -> GenerationResult:
+        """Greedy speculative decoding: k draft tokens per pipeline round trip.
+
+        The draft model runs locally; the pipeline verifies the whole draft with
+        one forward of k+1 rows. Rejected drafts are rolled back with a KV
+        truncate on every stage, so distributed state always matches the text.
+        """
+        session = session_id()
+        draft_session = session + "-draft"
+        tokens = list(ids)
+        trace: list[dict] = []
+        recovered: list[str] = []
+        rounds = drafted = accepted_total = 0
+
+        prefill_begin = time.perf_counter()
+        hidden = self._forward(session, 0, tokens, [], recovered)
+        self.draft.prefill(draft_session, tokens)
+        prefill_ms = (time.perf_counter() - prefill_begin) * 1000.0
+        position = len(tokens)
+        logits = self.logits(hidden[-1])
+
+        decode_begin = time.perf_counter()
+        produced = 0
+        while produced < max_tokens:
+            token = sample(logits, 0.0, 1.0)
+            tokens.append(token)
+            produced += 1
+            text = self.tokenizer.decode([token], skip_special_tokens=True)
+            trace.append({"position": position, "token": token, "text": text,
+                          "speculated": 0, "accepted": 0})
+            if on_token is not None:
+                on_token(token, text)
+            if token in self.eos_ids or position + 1 >= 4096 or produced >= max_tokens:
+                break
+
+            # Draft k tokens locally, starting with the token just emitted. Every
+            # draft is fed back so the draft KV stays level with the main KV.
+            probe = self.draft.step(draft_session, position, token)
+            drafts = []
+            for index in range(k):
+                candidate = int(torch.argmax(probe).item())
+                drafts.append(candidate)
+                probe = self.draft.step(draft_session, position + 1 + index, candidate)
+
+            rows = [token] + drafts
+            begin = time.perf_counter()
+            hidden = self._forward(session, position, rows, tokens[:-1], recovered)
+            verify_ms = (time.perf_counter() - begin) * 1000.0
+            verdict = self.logits(hidden)
+            rounds += 1
+            drafted += len(drafts)
+
+            accepted = 0
+            for index, candidate in enumerate(drafts):
+                if int(torch.argmax(verdict[index]).item()) != candidate:
+                    break
+                accepted += 1
+            accepted_total += accepted
+            kept = position + 1 + accepted
+            self.pipeline.truncate(session, kept)
+            self.draft.truncate(draft_session, kept)
+
+            for index, candidate in enumerate(drafts[:accepted]):
+                tokens.append(candidate)
+                produced += 1
+                text = self.tokenizer.decode([candidate], skip_special_tokens=True)
+                trace.append({"position": position + 1 + index, "token": candidate,
+                              "text": text, "speculated": len(drafts),
+                              "accepted": accepted, "verify_ms": round(verify_ms, 3)})
+                if on_token is not None:
+                    on_token(candidate, text)
+                if produced >= max_tokens or candidate in self.eos_ids:
+                    break
+            if produced >= max_tokens or tokens[-1] in self.eos_ids:
+                break
+            position = kept
+            logits = verdict[accepted]
+        decode_ms = (time.perf_counter() - decode_begin) * 1000.0
+
+        generated = tokens[len(ids):]
+        if generated and generated[-1] in self.eos_ids:
+            generated = generated[:-1]
+        text = self.tokenizer.decode(generated, skip_special_tokens=True)
+        return GenerationResult(
+            text=text, tokens=tokens, prompt_tokens=len(ids), trace=trace,
+            prefill_ms=prefill_ms, decode_ms=decode_ms,
+            worker_stats=self.pipeline.stats(), recovered=recovered, session=session,
+            speculation={"rounds": rounds, "drafted": drafted, "accepted": accepted_total,
+                          "acceptance_rate": (accepted_total / drafted) if drafted else 0.0,
+                          "draft_layers": self.draft.layers},
         )
 
     def _forward(self, session, start, x, tokens_before, recovered, chunk=64):
