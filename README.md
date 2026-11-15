@@ -26,7 +26,7 @@ python3.13 -m venv .venv
 
 make demo                                # 3-way split: Mac Metal + 2 TCP workers
 make verify                              # compare against transformers
-make test                                # 46 tests
+make test                                # full suite
 ```
 
 Five demonstrable behaviours:
@@ -41,8 +41,11 @@ PYTHONPATH=. ./.venv/bin/python -m mesh.cli demo --native iphone --native-quanti
 
 ## MVP over the internet (your devices + friends)
 
-Full runbook: [docs/INSTALL.md](docs/INSTALL.md) — what to install on each machine,
-how to make the PC reachable, the exact layer split, and the order to test in.
+Installers: double-click `install/Mac-Install.command`, then
+`install/Mac-Start.command` (browser chat at `127.0.0.1:8765`). Friends' PCs:
+double-click `install/Windows-Install.bat`, then `Start-Worker.bat`.
+What is one-click today and what still needs Xcode: [docs/INSTALLERS.md](docs/INSTALLERS.md).
+Network/layer-split runbook: [docs/INSTALL.md](docs/INSTALL.md).
 
 ```bash
 # on each friend's machine
@@ -160,8 +163,9 @@ swift/
   build-macos.sh  builds the macOS worker with Command Line Tools only
   ios/            SwiftUI app, Info.plist, XcodeGen project (generated, not built)
 tests/            protocol, block, distributed and native Metal tests
+install/          one-click installers (macOS .command, Windows .bat) + install.py
 docs/             PROTOCOL.md, STATUS.md, AUDIT.md, IOS-BUILD.md, SPECULATION.md,
-                  PODS.md, MVP.md, CAPACITY.md, INSTALL.md
+                  PODS.md, MVP.md, CAPACITY.md, INSTALL.md, INSTALLERS.md
 configs/          config.json for the model ladder (planning needs no weights)
 evidence/         machine-readable results for every number above
 ```

@@ -5,3 +5,7 @@ __pycache__/
 swift/build/
 *.log
 .DS_Store
+nodes.json
+node-snippet.json
+Start-Worker.bat
+install.log

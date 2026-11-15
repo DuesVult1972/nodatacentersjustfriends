@@ -3,6 +3,18 @@ export PYTHONPATH := .
 
 .PHONY: setup model swift demo verify failover test clean
 
+install:
+	$(PY) install/install.py
+
+web:
+	$(PY) -m mesh.cli web --nodes nodes.json
+
+ios-check:
+	./scripts/ios-preflight.sh
+
+ios:
+	cd swift && ./build-and-install-ios.command
+
 setup:
 	python3.13 -m venv .venv
 	$(PY) -m pip install --upgrade pip
