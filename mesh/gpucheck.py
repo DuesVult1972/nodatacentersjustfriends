@@ -65,7 +65,8 @@ def dequantized_blocks(model_dir: str, start: int, end: int) -> list[dict]:
     return blocks
 
 
-def expected(model_dir: str, start: int, end: int, kind: str) -> np.ndarray:
+def expected(model_dir: str, start: int, end: int, kind: str,
+             rows: int = 1) -> np.ndarray:
     cfg, _ = load_config(model_dir)
     if kind == "quantized":
         blocks = dequantized_blocks(model_dir, start, end)
@@ -74,15 +75,18 @@ def expected(model_dir: str, start: int, end: int, kind: str) -> np.ndarray:
     else:
         raise ValueError(kind)
     runner = BlockRunner(cfg, blocks, start, device="cpu")
-    x = torch.from_numpy(case_vector(cfg.hidden)).reshape(1, -1)
+    vector = case_vector(cfg.hidden)
+    x = torch.from_numpy(np.tile(vector, (rows, 1)).copy())
     with torch.no_grad():
+        # prefill semantics: rows are positions 0..rows-1, causal
         return runner.forward("case", 0, x).numpy().reshape(-1)
 
 
-def compare(model_dir: str, start: int, end: int, got: np.ndarray) -> dict:
-    result = {"start": start, "end": end}
+def compare(model_dir: str, start: int, end: int, got: np.ndarray,
+            rows: int = 1) -> dict:
+    result = {"start": start, "end": end, "rows": rows}
     for kind in ("quantized", "float32"):
-        want = expected(model_dir, start, end, kind)
+        want = expected(model_dir, start, end, kind, rows=rows)[-got.size:]
         diff = got - want
         denom = float(np.linalg.norm(want)) or 1.0
         cosine = float(np.dot(got, want) / (np.linalg.norm(got) * denom))

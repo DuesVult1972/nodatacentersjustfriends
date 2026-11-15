@@ -1,23 +1,23 @@
 {
   "start": 0,
   "end": 28,
+  "rows": 2,
   "quantized": {
-    "max_abs": 0.000484466552734375,
-    "relative_l2": 4.653638370655244e-06,
-    "cosine": 0.9999999403953552,
-    "output_norm": 854.3485717773438
+    "max_abs": 67.16620635986328,
+    "relative_l2": 0.21350404620170593,
+    "cosine": 0.9772612452507019,
+    "output_norm": 1210.9290771484375
   },
   "float32": {
-    "max_abs": 9.314769744873047,
-    "relative_l2": 0.06634614616632462,
-    "cosine": 0.997808575630188,
-    "output_norm": 854.3485717773438
+    "max_abs": 76.48126220703125,
+    "relative_l2": 0.22860059142112732,
+    "cosine": 0.9740110039710999,
+    "output_norm": 1210.9290771484375
   },
   "per_stage_ms": {
-    "device": 12.5,
-    "device-2": 12.0,
-    "mac": 47.43
+    "device": 15.1,
+    "mac": 42.13
   },
-  "total_ms": 74.09,
+  "total_ms": 58.06,
   "transport": "websocket+in-process"
 }

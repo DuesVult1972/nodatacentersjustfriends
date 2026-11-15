@@ -213,7 +213,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                port: int, tls: bool, check: bool, workers: int = 1,
                phone_layers: int = 0, generate: bool = False,
                prompt: str = "In two sentences, what is a peer-to-peer inference pod?",
-               max_tokens: int = 48) -> int:
+               max_tokens: int = 48, rows: int = 1) -> int:
     from .qwen3 import load_config
 
     cfg, _ = load_config(model_path)
@@ -313,14 +313,17 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
         # parity: one activation through every stage, compared with torch
         from .gpucheck import case_vector, compare
 
-        vector = torch.from_numpy(case_vector(cfg.hidden)).reshape(1, -1)
+        import numpy as np
+
+        vector = torch.from_numpy(
+            np.tile(case_vector(cfg.hidden), (rows, 1)).copy())
         import time
 
         begin = time.perf_counter()
         hidden = pipeline.forward("probe", 0, vector)
         total_ms = (time.perf_counter() - begin) * 1000.0
         got = hidden.numpy().reshape(-1)
-        report = compare(model_path, 0, cfg.layers, got)
+        report = compare(model_path, 0, cfg.layers, got, rows=rows)
         report["per_stage_ms"] = {s.name: round(s.last_ms, 2) for s in pipeline.stages}
         report["total_ms"] = round(total_ms, 2)
         report["transport"] = "websocket+in-process"
