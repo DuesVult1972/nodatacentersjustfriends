@@ -83,8 +83,23 @@ def _recv_exact(sock, count: int) -> bytes:
     return buffer
 
 
-def _read_frame(sock) -> tuple[int, bytes]:
+MAX_MESSAGE = 64 << 20
+
+
+def _unmask(payload: bytes, mask: bytes) -> bytes:
+    """XOR the whole payload at once; a per-byte Python loop costs ~0.1 s per MB."""
+    if not payload:
+        return payload
+    count = len(payload)
+    key = (mask * (count // 4 + 1))[:count]
+    return (int.from_bytes(payload, "little") ^ int.from_bytes(key, "little")).to_bytes(
+        count, "little")
+
+
+def _read_frame(sock) -> tuple[bool, int, bytes]:
+    """Reads one wire frame. Returns (fin, opcode, payload); fragments are NOT joined."""
     first, second = _recv_exact(sock, 2)
+    fin = bool(first & 0x80)
     opcode = first & 0x0F
     masked = bool(second & 0x80)
     length = second & 0x7F
@@ -92,13 +107,47 @@ def _read_frame(sock) -> tuple[int, bytes]:
         length = struct.unpack("!H", _recv_exact(sock, 2))[0]
     elif length == 127:
         length = struct.unpack("!Q", _recv_exact(sock, 8))[0]
-    if length > (64 << 20):
+    if length > MAX_MESSAGE:
         raise WSError(f"frame too large: {length}")
     mask = _recv_exact(sock, 4) if masked else b""
     payload = _recv_exact(sock, length) if length else b""
     if masked:
-        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-    return opcode, payload
+        payload = _unmask(payload, mask)
+    return fin, opcode, payload
+
+
+def read_message(sock, on_ping=None) -> tuple[int, bytes]:
+    """Reads one whole message, joining fragments (RFC 6455 §5.4).
+
+    Browsers fragment large messages: Chrome splits anything over 64 KiB into a
+    first frame (opcode 1/2, FIN=0) plus continuation frames (opcode 0). Control
+    frames (ping/pong/close) may arrive between fragments and are handled in place.
+    Returns (opcode, payload) with opcode 1, 2 or 8 (close).
+    """
+    parts: list[bytes] = []
+    size = 0
+    message_opcode = None
+    while True:
+        fin, opcode, payload = _read_frame(sock)
+        if opcode & 0x8:                       # control frame: never fragmented
+            if opcode == 0x8:
+                return 0x8, payload
+            if opcode == 0x9 and on_ping is not None:
+                on_ping(payload)
+            continue
+        if opcode == 0x0:
+            if message_opcode is None:
+                raise WSError("continuation frame without a message to continue")
+        else:
+            if message_opcode is not None:
+                raise WSError("new message started before the last one finished")
+            message_opcode = opcode
+        size += len(payload)
+        if size > MAX_MESSAGE:
+            raise WSError(f"message too large: {size}")
+        parts.append(payload)
+        if fin:
+            return message_opcode, b"".join(parts)
 
 
 class WSSocket:
@@ -122,18 +171,12 @@ class WSSocket:
 
     def _fill(self) -> None:
         while not self._buffer:
-            opcode, payload = _read_frame(self.sock)
-            if opcode == 0x2:              # binary
-                self._buffer = payload
-            elif opcode == 0x1:            # text: not used by the protocol
-                self._buffer = payload
-            elif opcode == 0x8:            # close
+            opcode, payload = read_message(
+                self.sock, on_ping=lambda data: _send_frame(self.sock, data, opcode=0xA))
+            if opcode == 0x8:              # close
                 self.closed = True
                 raise WSError("peer closed")
-            elif opcode == 0x9:            # ping -> pong
-                _send_frame(self.sock, payload, opcode=0xA)
-            elif opcode == 0xA:            # pong: ignore
-                continue
+            self._buffer = payload         # binary (text is not used by the protocol)
 
     def recv(self, count: int) -> bytes:
         if not self._buffer:
