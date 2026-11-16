@@ -751,11 +751,29 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
         if (header.op === 'hello') {
           say('assigned "' + (header.name || 'worker') + '" — layers ' +
               header.start + ':' + header.end, 'ok');
-          engine = await createEngine(
-            `${shardUrl}?start=${header.start}&end=${header.end}`,
-            { onStatus: say,
-              onProgress: (got, total) =>
-                say(`downloading ${(got / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB`) });
+          // While the slice downloads and loads, tell the host every few seconds.
+          // A connection that carries nothing for minutes gets closed somewhere
+          // on the way (seen with 400 MB slices over a mesh Wi-Fi), the page
+          // reloads and the download starts over.
+          let lastGot = 0, lastTotal = 0;
+          const sendProgress = () => {
+            try {
+              if (ws.readyState === 1) ws.send(encodeFrame({ op: 'progress', id: header.id,
+                got: lastGot, total: lastTotal }, new Uint8Array(0)));
+            } catch (e) { /* the close handler deals with a dead socket */ }
+          };
+          const keepalive = setInterval(sendProgress, 5000);
+          try {
+            engine = await createEngine(
+              `${shardUrl}?start=${header.start}&end=${header.end}`,
+              { onStatus: say,
+                onProgress: (got, total) => {
+                  lastGot = got; lastTotal = total;
+                  say(`downloading ${(got / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB`);
+                } });
+          } finally {
+            clearInterval(keepalive);
+          }
           reportDiag(`ready: page open ${(performance.now() / 1000).toFixed(1)} s`);
           try {
             const info = engine.adapterInfo || {};

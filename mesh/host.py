@@ -82,7 +82,12 @@ function go() {
   const token = p.get('token') || '';
   const name = p.get('name') || 'browser';
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-  const base = `${scheme}://${location.host}/ws?token=${encodeURIComponent(token)}&name=${name}`;
+  let dev = '';
+  try {
+    dev = localStorage.getItem('qm_dev') || '';
+    if (!dev) { dev = Math.random().toString(36).slice(2, 12); localStorage.setItem('qm_dev', dev); }
+  } catch (e) { dev = 'p' + Math.random().toString(36).slice(2, 12); }
+  const base = `${scheme}://${location.host}/ws?token=${encodeURIComponent(token)}&name=${name}&dev=${dev}`;
   savedSlices().then((have) => {
   const wsUrl = base + (have.length ? '&have=' + encodeURIComponent(have.join(',')) : '');
   say('connecting' + (have.length ? ' (saved: ' + have.join(', ') + ')' : ''), 'muted');
@@ -209,6 +214,7 @@ class HostState:
         self.max_workers = 1
         self.vacant: list = []          # browser stages whose device dropped
         self.have: dict[str, set] = {}  # device name -> {"model:start-end"} it holds
+        self.dev: dict[str, str] = {}   # seat name -> stable device id from the page
         self.seat_lock = threading.Lock()
 
     def mark_vacant(self, stage) -> None:
@@ -333,8 +339,11 @@ def make_handler(state: HostState):
             )
             self.wfile.flush()
             sock = WSSocket(self.connection, "/ws", dict(self.headers.items()))
+            dev = (query.get("dev") or [""])[0][:32]
+            if dev:
+                self._replace_own_seat(dev)
             if state.pipeline is not None:
-                self._rejoin(sock)
+                self._rejoin(sock, dev)
                 return
             if len(state.workers) >= state.max_workers:
                 from .protocol import send_frame as _send
@@ -360,6 +369,8 @@ def make_handler(state: HostState):
 
             conn = Connection(sock, f"ws:{name}")
             state.have[name] = set(filter(None, (query.get("have") or [""])[0].split(",")))
+            if dev:
+                state.dev[name] = dev
             state.assigned[name] = True
             state.workers[name] = conn
             state.lock.set()
@@ -373,7 +384,28 @@ def make_handler(state: HostState):
                 pass
             print(json.dumps({"event": "worker_released", "name": name}), flush=True)
 
-        def _rejoin(self, sock) -> None:
+        def _replace_own_seat(self, dev: str) -> None:
+            """The same device connected again, so its old connection is dead or
+            stale. Free that seat now instead of refusing the device as "full"."""
+            old = [n for n, d in list(state.dev.items()) if d == dev]
+            for name in old:
+                stage = None
+                if state.pipeline is not None:
+                    stage = next((s for s in state.pipeline.stages
+                                  if isinstance(s, WSStage) and s.name == name), None)
+                if stage is not None and not stage._closed:
+                    stage._lost("the device reconnected")
+                elif stage is None:
+                    conn = state.workers.pop(name, None)
+                    try:
+                        if conn is not None:
+                            conn.sock.close()
+                    except OSError:
+                        pass
+                state.dev.pop(name, None)
+                print(json.dumps({"event": "seat_replaced", "worker": name}), flush=True)
+
+        def _rejoin(self, sock, dev: str = "") -> None:
             """A device connects after the run started: give it a dropped seat."""
             from .protocol import Connection, ProtocolError, recv_frame, send_frame
             from .wsproto import WSError
@@ -395,6 +427,8 @@ def make_handler(state: HostState):
                                   "name": stage.name, "model": state.model_id,
                                   "start": start, "end": end, "session": "probe"})
                 reply, _ = recv_frame(sock)
+                while reply.get("op") == "progress":
+                    reply, _ = recv_frame(sock)
                 if not reply.get("ok"):
                     raise RuntimeError(reply.get("error"))
             except (OSError, ConnectionError, ProtocolError, WSError, RuntimeError) as exc:
@@ -410,6 +444,8 @@ def make_handler(state: HostState):
             stage.rebind(conn)
             with state.seat_lock:
                 state.workers[stage.name] = conn
+                if dev:
+                    state.dev[stage.name] = dev
             print(json.dumps({"event": "worker_rejoined", "worker": stage.name,
                               "layers": [start, end]}), flush=True)
             try:
@@ -547,11 +583,16 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                               "error": "the phones would run every layer; reduce "
                                        "--phone-layers"}), flush=True)
             return 1
+        conns = {n: state.workers.get(n) for n in names}
         failed = load_workers(state, names, ranges, token, Path(model_path).name)
         if not failed:
             break
         for name in failed:
-            conn = state.workers.pop(name, None)
+            conn = conns.get(name)
+            # A reconnecting device may already hold this name on a new
+            # connection; only drop the connection that actually failed.
+            if conn is not None and state.workers.get(name) is conn:
+                state.workers.pop(name, None)
             try:
                 if conn is not None:
                     conn.sock.close()
@@ -575,7 +616,8 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
 
         local_device = "mps" if torch.backends.mps.is_available() else "cpu"
         local_dtype = mac_dtype(cfg, cfg.layers - local_start, local_device)
-        blocks = dequantized_blocks(model_path, local_start, cfg.layers, dtype=local_dtype)
+        blocks = dequantized_blocks(model_path, local_start, cfg.layers, dtype=local_dtype,
+                                    device=local_device)
     local_device = "mps" if torch.backends.mps.is_available() else "cpu"
     if generate:
         local_dtype = torch.float32
@@ -584,6 +626,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
     stages.append(LocalStage(BlockRunner(cfg, blocks, local_start,
                                          device=local_device, dtype=local_dtype),
                              (local_start, cfg.layers)))
+    del blocks   # BlockRunner holds the tensors; drop the list's references
     print(json.dumps({"event": "local_device", "device": local_device,
                       "layers": [local_start, cfg.layers]}), flush=True)
     pipeline = HostPipeline(stages, cfg)
@@ -731,7 +774,20 @@ def load_workers(state, names, ranges, token, model_id) -> list[str]:
         if name in failed:
             continue
         try:
-            reply, _ = recv_frame(state.workers[name].sock)
+            # Devices send {"op": "progress"} every few seconds while they
+            # download and load; anything else is the hello reply.
+            last_logged = 0.0
+            while True:
+                reply, _ = recv_frame(state.workers[name].sock)
+                if reply.get("op") != "progress":
+                    break
+                import time as _time
+                if _time.time() - last_logged > 15:
+                    last_logged = _time.time()
+                    got, total = reply.get("got", 0), reply.get("total", 0)
+                    print(json.dumps({"event": "worker_loading", "name": name,
+                                      "mb": round(got / 1e6), "of_mb": round(total / 1e6)}),
+                          flush=True)
         except lost as exc:
             print(json.dumps({"event": "worker_failed", "name": name,
                               "error": f"{type(exc).__name__}: {exc}"}), flush=True)

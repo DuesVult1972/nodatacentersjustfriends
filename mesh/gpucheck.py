@@ -29,7 +29,7 @@ def case_vector(hidden: int) -> np.ndarray:
 
 
 def dequantized_blocks(model_dir: str, start: int, end: int,
-                       dtype=torch.float32) -> list[dict]:
+                       dtype=torch.float32, device: str = "cpu") -> list[dict]:
     """torch blocks whose weights are exactly the int8 values the GPU got.
 
     Built one tensor at a time and stored in `dtype` straight away. (This used
@@ -62,10 +62,14 @@ def dequantized_blocks(model_dir: str, start: int, end: int,
                 q, scale = quantize_rows(original)
                 deq = (q.astype(np.float32) * scale[:, None])   # [out, in]
                 # BlockRunner multiplies x @ W with W as [in, out]
-                block[key] = torch.from_numpy(np.ascontiguousarray(deq.T)).to(dtype)
+                # Straight to the target device: building the whole share in RAM and
+                # then copying it to the GPU held it twice (crashed the 4B run).
+                block[key] = torch.from_numpy(np.ascontiguousarray(deq.T)).to(
+                    device=device, dtype=dtype)
                 del deq, q
             else:
-                block[key] = torch.from_numpy(original.astype(np.float32).copy()).to(dtype)
+                block[key] = torch.from_numpy(original.astype(np.float32).copy()).to(
+                    device=device, dtype=dtype)
         blocks.append(block)
     return blocks
 
