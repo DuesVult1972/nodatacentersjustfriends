@@ -946,8 +946,190 @@ function cpuNormRope(buf, w, heads, hd, position, theta) {
   }
 }
 
+// WebGL2 matvec: the 95% of a layer's time, on the GPU of browsers that have no
+// WebGPU (every Safari since iOS 15 / macOS 12). Norms, rope and attention stay
+// on the CPU (tiny next to the matvecs). One fragment = four output rows; the
+// int8 weights live in an RGBA8I texture laid out so neighbouring fragments read
+// neighbouring texels:  texel (x = (g % WG) * 4 + k, y = floor(g / WG) * cols4 + j)
+// holds weights [4j, 4j+4) of row 4g + k.  Results come back with readPixels.
+const GL_VS = `#version 300 es
+void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+              gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
+const GL_FS = `#version 300 es
+precision highp float; precision highp int;
+precision highp isampler2D; precision highp sampler2D;
+uniform isampler2D W; uniform sampler2D X;
+uniform int cols4; uniform int G; uniform int WG;
+out vec4 o;
+void main() {
+  int gx = int(gl_FragCoord.x), gy = int(gl_FragCoord.y);
+  int g = gy * WG + gx;
+  if (g >= G) { o = vec4(0.0); return; }
+  int x0 = gx * 4, y0 = gy * cols4;
+  vec4 acc = vec4(0.0);
+  for (int j = 0; j < cols4; j++) {
+    vec4 xv = texelFetch(X, ivec2(j, 0), 0);
+    int y = y0 + j;
+    acc.x += dot(vec4(texelFetch(W, ivec2(x0, y), 0)), xv);
+    acc.y += dot(vec4(texelFetch(W, ivec2(x0 + 1, y), 0)), xv);
+    acc.z += dot(vec4(texelFetch(W, ivec2(x0 + 2, y), 0)), xv);
+    acc.w += dot(vec4(texelFetch(W, ivec2(x0 + 3, y), 0)), xv);
+  }
+  o = acc;
+}`;
+
+function createGL() {
+  let canvas = null;
+  if (typeof OffscreenCanvas !== 'undefined') canvas = new OffscreenCanvas(1, 1);
+  else if (typeof document !== 'undefined') canvas = document.createElement('canvas');
+  const opts = { antialias: false, depth: false, stencil: false, alpha: false,
+                 powerPreference: 'high-performance' };
+  let gl = canvas && canvas.getContext('webgl2', opts);
+  if (!gl && typeof document !== 'undefined') gl = document.createElement('canvas').getContext('webgl2', opts);
+  if (!gl) throw new Error('no WebGL2');
+  if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('WebGL2 without float render targets');
+  const sh = (type, src) => {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('GL shader: ' + gl.getShaderInfoLog(s));
+    return s;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, GL_VS));
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, GL_FS));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error('GL link: ' + gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  gl.bindVertexArray(gl.createVertexArray());
+  const loc = { W: gl.getUniformLocation(prog, 'W'), X: gl.getUniformLocation(prog, 'X'),
+                cols4: gl.getUniformLocation(prog, 'cols4'), G: gl.getUniformLocation(prog, 'G'),
+                WG: gl.getUniformLocation(prog, 'WG') };
+  gl.uniform1i(loc.W, 0); gl.uniform1i(loc.X, 1);
+  const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  const TW = Math.min(4096, maxTex), WG = TW / 4;
+  const tex = (unit) => {
+    const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
+                          [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]])
+      gl.texParameteri(gl.TEXTURE_2D, k, v);
+    return t;
+  };
+  const xTex = new Map();    // cols4 -> RGBA32F input texture (cols4 x 1)
+  const outs = new Map();    // G -> { fbo, w, h, buf }
+  function upload(int8, rows, cols) {
+    if (rows % 4 || cols % 4) throw new Error('matrix sizes must be multiples of 4');
+    const G = rows / 4, cols4 = cols / 4;
+    const w = Math.min(G, WG) * 4, hgt = Math.ceil(G / WG) * cols4;
+    if (w > maxTex || hgt > maxTex || cols4 > maxTex) throw new Error(`matrix ${rows}x${cols} too big for this GPU's textures (${maxTex})`);
+    let data = null;
+    if (int8) {
+      const src = (int8.byteOffset % 4 === 0) ? new Int32Array(int8.buffer, int8.byteOffset, rows * cols4)
+                                              : new Int32Array(int8.slice().buffer);
+      const dst = new Int32Array(w * hgt);
+      for (let g = 0; g < G; g++) {
+        const xb = (g % WG) * 4, yb = Math.floor(g / WG) * cols4;
+        for (let k = 0; k < 4; k++) {
+          const so = (g * 4 + k) * cols4;
+          let d = yb * w + xb + k;
+          for (let j = 0; j < cols4; j++, d += w) dst[d] = src[so + j];
+        }
+      }
+      data = new Int8Array(dst.buffer);
+    }
+    const t = tex(0);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8I, w, hgt, 0, gl.RGBA_INTEGER, gl.BYTE, data);
+    if (!xTex.has(cols4)) {
+      const xt = tex(1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, cols4, 1, 0, gl.RGBA, gl.FLOAT, null);
+      xTex.set(cols4, xt);
+    }
+    if (!outs.has(G)) {
+      const ow = Math.min(G, WG), oh = Math.ceil(G / WG);
+      const ot = tex(2);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, ow, oh, 0, gl.RGBA, gl.FLOAT, null);
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, ot, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('GL float framebuffer incomplete');
+      outs.set(G, { fbo, w: ow, h: oh, buf: new Float32Array(ow * oh * 4) });
+    }
+    const err = gl.getError();
+    if (err) throw new Error('GL upload error ' + err + (err === gl.OUT_OF_MEMORY ? ' (out of GPU memory)' : ''));
+    return { t, G, cols4, rows };
+  }
+  function run(hd, x, y, scales) {
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, xTex.get(hd.cols4));
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, hd.cols4, 1, gl.RGBA, gl.FLOAT, x, 0);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, hd.t);
+    const out = outs.get(hd.G);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
+    gl.viewport(0, 0, out.w, out.h);
+    gl.uniform1i(loc.cols4, hd.cols4); gl.uniform1i(loc.G, hd.G); gl.uniform1i(loc.WG, WG);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.readPixels(0, 0, out.w, out.h, gl.RGBA, gl.FLOAT, out.buf);
+    const b = out.buf;
+    if (scales) for (let r = 0; r < hd.rows; r++) y[r] = b[r] * scales[r];
+    else for (let r = 0; r < hd.rows; r++) y[r] = b[r];
+  }
+  function dispose() {
+    try { const e = gl.getExtension('WEBGL_lose_context'); if (e) e.loseContext(); } catch (e) {}
+  }
+  return { upload, run, dispose, maxTex, renderer: (() => {
+    try { const d = gl.getExtension('WEBGL_debug_renderer_info');
+          return d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER); }
+    catch (e) { return '?'; } })() };
+}
+
+// Which engine this browser gets: WebGPU, else WebGL2, else CPU.
+// ?engine=webgl|cpu in the page URL forces one (for testing).
+let backendPick = null;
+export function pickBackend() {
+  if (!backendPick) {
+    backendPick = (async () => {
+      let forced = '';
+      try { forced = new URLSearchParams(location.search).get('engine') || ''; } catch (e) {}
+      if (['webgpu', 'webgl', 'cpu'].includes(forced)) return forced;
+      if (await hasWebGPU()) return 'webgpu';
+      try { createGL().dispose(); return 'webgl'; } catch (e) { return 'cpu'; }
+    })();
+  }
+  return backendPick;
+}
+
+// probeCpu for the WebGL2 engine: one layer's seven matvecs at this model's
+// sizes on GPU textures (zero weights: same work), best of 2 after a warm-up.
+export async function probeWebGL(d) {
+  const t0 = performance.now();
+  const H = d.hidden, QD = d.heads * d.head_dim, KVD = d.kv_heads * d.head_dim, I = d.intermediate;
+  const shapes = [[QD, H], [KVD, H], [KVD, H], [H, QD], [I, H], [I, H], [H, I]];
+  const gl = createGL();
+  try {
+    let total = 0;
+    const x = new Float32Array(Math.max(H, QD, I)), y = new Float32Array(Math.max(H, QD, I));
+    for (const [rows, cols] of shapes) {
+      const hd = gl.upload(null, rows, cols);
+      const xs = x.subarray(0, cols);
+      gl.run(hd, xs, y, null);                       // warm-up (compiles, allocates)
+      let best = Infinity;
+      for (let i = 0; i < 2; i++) {
+        const t = performance.now(); gl.run(hd, xs, y, null);
+        best = Math.min(best, performance.now() - t);
+      }
+      total += best;
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+    const ios = /iPhone|iPad/.test(ua) ||
+                (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1);
+    // + norms/rope/attention on the CPU, ~15% in the CPU engine's profile
+    return { ms_per_layer: +(total * 1.15).toFixed(2), budget_mb: d.budget_mb || (ios ? 400 : 1500),
+             kind: ios ? 'ios-webgl' : 'desktop-webgl', renderer: gl.renderer,
+             probe_ms: Math.round(performance.now() - t0) };
+  } finally { gl.dispose(); }
+}
+
 export async function createCpuEngine(shardUrl, opts = {}) {
-  const { manifest, bytes } = await loadSlice(shardUrl, opts);
+  let { manifest, bytes } = await loadSlice(shardUrl, opts);
+  const gl = opts.backend === 'webgl' ? createGL() : null;
   const H = manifest.hidden, HD = manifest.head_dim;
   const NH = manifest.heads, NKV = manifest.kv_heads, G = NH / NKV;
   const QD = NH * HD, KVD = NKV * HD, INTER = manifest.intermediate;
@@ -958,13 +1140,20 @@ export async function createCpuEngine(shardUrl, opts = {}) {
   const W = new Map();
   for (const t of manifest.tensors) {
     if (t.quant === 'int8') {
-      W.set(t.key, { w: new Int8Array(bytes.buffer, bytes.byteOffset + t.weight_offset,
-                                      t.rows * t.cols),
-                     s: f32(t.scale_offset, t.rows), rows: t.rows, cols: t.cols });
+      const w8 = new Int8Array(bytes.buffer, bytes.byteOffset + t.weight_offset, t.rows * t.cols);
+      if (gl) {
+        W.set(t.key, { g: gl.upload(w8, t.rows, t.cols), s: f32(t.scale_offset, t.rows).slice(),
+                       rows: t.rows, cols: t.cols });
+        await new Promise((r) => setTimeout(r, 0));   // keep the socket's keepalive going
+      } else {
+        W.set(t.key, { w: w8, s: f32(t.scale_offset, t.rows), rows: t.rows, cols: t.cols });
+      }
     } else {
-      W.set(t.key, { w: f32(t.weight_offset, t.nbytes / 4) });
+      W.set(t.key, { w: gl ? f32(t.weight_offset, t.nbytes / 4).slice() : f32(t.weight_offset, t.nbytes / 4) });
     }
   }
+  // With WebGL the weights now live on the GPU: drop the page's copy of the slice.
+  if (gl) bytes = null;
   const kv = new Map();
   for (let l = manifest.start; l < manifest.end; l++) {
     kv.set(l, { k: new Float32Array(MAX_CTX * KVD), v: new Float32Array(MAX_CTX * KVD) });
@@ -977,7 +1166,8 @@ export async function createCpuEngine(shardUrl, opts = {}) {
   let position = 0;
   const mv = (layer, key, src, dst) => {
     const t = W.get(`${layer}.${key}`);
-    cpuMatvec(t.w, t.s, t.rows, t.cols, src, dst);
+    if (t.g) gl.run(t.g, src, dst, t.s);
+    else cpuMatvec(t.w, t.s, t.rows, t.cols, src, dst);
   };
   function runLayer(l) {
     if (position >= MAX_CTX) throw new Error('context longer than ' + MAX_CTX);
@@ -1020,7 +1210,7 @@ export async function createCpuEngine(shardUrl, opts = {}) {
   }
   const timing = { n: 0, encode: 0, wait: 0 };
   return {
-    kind: 'cpu',
+    kind: gl ? 'webgl' : 'cpu',
     manifest,
     get position() { return position; },
     reset() { position = 0; },
@@ -1038,7 +1228,7 @@ export async function createCpuEngine(shardUrl, opts = {}) {
       return new Float32Array(x);
     },
     timing,
-    adapterInfo: { vendor: 'cpu' },
+    adapterInfo: { vendor: gl ? 'webgl: ' + gl.renderer : 'cpu' },
     features: [],
   };
 }
@@ -1225,8 +1415,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
         }
         if (header.op === 'probe') {
           say('measuring this device for the planner…', 'muted');
-          const r = (await hasWebGPU()) ? await probeDevice(header) : await probeCpu(header);
-          reportDiag(`probe: ${r.ms_per_layer} ms/layer, budget ${r.budget_mb} MB, ${r.kind}, ${r.probe_ms} ms`);
+          const be = await pickBackend();
+          const r = be === 'webgpu' ? await probeDevice(header)
+                  : be === 'webgl' ? await probeWebGL(header) : await probeCpu(header);
+          reportDiag(`probe: ${r.ms_per_layer} ms/layer, budget ${r.budget_mb} MB, ${r.kind}${r.renderer ? ' (' + r.renderer + ')' : ''}, ${r.probe_ms} ms`);
           ws.send(encodeFrame({ op: 'probe', ok: true, id: header.id, ...r }, new Uint8Array(0)));
           return;
         }
@@ -1246,8 +1438,11 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           };
           const keepalive = setInterval(sendProgress, 5000);
           try {
-            const make = (await hasWebGPU()) ? createEngine : createCpuEngine;
-            if (make === createCpuEngine) say('no WebGPU here: running layers on the CPU', 'muted');
+            const be = await pickBackend();
+            if (be !== 'webgpu') say(be === 'webgl' ? 'no WebGPU here: using the GPU through WebGL2'
+                                                    : 'no WebGPU or WebGL2 here: running layers on the CPU', 'muted');
+            const make = be === 'webgpu' ? createEngine
+                       : (url, o) => createCpuEngine(url, { ...o, backend: be });
             engine = await make(
               `${shardUrl}?start=${header.start}&end=${header.end}`,
               { onStatus: say,
@@ -1259,7 +1454,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             clearInterval(keepalive);
           }
           reportDiag(`ready: page open ${(performance.now() / 1000).toFixed(1)} s`);
-          if (engine.kind !== 'cpu') try {
+          if (engine.kind === undefined) try {
             const info = engine.adapterInfo || {};
             const over = await engine.probeOverhead();
             reportDiag(`gpu: empty submit+readback ${over.toFixed(1)} ms (median of 7); ` +
@@ -1267,12 +1462,12 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
                        `features: ${['subgroups', 'shader-f16', 'timestamp-query'].map((f) =>
                          f + '=' + (engine.features.includes(f) ? 'yes' : 'no')).join(' ')}`);
           } catch (e) { reportDiag('gpu probe failed: ' + e.message); }
-          if (engine.kind !== 'cpu') try {
+          if (engine.kind === undefined) try {
             const tune = await engine.tuneMatvec();
             reportDiag('matvec tune: ' + Object.entries(tune).map(([k, v]) =>
               `${k}=${v.pick} (r4 ${v.r4} ms, r8 ${v.r8 ?? 'DISAGREES'} ms, diff ${v.rel_diff})`).join('; '));
           } catch (e) { reportDiag('matvec tune failed: ' + e.message); }
-          if (engine.kind !== 'cpu') try {
+          if (engine.kind === undefined) try {
             const prof = await engine.profileKernels();
             reportDiag('kernel ms per dispatch: ' + Object.entries(prof)
                        .map(([k, v]) => k + '=' + v).join(' '));
