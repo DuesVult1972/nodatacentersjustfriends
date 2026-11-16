@@ -573,7 +573,8 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                phone_layers: int = 0, generate: bool = False,
                prompt: str = "In two sentences, what is a peer-to-peer inference pod?",
                max_tokens: int = 48, rows: int = 1, chat: bool = False,
-               plan: str = "even", mac_max_layers: int = 0) -> int:
+               plan: str = "even", mac_max_layers: int = 0,
+               desktop_budget_mb: int = 0) -> int:
     from .qwen3 import load_config
 
     cfg, _ = load_config(model_path)
@@ -616,7 +617,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
             return 1
         names = list(state.workers)[:workers]
         if plan == "auto":
-            measured, lost = probe_workers(state, names, cfg, token)
+            measured, lost = probe_workers(state, names, cfg, token, desktop_budget_mb)
             if lost:
                 for name in lost:
                     conn = state.workers.pop(name, None)
@@ -818,7 +819,7 @@ def _layer_params(cfg) -> int:
             + cfg.hidden * cfg.intermediate * 3)
 
 
-def probe_workers(state, names, cfg, token):
+def probe_workers(state, names, cfg, token, desktop_budget_mb=0):
     """Ask every device to time one layer of this model; also measure its round
     trip. Returns ({name: {ms_per_layer, budget_mb, round_trip_ms}}, lost)."""
     import time
@@ -833,7 +834,9 @@ def probe_workers(state, names, cfg, token):
             send_frame(state.workers[name].sock,
                        {"op": "probe", "id": 0, "token": token, "hidden": cfg.hidden,
                         "heads": cfg.heads, "kv_heads": cfg.kv_heads,
-                        "head_dim": cfg.head_dim, "intermediate": cfg.intermediate})
+                        "head_dim": cfg.head_dim, "intermediate": cfg.intermediate,
+                        # laptops/desktops: how much of the page's memory may hold layers
+                        "desktop_budget_mb": desktop_budget_mb or None})
             sent[name] = time.perf_counter()
         except lost_errors:
             lost.append(name)

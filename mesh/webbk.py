@@ -328,6 +328,95 @@ ENGINE_JS = r"""
 const NOSLEEP_MP4 = "data:video/mp4;base64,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Z2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0xIDh4OGRjdD0xIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS00IHRocmVhZHM9MiBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTMgYl9weXJhbWlkPTIgYl9hZGFwdD0xIGJfYmlhcz0wIGRpcmVjdD0xIHdlaWdodGI9MSBvcGVuX2dvcD0wIHdlaWdodHA9MiBrZXlpbnQ9MjUwIGtleWludF9taW49MSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMjAAgAAAACNliIQAF85//vfUt8yy7gcitguo96KcjIHuDBlRonyBvXtGzQEYIAcBGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAHAAAADEGaIWxBfOf+2qajQAEYIAcBGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAH";
 // Download (or take from this device's saved copy) one slice and check it
 // against the manifest's SHA-256. Shared by the GPU and CPU engines.
+// Incremental SHA-256 in plain JS. WebCrypto can only hash a whole buffer and
+// copies it first, which put a second full copy of the slice in memory at the
+// worst moment (8B slices: iPhone pages and the Mac mini tab were killed).
+const SHA_K = new Uint32Array([
+  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
+export function sha256Stream() {
+  const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+                             0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+  const W = new Uint32Array(64), tail = new Uint8Array(64);
+  let tailLen = 0, length = 0;
+  function block(buf, off) {
+    for (let i = 0; i < 16; i++) {
+      const j = off + i * 4;
+      W[i] = (buf[j] << 24) | (buf[j + 1] << 16) | (buf[j + 2] << 8) | buf[j + 3];
+    }
+    for (let i = 16; i < 64; i++) {
+      const w15 = W[i - 15], w2 = W[i - 2];
+      const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+      const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) | 0;
+    }
+    let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const t1 = (h + S1 + ((e & f) ^ (~e & g)) + SHA_K[i] + W[i]) | 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const t2 = (S0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+  }
+  return {
+    update(u8) {
+      let i = 0;
+      length += u8.length;
+      if (tailLen) {
+        while (tailLen < 64 && i < u8.length) tail[tailLen++] = u8[i++];
+        if (tailLen < 64) return;
+        block(tail, 0); tailLen = 0;
+      }
+      for (; i + 64 <= u8.length; i += 64) block(u8, i);
+      while (i < u8.length) tail[tailLen++] = u8[i++];
+    },
+    hex() {
+      const bits = length * 8;
+      const pad = new Uint8Array(((tailLen < 56) ? 64 : 128) - tailLen);
+      pad[0] = 0x80;
+      const dv = new DataView(pad.buffer);
+      dv.setUint32(pad.length - 8, Math.floor(bits / 4294967296));
+      dv.setUint32(pad.length - 4, bits >>> 0);
+      this.update(pad);
+      return Array.from(H).map((x) => x.toString(16).padStart(8, '0')).join('');
+    },
+  };
+}
+
+// Read a response body into one preallocated buffer, hashing as it arrives.
+async function readHashed(body, total, onProgress) {
+  const reader = body.getReader();
+  const bytes = new Uint8Array(total);
+  const hash = sha256Stream();
+  let received = 0, sinceYield = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (received + value.byteLength > total) throw new Error('shard larger than its manifest says');
+    bytes.set(value, received);
+    hash.update(value);
+    received += value.byteLength;
+    sinceYield += value.byteLength;
+    if (onProgress) onProgress(received, total);
+    // hashing is CPU work: let the page answer pings and send keepalives
+    if (sinceYield > 32e6) { sinceYield = 0; await new Promise((r) => setTimeout(r, 0)); }
+  }
+  if (received !== total) throw new Error('shard truncated: ' + received + ' of ' + total + ' bytes');
+  return { bytes, sha: hash.hex() };
+}
+
+// Download (or take from this device's saved copy) one slice and check it
+// against the manifest's SHA-256. Shared by the GPU and CPU engines. The page
+// holds the slice ONCE: hashed while it streams in, saved to storage from a tee
+// of the download (not from a copy).
 async function loadSlice(shardUrl, opts = {}) {
   const tLoad = performance.now();
   const metaUrl = shardUrl + (shardUrl.includes('?') ? '&' : '?') + 'meta=1';
@@ -335,9 +424,6 @@ async function loadSlice(shardUrl, opts = {}) {
   if (!metaResp.ok) throw new Error('shard manifest: HTTP ' + metaResp.status);
   const manifest = await metaResp.json();
   const total = manifest.bytes;
-  // Each device keeps its slice in the browser's Cache API, keyed by the slice's
-  // SHA-256, so a reconnect or a host restart does not download it again. Every
-  // slice, cached or fresh, is checked against the manifest's checksum before use.
   const CACHE = 'qwenmesh-shards-v1';
   // Remember when each saved slice was last used; the worker page deletes
   // slices unused for a day (see pruneOldSlices in the page).
@@ -351,72 +437,59 @@ async function loadSlice(shardUrl, opts = {}) {
   const cacheKey = `/shard-cache/${encodeURIComponent(manifest.model)}/` +
                    `${manifest.start}-${manifest.end}/${manifest.sha256}`;
   const say = opts.onStatus || (() => {});
-  const sha256 = async (buf) => Array.from(new Uint8Array(
-      await crypto.subtle.digest('SHA-256', buf)))
-      .map((b) => b.toString(16).padStart(2, '0')).join('');
-  let bytes = null;
   let cache = null;
   try { cache = await caches.open(CACHE); } catch (e) { cache = null; }
   if (cache) {
     try {
       const hit = await cache.match(cacheKey);
       if (hit) {
-        const cached = new Uint8Array(await hit.arrayBuffer());
-        if (cached.byteLength === total && await sha256(cached) === manifest.sha256) {
-          bytes = cached;
+        say('checking saved layers…', 'muted');
+        const got = await readHashed(hit.body, total, null);
+        if (got.sha === manifest.sha256) {
           markUsed(cacheKey);
           say(`using saved layers (${(total / 1e6).toFixed(0)} MB, checksum ok)`, 'ok');
           reportDiag(`layers: saved copy, ${(total / 1e6).toFixed(0)} MB, checksum ok, ${(performance.now() - tLoad).toFixed(0)} ms`);
-        } else {
-          await cache.delete(cacheKey);
-          say('saved layers failed the checksum; downloading again', 'bad');
+          if (opts.onProgress) opts.onProgress(total, total);
+          return { manifest, bytes: got.bytes };
         }
+        await cache.delete(cacheKey);
+        say('saved layers failed the checksum; downloading again', 'bad');
       }
-    } catch (e) { bytes = null; }
-  }
-  if (!bytes) {
-    const resp = await fetch(shardUrl);
-    if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
-    const reader = resp.body.getReader();
-    // Write each chunk straight into one buffer of the known size. Collecting
-    // chunks and joining them held the slice twice, which matters on a phone
-    // (Safari allows a page ~1.5 GB) once slices reach ~400 MB (4B model).
-    bytes = new Uint8Array(total);
-    let received = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (received + value.byteLength > total) {
-        throw new Error('shard larger than its manifest says');
-      }
-      bytes.set(value, received);
-      received += value.byteLength;
-      if (opts.onProgress) opts.onProgress(received, total);
-    }
-    if (received !== total) {
-      throw new Error('shard truncated: ' + received + ' of ' + total + ' bytes');
-    }
-    if (await sha256(bytes) !== manifest.sha256) {
-      throw new Error('downloaded layers failed the checksum');
-    }
-    reportDiag(`layers: downloaded ${(total / 1e6).toFixed(0)} MB + checksum in ${(performance.now() - tLoad).toFixed(0)} ms`);
-    if (cache) {
-      try {
-        // Keep the newest few slices (a device can be handed a different layer
-        // range after a restart); drop the oldest so storage stays bounded.
-        const keys = await cache.keys();
-        for (const key of keys.slice(0, Math.max(0, keys.length - 2))) await cache.delete(key);
-        await cache.put(cacheKey, new Response(bytes,
-                        { headers: { 'Content-Type': 'application/octet-stream' } }));
-        markUsed(cacheKey);
-        say('layers saved on this device for next time', 'ok');
-      } catch (e) {
-        say('could not save layers on this device: ' + e.message, 'muted');
-      }
+    } catch (e) {
+      try { await cache.delete(cacheKey); } catch (e2) {}
     }
   }
+  const resp = await fetch(shardUrl);
+  if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
+  let body = resp.body, saving = null;
+  if (cache) {
+    try {
+      // Keep the newest few slices (a device can be handed a different layer
+      // range after a restart); drop the oldest so storage stays bounded.
+      const keys = await cache.keys();
+      for (const key of keys.slice(0, Math.max(0, keys.length - 2))) await cache.delete(key);
+      const [mine, toCache] = body.tee();
+      body = mine;
+      saving = cache.put(cacheKey, new Response(toCache,
+        { headers: { 'Content-Type': 'application/octet-stream' } }))
+        .then(() => true, (e) => { say('could not save layers on this device: ' + e.message, 'muted'); return false; });
+    } catch (e) { saving = null; }
+  }
+  let got;
+  try {
+    got = await readHashed(body, total, opts.onProgress);
+  } catch (e) {
+    if (cache) { try { await saving; await cache.delete(cacheKey); } catch (e2) {} }
+    throw e;
+  }
+  if (got.sha !== manifest.sha256) {
+    if (cache) { try { await saving; await cache.delete(cacheKey); } catch (e2) {} }
+    throw new Error('downloaded layers failed the checksum');
+  }
+  reportDiag(`layers: downloaded ${(total / 1e6).toFixed(0)} MB + checksum in ${(performance.now() - tLoad).toFixed(0)} ms`);
+  if (saving && await saving) { markUsed(cacheKey); say('layers saved on this device for next time', 'ok'); }
   if (opts.onProgress) opts.onProgress(total, total);
-  return { manifest, bytes };
+  return { manifest, bytes: got.bytes };
 }
 
 export async function createEngine(shardUrl, opts = {}) {
@@ -879,7 +952,7 @@ export async function probeDevice(d) {
     // buffer, checksum, saved copy, GPU upload). Measured 2026-11-16: a 606 MB
     // slice got the page killed at 605/606 MB, twice; 404 MB slices load fine.
     // Safari on iOS allows a page ~1.5 GB, so ~400 MB of layers is the cap.
-    const budgetMb = d.budget_mb || (ios ? 400 : 1500);
+    const budgetMb = d.budget_mb || (ios ? 400 : (d.desktop_budget_mb || 1500));
     return { ms_per_layer: +msPerLayer.toFixed(2), budget_mb: budgetMb,
              kind: ios ? 'ios' : 'desktop', probe_ms: Math.round(performance.now() - t0) };
   } finally {
@@ -1121,7 +1194,7 @@ export async function probeWebGL(d) {
     const ios = /iPhone|iPad/.test(ua) ||
                 (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1);
     // + norms/rope/attention on the CPU, ~15% in the CPU engine's profile
-    return { ms_per_layer: +(total * 1.15).toFixed(2), budget_mb: d.budget_mb || (ios ? 400 : 1500),
+    return { ms_per_layer: +(total * 1.15).toFixed(2), budget_mb: d.budget_mb || (ios ? 400 : (d.desktop_budget_mb || 1500)),
              kind: ios ? 'ios-webgl' : 'desktop-webgl', renderer: gl.renderer,
              probe_ms: Math.round(performance.now() - t0) };
   } finally { gl.dispose(); }
@@ -1263,7 +1336,7 @@ export async function probeCpu(d) {
   const ios = /iPhone|iPad/.test(ua) ||
               (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1);
   // norms, rope, attention, adds: small next to the matvecs at short contexts
-  return { ms_per_layer: +(runs[1] * 1.05).toFixed(2), budget_mb: d.budget_mb || (ios ? 400 : 1500),
+  return { ms_per_layer: +(runs[1] * 1.05).toFixed(2), budget_mb: d.budget_mb || (ios ? 400 : (d.desktop_budget_mb || 1500)),
            kind: ios ? 'ios-cpu' : 'desktop-cpu', probe_ms: Math.round(performance.now() - t0) };
 }
 

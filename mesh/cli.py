@@ -562,6 +562,9 @@ def main(argv=None) -> int:
     host.add_argument("--plan", choices=["even", "auto"], default="even",
                       help="even: --phone-layers split evenly; auto: measure every "
                            "device and place layers to minimise time per token")
+    host.add_argument("--desktop-budget-mb", type=int, default=0,
+                      help="MB of layers a laptop/desktop browser worker may hold "
+                           "(default 1500; ~2500 suits an 8 GB Mac)")
     host.add_argument("--mac-max-layers", type=int, default=0,
                       help="cap on layers this Mac runs under --plan auto (0 = by memory)")
     host.add_argument("--chat", action="store_true",
@@ -629,7 +632,8 @@ def main(argv=None) -> int:
                           workers=args.workers, phone_layers=args.phone_layers,
                           generate=args.generate, prompt=args.prompt,
                           max_tokens=args.max_tokens, rows=args.rows, chat=args.chat,
-                          plan=args.plan, mac_max_layers=args.mac_max_layers)
+                          plan=args.plan, mac_max_layers=args.mac_max_layers,
+                          desktop_budget_mb=args.desktop_budget_mb)
     if args.command == "link":
         from .link import main as link_main
 
