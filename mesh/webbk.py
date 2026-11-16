@@ -1491,6 +1491,8 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           const be = await pickBackend();
           const r = be === 'webgpu' ? await probeDevice(header)
                   : be === 'webgl' ? await probeWebGL(header) : await probeCpu(header);
+          // the host can set a memory limit per kind of device (e.g. ios-webgl)
+          if (header.budgets && header.budgets[r.kind]) r.budget_mb = header.budgets[r.kind];
           reportDiag(`probe: ${r.ms_per_layer} ms/layer, budget ${r.budget_mb} MB, ${r.kind}${r.renderer ? ' (' + r.renderer + ')' : ''}, ${r.probe_ms} ms`);
           ws.send(encodeFrame({ op: 'probe', ok: true, id: header.id, ...r }, new Uint8Array(0)));
           return;
