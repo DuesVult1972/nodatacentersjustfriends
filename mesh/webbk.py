@@ -86,6 +86,60 @@ fn matvec_i8(@builtin(workgroup_id) wg: vec3<u32>,
   if (t == 0u && row < mp.rows) { yout[row] = red[lid.x] * scales[row]; }
 }
 
+// Variant for auto-tuning: 8 rows per workgroup, 16 threads per row, two
+// independent 16-weight loads per iteration. Each device times both variants
+// on its own matrices at load and keeps the faster one per matrix type.
+const MV8_ROWS: u32 = 8u;
+@compute @workgroup_size(128)
+fn matvec_i8_r8(@builtin(workgroup_id) wg: vec3<u32>,
+                @builtin(local_invocation_id) lid: vec3<u32>) {
+  let r = lid.x / 16u;
+  let t = lid.x % 16u;
+  let row = wg.x * MV8_ROWS + r;
+  var a0 = 0.0;
+  var a1 = 0.0;
+  if (row < mp.rows) {
+    let base = row * mp.cols;
+    if ((mp.cols & 15u) == 0u) {
+      let n16 = mp.cols >> 4u;
+      let wbase = base >> 4u;
+      var j = t;
+      loop {
+        if (j >= n16) { break; }
+        let p = w8[wbase + j];
+        let xi = j * 4u;
+        a0 = a0 + dot(i8x4(p.x), xin[xi]) + dot(i8x4(p.y), xin[xi + 1u])
+                + dot(i8x4(p.z), xin[xi + 2u]) + dot(i8x4(p.w), xin[xi + 3u]);
+        let j2 = j + 16u;
+        if (j2 < n16) {
+          let p2 = w8[wbase + j2];
+          let xj = j2 * 4u;
+          a1 = a1 + dot(i8x4(p2.x), xin[xj]) + dot(i8x4(p2.y), xin[xj + 1u])
+                  + dot(i8x4(p2.z), xin[xj + 2u]) + dot(i8x4(p2.w), xin[xj + 3u]);
+        }
+        j = j + 32u;
+      }
+    } else {
+      var k = t;
+      loop {
+        if (k >= mp.cols) { break; }
+        a0 = a0 + w_byte(base + k) * x_at(k);
+        k = k + 16u;
+      }
+    }
+  }
+  red[lid.x] = a0 + a1;
+  workgroupBarrier();
+  var stride = 8u;
+  loop {
+    if (stride == 0u) { break; }
+    if (t < stride) { red[lid.x] = red[lid.x] + red[lid.x + stride]; }
+    workgroupBarrier();
+    stride = stride / 2u;
+  }
+  if (t == 0u && row < mp.rows) { yout[row] = red[lid.x] * scales[row]; }
+}
+
 struct NormParams { n: u32, eps: f32, _pad0: u32, _pad1: u32 };
 @group(0) @binding(0) var<storage, read> nx: array<f32>;
 @group(0) @binding(1) var<storage, read> nw: array<f32>;
@@ -276,6 +330,7 @@ export async function createEngine(shardUrl, opts = {}) {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new Error('no WebGPU adapter');
   const adapterInfo = adapter.info || {};
+  const features = Array.from(adapter.features || []).sort();
   const device = await adapter.requestDevice();
   device.addEventListener('uncapturederror', (e) => {
     console.error('GPU error:', e.error.message);
@@ -369,11 +424,29 @@ export async function createEngine(shardUrl, opts = {}) {
   }
 
   const pipe = {};
-  for (const name of ['matvec_i8', 'rmsnorm', 'qk_norm_rope', 'kv_write', 'attention',
+  for (const name of ['rmsnorm', 'qk_norm_rope', 'kv_write', 'attention',
                       'add_kernel', 'swiglu']) {
     pipe[name] = device.createComputePipeline({ layout: 'auto',
                                                 compute: { module, entryPoint: name } });
   }
+  // Both matvec variants share one explicit layout so a bind group works with
+  // either ('auto' layouts are specific to one pipeline).
+  const ro = { type: 'read-only-storage' };
+  const mvBGL = device.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: ro },
+    { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: ro },
+    { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: ro },
+    { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+    { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+  ] });
+  const mvLayout = device.createPipelineLayout({ bindGroupLayouts: [mvBGL] });
+  for (const name of ['matvec_i8', 'matvec_i8_r8']) {
+    pipe[name] = device.createComputePipeline({ layout: mvLayout,
+                                                compute: { module, entryPoint: name } });
+  }
+  const MV_VARIANTS = { r4: { pl: pipe.matvec_i8, rows: 4 },
+                        r8: { pl: pipe.matvec_i8_r8, rows: 8 } };
+  const mvPick = {};   // matrix key -> variant name, set by tuneMatvec()
 
   const H = manifest.hidden, HD = manifest.head_dim;
   const QD = manifest.heads * HD, KVD = manifest.kv_heads * HD;
@@ -439,7 +512,7 @@ export async function createEngine(shardUrl, opts = {}) {
     const t = gpu.get(`${layer}.${key}`);
     device.queue.writeBuffer(u[layer][key], 0,
       new Uint32Array([t.rows, t.cols, 0, 0]));
-    const bg = device.createBindGroup({ layout: pipe.matvec_i8.getBindGroupLayout(0),
+    const bg = device.createBindGroup({ layout: mvBGL,
       entries: [{binding:0,resource:{buffer:t.w}}, {binding:1,resource:{buffer:t.s}},
                 {binding:2,resource:{buffer:src}}, {binding:3,resource:{buffer:dst}},
                 {binding:4,resource:{buffer:u[layer][key]}}] });
@@ -481,16 +554,22 @@ export async function createEngine(shardUrl, opts = {}) {
 
   let position = 0;
 
+  function mvDispatch(pass, layer, key, src, dst, rows) {
+    const v = MV_VARIANTS[mvPick[key] || 'r4'];
+    pass.setPipeline(v.pl);
+    pass.setBindGroup(0, matvec(layer, key, src, dst));
+    pass.dispatchWorkgroups(Math.ceil(rows / v.rows));
+  }
+
   function runLayer(layer, enc) {
     const pass = enc.beginComputePass();
     // h = rmsnorm(x); q,k,v = W h
     pass.setPipeline(pipe.rmsnorm);
     pass.setBindGroup(0, bindRms(layer, 'in_norm', x, h));
     pass.dispatchWorkgroups(1);
-    pass.setPipeline(pipe.matvec_i8);
-    pass.setBindGroup(0, matvec(layer, 'q', h, q)); pass.dispatchWorkgroups(mvGroups(QD));
-    pass.setBindGroup(0, matvec(layer, 'k', h, k)); pass.dispatchWorkgroups(mvGroups(KVD));
-    pass.setBindGroup(0, matvec(layer, 'v', h, v)); pass.dispatchWorkgroups(mvGroups(KVD));
+    mvDispatch(pass, layer, 'q', h, q, QD);
+    mvDispatch(pass, layer, 'k', h, k, KVD);
+    mvDispatch(pass, layer, 'v', h, v, KVD);
     pass.setPipeline(pipe.qk_norm_rope);
     pass.setBindGroup(0, bindRope(layer, 'q', q, manifest.heads));
     pass.dispatchWorkgroups(manifest.heads);
@@ -504,20 +583,17 @@ export async function createEngine(shardUrl, opts = {}) {
     pass.setPipeline(pipe.attention);
     pass.setBindGroup(0, attnBind(layer));
     pass.dispatchWorkgroups(manifest.kv_heads);
-    pass.setPipeline(pipe.matvec_i8);
-    pass.setBindGroup(0, matvec(layer, 'o', attn, proj)); pass.dispatchWorkgroups(mvGroups(H));
+    mvDispatch(pass, layer, 'o', attn, proj, H);
     pass.setPipeline(pipe.add_kernel);
     pass.setBindGroup(0, addBind(x, proj, tmp)); pass.dispatchWorkgroups(Math.ceil(H / 128));
     pass.setPipeline(pipe.rmsnorm);
     pass.setBindGroup(0, bindRms(layer, 'post_norm', tmp, h));
     pass.dispatchWorkgroups(1);
-    pass.setPipeline(pipe.matvec_i8);
-    pass.setBindGroup(0, matvec(layer, 'gate', h, gate)); pass.dispatchWorkgroups(mvGroups(INTER));
-    pass.setBindGroup(0, matvec(layer, 'up', h, up)); pass.dispatchWorkgroups(mvGroups(INTER));
+    mvDispatch(pass, layer, 'gate', h, gate, INTER);
+    mvDispatch(pass, layer, 'up', h, up, INTER);
     pass.setPipeline(pipe.swiglu);
     pass.setBindGroup(0, swigluBind(gate, up, act)); pass.dispatchWorkgroups(Math.ceil(INTER / 128));
-    pass.setPipeline(pipe.matvec_i8);
-    pass.setBindGroup(0, matvec(layer, 'down', act, proj)); pass.dispatchWorkgroups(mvGroups(H));
+    mvDispatch(pass, layer, 'down', act, proj, H);
     pass.setPipeline(pipe.add_kernel);
     pass.setBindGroup(0, addBind(tmp, proj, x)); pass.dispatchWorkgroups(Math.ceil(H / 128));
     pass.end();
@@ -589,6 +665,64 @@ export async function createEngine(shardUrl, opts = {}) {
     readX() { return x; },
     timing,
     adapterInfo,
+    features,
+    // Per matrix type: run both matvec variants on this device's real weights,
+    // check they agree, keep the faster. Returns {key: {pick, r4, r8, diff}}.
+    async tuneMatvec(reps = 8) {
+      const L = manifest.start;
+      const mats = { q: [h, q, QD], k: [h, k, KVD], o: [attn, proj, H],
+                     gate: [h, gate, INTER], down: [act, proj, H] };
+      const outBuf = device.createBuffer({ size: Math.max(QD, KVD, H, INTER) * 4,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const result = {};
+      // deterministic input so both variants see identical vectors
+      for (const [buf, n] of [[h, H], [attn, QD], [act, INTER]]) {
+        const v = new Float32Array(n);
+        for (let i = 0; i < n; i++) v[i] = Math.sin(i * 0.37) * 0.5;
+        device.queue.writeBuffer(buf, 0, v);
+      }
+      const runOnce = async (variant, key, src, dst, rows, times, readOut) => {
+        const t = performance.now();
+        const e = device.createCommandEncoder();
+        const p = e.beginComputePass();
+        const v = MV_VARIANTS[variant];
+        p.setPipeline(v.pl);
+        p.setBindGroup(0, matvec(L, key, src, dst));
+        for (let i = 0; i < times; i++) p.dispatchWorkgroups(Math.ceil(rows / v.rows));
+        p.end();
+        if (readOut) e.copyBufferToBuffer(dst, 0, outBuf, 0, rows * 4);
+        device.queue.submit([e.finish()]);
+        if (readOut) {
+          await outBuf.mapAsync(GPUMapMode.READ);
+          const out = new Float32Array(outBuf.getMappedRange().slice(0, rows * 4));
+          outBuf.unmap();
+          return out;
+        }
+        await device.queue.onSubmittedWorkDone();
+        return performance.now() - t;
+      };
+      for (const [key, [src, dst, rows]] of Object.entries(mats)) {
+        const a = await runOnce('r4', key, src, dst, rows, 1, true);
+        const b = await runOnce('r8', key, src, dst, rows, 1, true);
+        let maxDiff = 0, maxRef = 1e-6;
+        for (let i = 0; i < rows; i++) {
+          maxDiff = Math.max(maxDiff, Math.abs(a[i] - b[i]));
+          maxRef = Math.max(maxRef, Math.abs(a[i]));
+        }
+        const agree = maxDiff / maxRef < 1e-4;
+        await runOnce('r4', key, src, dst, rows, reps, false);   // warm
+        const t4 = (await runOnce('r4', key, src, dst, rows, reps, false)) / reps;
+        const t8 = agree ? (await runOnce('r8', key, src, dst, rows, reps, false)) / reps : Infinity;
+        const pick = t8 < t4 * 0.95 ? 'r8' : 'r4';
+        mvPick[key] = pick;
+        result[key] = { pick, r4: +t4.toFixed(2), r8: agree ? +t8.toFixed(2) : null,
+                        rel_diff: +(maxDiff / maxRef).toExponential(1) };
+      }
+      mvPick.v = mvPick.k;
+      mvPick.up = mvPick.gate;
+      outBuf.destroy();
+      return result;
+    },
     // Times each kind of GPU job on its own (layer = first layer of this slice),
     // 10 repeats in one pass, minus the empty round trip. Shows which kernel
     // the per-token time actually goes to.
@@ -779,8 +913,15 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             const info = engine.adapterInfo || {};
             const over = await engine.probeOverhead();
             reportDiag(`gpu: empty submit+readback ${over.toFixed(1)} ms (median of 7); ` +
-                       `adapter ${info.vendor || '?'} ${info.architecture || ''} ${info.device || ''}`);
+                       `adapter ${info.vendor || '?'} ${info.architecture || ''} ${info.device || ''}; ` +
+                       `features: ${['subgroups', 'shader-f16', 'timestamp-query'].map((f) =>
+                         f + '=' + (engine.features.includes(f) ? 'yes' : 'no')).join(' ')}`);
           } catch (e) { reportDiag('gpu probe failed: ' + e.message); }
+          try {
+            const tune = await engine.tuneMatvec();
+            reportDiag('matvec tune: ' + Object.entries(tune).map(([k, v]) =>
+              `${k}=${v.pick} (r4 ${v.r4} ms, r8 ${v.r8 ?? 'DISAGREES'} ms, diff ${v.rel_diff})`).join('; '));
+          } catch (e) { reportDiag('matvec tune failed: ' + e.message); }
           try {
             const prof = await engine.profileKernels();
             reportDiag('kernel ms per dispatch: ' + Object.entries(prof)
