@@ -68,6 +68,40 @@ def https_open(host: str, port: int, timeout: float = 2.0) -> bool:
         return False
 
 
+def stable_name() -> str | None:
+    """This Mac's Bonjour name (e.g. butch-mac.local), if it has one."""
+    try:
+        name = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True,
+                              text=True, timeout=3).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return f"{name}.local" if name else None
+
+
+def airdrop(path: Path) -> None:
+    """Open the macOS AirDrop picker with this file; fall back to Finder."""
+    script = (
+        "ObjC.import('AppKit');"
+        f"var url = $.NSURL.fileURLWithPath({json.dumps(str(path))});"
+        "var svc = $.NSSharingService.sharingServiceNamed($.NSSharingServiceNameSendViaAirDrop);"
+        "if (svc.canPerformWithItems([url])) { svc.performWithItems([url]);"
+        " $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(120));"
+        " 'shown' } else { 'unavailable' }"
+    )
+    try:
+        proc = subprocess.Popen(["osascript", "-l", "JavaScript", "-e", script],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            proc.wait(timeout=2)
+            failed = proc.returncode != 0
+        except subprocess.TimeoutExpired:
+            failed = False            # still running: the picker is open
+    except OSError:
+        failed = True
+    if failed:
+        subprocess.run(["open", "-R", str(path)], check=False)
+
+
 def write_webloc(path: Path, url: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as handle:
@@ -98,6 +132,12 @@ def _worker_link(args) -> int:
         return 1
     host = url.split("//")[1].split("/")[0].split(":")[0]
     port = int(url.rsplit(":", 1)[1].split("/")[0])
+    # Prefer the Mac's Bonjour name: the router can hand the Mac a new IP
+    # overnight (it did, .110 -> .106) and a link built on the IP goes dead.
+    name = stable_name()
+    if name and port_open(name, port):
+        url = url.replace(f"//{host}:", f"//{name}:", 1)
+        host = name
     listening = port_open(host, port)
     out = Path(args.out) if args.out else Path.home() / "Desktop" / "Qwen Mesh Worker.webloc"
     write_webloc(out, url)
@@ -118,7 +158,7 @@ def _worker_link(args) -> int:
         print("  Open the link on the device, press 'Start contributing', and accept")
         print("  the certificate warning once. Keep the tab in the foreground.")
     if args.airdrop:
-        subprocess.run(["open", "-R", str(out)], check=False)
+        airdrop(out)
     return 0 if listening else 2
 
 
@@ -190,7 +230,7 @@ def main(argv=None) -> int:
         print("  The web UI has no password: use it on your own network.")
 
     if args.airdrop:
-        subprocess.run(["open", "-R", str(out)], check=False)
+        airdrop(out)
     return 0 if listening else 2
 
 

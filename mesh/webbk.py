@@ -866,9 +866,11 @@ export async function probeDevice(d) {
     const msPerLayer = total * 1.12;
     const ua = navigator.userAgent || '';
     const ios = /iPhone|iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-    // A slice is held once in page memory while it loads and once on the GPU;
-    // Safari on iOS allows a page ~1.5 GB, so ~700 MB of layers is the safe cap.
-    const budgetMb = d.budget_mb || (ios ? 700 : 1500);
+    // At the end of a load the slice briefly exists several times over (page
+    // buffer, checksum, saved copy, GPU upload). Measured 2026-11-16: a 606 MB
+    // slice got the page killed at 605/606 MB, twice; 404 MB slices load fine.
+    // Safari on iOS allows a page ~1.5 GB, so ~400 MB of layers is the cap.
+    const budgetMb = d.budget_mb || (ios ? 400 : 1500);
     return { ms_per_layer: +msPerLayer.toFixed(2), budget_mb: budgetMb,
              kind: ios ? 'ios' : 'desktop', probe_ms: Math.round(performance.now() - t0) };
   } finally {
@@ -943,8 +945,22 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
     let refused = false;
     ws.onclose = () => { say('coordinator closed the connection'); resolve({ closed: true, refused }); };
 
+    // Keep the phone's Wi-Fi radio awake while it is generating. Between tokens
+    // a device idles 200+ ms while the others work; the radio dozes and a frame
+    // that arrives then waits for the next wake-up (hop overhead swung 15-200 ms
+    // while bare pings took ~6.5 ms). A tiny frame every 30 ms, only within 3 s
+    // of real work, keeps it awake.
+    let lastWork = 0;
+    const awake = setInterval(() => {
+      if (ws.readyState === 1 && performance.now() - lastWork < 3000) {
+        try { ws.send(encodeFrame({ op: 'tick' }, new Uint8Array(0))); } catch (e) {}
+      }
+    }, 30);
+    ws.addEventListener('close', () => clearInterval(awake));
+
     let chain = Promise.resolve();
     ws.onmessage = (event) => {
+      lastWork = performance.now();
       chain = chain.then(() => handle(event)).catch((e) => say('handler: ' + e, 'bad'));
     };
 
@@ -962,6 +978,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           say('refused: ' + header.error, 'bad');
           refused = true;
           ws.close();
+          return;
+        }
+        if (header.op === 'ping') {
+          ws.send(encodeFrame({ op: 'ping', ok: true, id: header.id }, new Uint8Array(0)));
           return;
         }
         if (header.op === 'probe') {

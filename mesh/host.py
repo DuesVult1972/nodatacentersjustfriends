@@ -368,6 +368,14 @@ def make_handler(state: HostState):
                 f"Sec-WebSocket-Accept: {accept}\r\n\r\n".encode()
             )
             self.wfile.flush()
+            # Send each frame immediately. Without TCP_NODELAY the last partial
+            # packet of a multi-packet frame waits for the device to ACK the
+            # earlier ones, and phones delay ACKs: tiny pings took ~6.5 ms but
+            # 10 KB activation frames cost 15-160 ms per hop (2026-11-16).
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
             sock = WSSocket(self.connection, "/ws", dict(self.headers.items()))
             dev = (query.get("dev") or [""])[0][:32]
             if dev:
@@ -457,7 +465,7 @@ def make_handler(state: HostState):
                                   "name": stage.name, "model": state.model_id,
                                   "start": start, "end": end, "session": "probe"})
                 reply, _ = recv_frame(sock)
-                while reply.get("op") == "progress":
+                while reply.get("op") in ("progress", "tick"):
                     reply, _ = recv_frame(sock)
                 if not reply.get("ok"):
                     raise RuntimeError(reply.get("error"))
@@ -570,6 +578,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
 
     cfg, _ = load_config(model_path)
     state = HostState(model_path, cfg.hidden, token)
+    _HAVE_REF["have"] = state.have
     state.max_workers = max(1, workers)
     handler = make_handler(state)
     server = ThreadingHTTPServer((host, port), handler)
@@ -601,7 +610,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
     while True:
         print(json.dumps({"event": "waiting_for_workers", "need": workers,
                           "open": worker_url}), flush=True)
-        if not state.wait_for(workers, timeout=600):
+        if not state.wait_for(workers, timeout=3600):
             print(json.dumps({"event": "check_failed", "error": "not enough workers"}),
                   flush=True)
             return 1
@@ -619,8 +628,16 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                 print(json.dumps({"event": "worker_lost_during_load", "workers": lost,
                                   "note": "lost while measuring; waiting"}), flush=True)
                 continue
-            names, ranges, local_start = auto_plan(model_path, cfg, names, measured,
-                                                   mac_max_layers)
+            from .planner import PlanError
+
+            try:
+                names, ranges, local_start = auto_plan(model_path, cfg, names, measured,
+                                                       mac_max_layers)
+            except PlanError as exc:
+                print(json.dumps({"event": "plan_failed", "error": str(exc),
+                                  "hint": "add devices, or raise --mac-max-layers"}),
+                      flush=True)
+                return 1
         else:
             ranges = assign_ranges(names, phone_layers, cfg.layers)
             names = match_saved(names, ranges, state.have, Path(model_path).name)
@@ -825,7 +842,7 @@ def probe_workers(state, names, cfg, token):
             continue
         try:
             reply, _ = recv_frame(state.workers[name].sock)
-            while reply.get("op") == "progress":
+            while reply.get("op") in ("progress", "tick"):
                 reply, _ = recv_frame(state.workers[name].sock)
         except lost_errors:
             lost.append(name)
@@ -835,10 +852,24 @@ def probe_workers(state, names, cfg, token):
                               "error": reply.get("error")}), flush=True)
             lost.append(name)
             continue
-        wall = (time.perf_counter() - sent[name]) * 1000.0
-        # The probes run in parallel, so the wall time also contains other
-        # devices' probes; the device's own probe time is the honest part.
-        rtt = max(1.0, min(wall - float(reply.get("probe_ms", 0)), 50.0))
+        # Round trip: best of 5 tiny pings, one device at a time (the probes
+        # ran in parallel, so their wall time is not a round trip).
+        rtt = None
+        try:
+            pings = []
+            for _ in range(5):
+                begin = time.perf_counter()
+                send_frame(state.workers[name].sock, {"op": "ping", "id": 0, "token": token})
+                pong, _ = recv_frame(state.workers[name].sock)
+                while pong.get("op") in ("progress", "tick"):
+                    pong, _ = recv_frame(state.workers[name].sock)
+                pings.append((time.perf_counter() - begin) * 1000.0)
+            rtt = min(pings)
+        except lost_errors:
+            lost.append(name)
+            continue
+        # + ~2 ms the device spends encoding/submitting its GPU work per pass
+        rtt += 2.0
         measured[name] = {"ms_per_layer": float(reply["ms_per_layer"]),
                           "budget_mb": float(reply.get("budget_mb", 700)),
                           "round_trip_ms": round(rtt, 1), "kind": reply.get("kind")}
@@ -886,6 +917,27 @@ def mac_ms_per_layer(model_path: str, cfg, device: str, dtype) -> float:
     return ms
 
 
+_HAVE_REF: dict = {}
+
+
+def state_have() -> dict:
+    return _HAVE_REF.get("have", {})
+
+
+def match_saved_same_size(names, ranges, have, model_id):
+    out = list(names)
+    for i, (start, end) in enumerate(ranges):
+        want = f"{model_id}:{start}-{end}"
+        if want in have.get(out[i], ()):
+            continue
+        for j in range(len(out)):
+            if j != i and (ranges[j][1] - ranges[j][0]) == (end - start) \
+                    and want in have.get(out[j], ()):
+                out[i], out[j] = out[j], out[i]
+                break
+    return out
+
+
 def mac_layer_budget(cfg, dtype) -> int:
     """Layers the Mac can hold next to the fp32 embed + head, leaving headroom."""
     import subprocess
@@ -917,7 +969,18 @@ def auto_plan(model_path, cfg, order, measured, mac_max_layers=0):
                       int(measured[n]["budget_mb"] * 1e6 // layer_bytes),
                       measured[n]["round_trip_ms"]) for n in order if n in measured]
     plan = plan_latency(devices, cfg.layers, mac_ms, min(mac_cap, cfg.layers))
-    names, ranges, local_start = ranges_from_plan(plan, [d.name for d in devices])
+    order = [d.name for d in devices]
+    names, ranges, local_start = ranges_from_plan(plan, order)
+    # Devices that got the same number of layers can trade ranges: hand each the
+    # range it already has saved so nobody re-downloads (seen 2026-11-16: both
+    # re-downloaded 303 MB because they joined in the other order).
+    names = match_saved_same_size(names, ranges, state_have(), Path(model_path).name)
+    # Fixed per-token cost on the Mac that no placement changes: the fp32 output
+    # head (vocab x hidden) read once per token, estimated from the Mac's own
+    # measured speed on a layer.
+    mac_layer_bytes = _layer_params(cfg) * (2 if dtype == torch.float16 else 4)
+    head_ms = (cfg.vocab * cfg.hidden * 4) / (mac_layer_bytes / max(mac_ms, 1e-3))
+    predicted = plan["ms_per_token"] + head_ms
     print(json.dumps({"event": "plan", "mac_ms_per_layer": round(mac_ms, 2),
                       "mac_max_layers": mac_cap, "mac_layers": plan["mac_layers"],
                       "devices": {d.name: {"layers": plan["layers"][d.name],
@@ -925,7 +988,8 @@ def auto_plan(model_path, cfg, order, measured, mac_max_layers=0):
                                            "max_layers": d.max_layers,
                                            "round_trip_ms": d.round_trip_ms}
                                   for d in devices},
-                      "predicted_ms_per_token": plan["ms_per_token"]}), flush=True)
+                      "head_ms": round(head_ms, 1),
+                      "predicted_ms_per_token": round(predicted, 1)}), flush=True)
     return names, ranges, local_start
 
 
@@ -960,7 +1024,7 @@ def load_workers(state, names, ranges, token, model_id) -> list[str]:
             last_logged = 0.0
             while True:
                 reply, _ = recv_frame(state.workers[name].sock)
-                if reply.get("op") != "progress":
+                if reply.get("op") not in ("progress", "tick"):
                     break
                 import time as _time
                 if _time.time() - last_logged > 15:
@@ -1067,6 +1131,8 @@ class WSStage:
                     self._reader = None
                     self._lost(f"connection closed: {exc}")
                 return
+            if reply.get("op") in ("tick", "progress"):
+                continue               # radio keep-awake / load progress, not replies
             print(json.dumps({"event": "reader_frame", "worker": self.name,
                               "id": reply.get("id"), "op": reply.get("op"),
                               "bytes": len(payload)}), flush=True)
@@ -1110,8 +1176,18 @@ class WSStage:
         rows, hidden = x.shape
         frame = {"op": "forward", "session": session, "start_pos": int(start),
                  "n": int(rows), "hidden": int(hidden)}
-        reply, blob = self._call(frame, x.detach().cpu().numpy().astype("<f4").tobytes())
+        import time as _t
+
+        t0 = _t.perf_counter()
+        payload = x.detach().cpu().numpy().astype("<f4").tobytes()
+        t1 = _t.perf_counter()
+        reply, blob = self._call(frame, payload)
+        t2 = _t.perf_counter()
         self.last_ms = float(reply.get("ms", 0.0))
+        # host-side view of this hop: prep (tensor -> bytes) and call wall time;
+        # wall - device ms = network + framing + page handling
+        self.last_prep_ms = (t1 - t0) * 1000.0
+        self.last_wall_ms = (t2 - t1) * 1000.0
         out = np.frombuffer(blob, dtype="<f4")
         if out.size != rows * hidden:
             raise RuntimeError(f"{self.name}: expected {rows*hidden} values, got {out.size}")
@@ -1125,7 +1201,9 @@ class WSStage:
 
     def stats(self) -> dict:
         return {"name": self.name, "layers": list(self.layers), "transport": "websocket",
-                "last_ms": self.last_ms}
+                "last_ms": self.last_ms,
+                "last_wall_ms": round(getattr(self, "last_wall_ms", 0.0), 2),
+                "last_prep_ms": round(getattr(self, "last_prep_ms", 0.0), 2)}
 
 
 class LocalStage:
@@ -1145,6 +1223,8 @@ class LocalStage:
 
         begin = time.perf_counter()
         out = self.runner.forward(session, start, x)
+        if out.device.type == "mps":      # GPU work is async: time it for real
+            __import__("torch").mps.synchronize()
         self.last_ms = (time.perf_counter() - begin) * 1000.0
         # The Mac's layers may run in fp16; everything after them is fp32.
         return out.float() if out.dtype != __import__("torch").float32 else out
