@@ -51,6 +51,7 @@ WORKER_PAGE = """<!doctype html>
 <p class="muted">Keeps this tab in the foreground. The coordinator sends layer work
 here; nothing else is uploaded.</p>
 <button id="btn" onclick="go()">Start contributing</button>
+<button id="clear" onclick="clearSaved()" style="margin-left:8px;padding:10px 14px;border-radius:9px;border:1px solid #2c3442;background:transparent;color:#e6e9ef;font:inherit">Remove saved layers</button>
 <p class="muted">Starts automatically and reconnects by itself. The button is only a fallback.</p>
 <section id="chat">
 <form id="ask" autocomplete="off">
@@ -88,7 +89,7 @@ function go() {
     if (!dev) { dev = Math.random().toString(36).slice(2, 12); localStorage.setItem('qm_dev', dev); }
   } catch (e) { dev = 'p' + Math.random().toString(36).slice(2, 12); }
   const base = `${scheme}://${location.host}/ws?token=${encodeURIComponent(token)}&name=${name}&dev=${dev}`;
-  savedSlices().then((have) => {
+  pruneOldSlices().then(savedSlices).then((have) => {
   const wsUrl = base + (have.length ? '&have=' + encodeURIComponent(have.join(',')) : '');
   say('connecting' + (have.length ? ' (saved: ' + have.join(', ') + ')' : ''), 'muted');
   workerMain({ shardUrl: '/shard', wsUrl, onStatus: (s, cls) => say(s, cls) })
@@ -105,6 +106,35 @@ function go() {
     });
   });
 }
+// Saved slices unused for a day are deleted when the page opens; the button
+// removes them all. (A page can only clean up while it is open.)
+const SLICE_TTL_MS = 24 * 60 * 60 * 1000;
+async function pruneOldSlices() {
+  try {
+    const cache = await caches.open('qwenmesh-shards-v1');
+    let used = {};
+    try { used = JSON.parse(localStorage.getItem('qm_used') || '{}'); } catch (e) { used = {}; }
+    const now = Date.now();
+    let removed = 0;
+    for (const req of await cache.keys()) {
+      const key = new URL(req.url).pathname;
+      if (!(key in used)) { used[key] = now; continue; }   // saved before ages were kept
+      if (now - used[key] > SLICE_TTL_MS) {
+        await cache.delete(req); delete used[key]; removed += 1;
+      }
+    }
+    try { localStorage.setItem('qm_used', JSON.stringify(used)); } catch (e) {}
+    if (removed) say('removed ' + removed + ' saved slice(s) unused for a day', 'muted');
+  } catch (e) { /* no Cache API here: nothing saved, nothing to prune */ }
+}
+async function clearSaved() {
+  try {
+    await caches.delete('qwenmesh-shards-v1');
+    try { localStorage.removeItem('qm_used'); } catch (e) {}
+    say('all saved layers removed from this device', 'ok');
+  } catch (e) { say('could not remove saved layers: ' + e.message, 'bad'); }
+}
+window.clearSaved = clearSaved;
 // Slices this device already holds ("model:start-end"), so the host can hand it
 // the same layers again instead of making it download someone else's.
 async function savedSlices() {

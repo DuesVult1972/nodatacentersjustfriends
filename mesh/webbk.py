@@ -350,6 +350,15 @@ export async function createEngine(shardUrl, opts = {}) {
   // SHA-256, so a reconnect or a host restart does not download it again. Every
   // slice, cached or fresh, is checked against the manifest's checksum before use.
   const CACHE = 'qwenmesh-shards-v1';
+  // Remember when each saved slice was last used; the worker page deletes
+  // slices unused for a day (see pruneOldSlices in the page).
+  const markUsed = (key) => {
+    try {
+      const used = JSON.parse(localStorage.getItem('qm_used') || '{}');
+      used[key] = Date.now();
+      localStorage.setItem('qm_used', JSON.stringify(used));
+    } catch (e) { /* storage blocked: slices then only age out by the 3-slice cap */ }
+  };
   const cacheKey = `/shard-cache/${encodeURIComponent(manifest.model)}/` +
                    `${manifest.start}-${manifest.end}/${manifest.sha256}`;
   const say = opts.onStatus || (() => {});
@@ -366,6 +375,7 @@ export async function createEngine(shardUrl, opts = {}) {
         const cached = new Uint8Array(await hit.arrayBuffer());
         if (cached.byteLength === total && await sha256(cached) === manifest.sha256) {
           bytes = cached;
+          markUsed(cacheKey);
           say(`using saved layers (${(total / 1e6).toFixed(0)} MB, checksum ok)`, 'ok');
           reportDiag(`layers: saved copy, ${(total / 1e6).toFixed(0)} MB, checksum ok, ${(performance.now() - tLoad).toFixed(0)} ms`);
         } else {
@@ -409,6 +419,7 @@ export async function createEngine(shardUrl, opts = {}) {
         for (const key of keys.slice(0, Math.max(0, keys.length - 2))) await cache.delete(key);
         await cache.put(cacheKey, new Response(bytes,
                         { headers: { 'Content-Type': 'application/octet-stream' } }));
+        markUsed(cacheKey);
         say('layers saved on this device for next time', 'ok');
       } catch (e) {
         say('could not save layers on this device: ' + e.message, 'muted');
