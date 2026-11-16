@@ -325,21 +325,10 @@ fn swiglu(@builtin(global_invocation_id) gid: vec3<u32>) {
 """
 
 ENGINE_JS = r"""
-export async function createEngine(shardUrl, opts = {}) {
-  if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-  if (!adapter) throw new Error('no WebGPU adapter');
-  const adapterInfo = adapter.info || {};
-  const features = Array.from(adapter.features || []).sort();
-  const device = await adapter.requestDevice();
-  device.addEventListener('uncapturederror', (e) => {
-    console.error('GPU error:', e.error.message);
-  });
-  device.lost.then((info) => {
-    console.error('GPU device lost:', info.reason, info.message);
-    if (opts.onStatus) opts.onStatus('GPU device lost: ' + info.reason, 'bad');
-  });
-
+const NOSLEEP_MP4 = "data:video/mp4;base64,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Z2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0xIDh4OGRjdD0xIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS00IHRocmVhZHM9MiBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTMgYl9weXJhbWlkPTIgYl9hZGFwdD0xIGJfYmlhcz0wIGRpcmVjdD0xIHdlaWdodGI9MSBvcGVuX2dvcD0wIHdlaWdodHA9MiBrZXlpbnQ9MjUwIGtleWludF9taW49MSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMjAAgAAAACNliIQAF85//vfUt8yy7gcitguo96KcjIHuDBlRonyBvXtGzQEYIAcBGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAHAAAADEGaIWxBfOf+2qajQAEYIAcBGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAH";
+// Download (or take from this device's saved copy) one slice and check it
+// against the manifest's SHA-256. Shared by the GPU and CPU engines.
+async function loadSlice(shardUrl, opts = {}) {
   const tLoad = performance.now();
   const metaUrl = shardUrl + (shardUrl.includes('?') ? '&' : '?') + 'meta=1';
   const metaResp = await fetch(metaUrl);
@@ -427,6 +416,26 @@ export async function createEngine(shardUrl, opts = {}) {
     }
   }
   if (opts.onProgress) opts.onProgress(total, total);
+  return { manifest, bytes };
+}
+
+export async function createEngine(shardUrl, opts = {}) {
+  if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) throw new Error('no WebGPU adapter');
+  const adapterInfo = adapter.info || {};
+  const features = Array.from(adapter.features || []).sort();
+  const device = await adapter.requestDevice();
+  device.addEventListener('uncapturederror', (e) => {
+    console.error('GPU error:', e.error.message);
+  });
+  device.lost.then((info) => {
+    console.error('GPU device lost:', info.reason, info.message);
+    if (opts.onStatus) opts.onStatus('GPU device lost: ' + info.reason, 'bad');
+  });
+
+  const { manifest, bytes } = await loadSlice(shardUrl, opts);
+  const say = opts.onStatus || (() => {});
   const module = device.createShaderModule({ code: SHADER_SRC });
   const info = await module.getCompilationInfo();
   const shaderErrors = info.messages.filter(m => m.type === 'error');
@@ -878,7 +887,198 @@ export async function probeDevice(d) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// CPU fallback for browsers without WebGPU (iPadOS/iOS < 26, older Safari on
+// Intel Macs). Same interface as createEngine and the same maths as the WGSL
+// kernels above, in plain JS. The int8 weights are read in place from the
+// downloaded slice, so the layers are not copied a second time. Slower than the
+// GPU; the planner measures it (probeCpu) and only uses it when it helps, which
+// is mostly when the cluster is short of memory.
+let gpuCheck = null;
+export function hasWebGPU() {
+  if (!gpuCheck) {
+    gpuCheck = (async () => {
+      try {
+        if (typeof navigator === 'undefined' || !navigator.gpu) return false;
+        return !!(await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }));
+      } catch (e) { return false; }
+    })();
+  }
+  return gpuCheck;
+}
+
+function cpuMatvec(W, s, rows, cols, x, y) {
+  for (let r = 0; r < rows; r++) {
+    const o = r * cols;
+    let a0 = 0, a1 = 0, a2 = 0, a3 = 0, c = 0;
+    for (; c + 3 < cols; c += 4) {
+      a0 += W[o + c] * x[c]; a1 += W[o + c + 1] * x[c + 1];
+      a2 += W[o + c + 2] * x[c + 2]; a3 += W[o + c + 3] * x[c + 3];
+    }
+    for (; c < cols; c++) a0 += W[o + c] * x[c];
+    y[r] = (a0 + a1 + a2 + a3) * s[r];
+  }
+}
+
+function cpuRms(x, w, n, eps, y) {
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += x[i] * x[i];
+  const scale = 1 / Math.sqrt(sum / n + eps);
+  for (let i = 0; i < n; i++) y[i] = x[i] * scale * w[i];
+}
+
+// Per-head RMSNorm, then RoPE (HF rotate_half pairs i, i + hd/2), in place.
+function cpuNormRope(buf, w, heads, hd, position, theta) {
+  const half = hd / 2;
+  for (let hh = 0; hh < heads; hh++) {
+    const base = hh * hd;
+    let sum = 0;
+    for (let i = 0; i < hd; i++) sum += buf[base + i] * buf[base + i];
+    const inv = 1 / Math.sqrt(sum / hd + 1e-6);
+    for (let i = 0; i < half; i++) {
+      const a = buf[base + i] * inv * w[i];
+      const b = buf[base + i + half] * inv * w[i + half];
+      const angle = position * (1 / Math.pow(theta, (i * 2) / hd));
+      const c = Math.cos(angle), sn = Math.sin(angle);
+      buf[base + i] = a * c - b * sn;
+      buf[base + i + half] = b * c + a * sn;
+    }
+  }
+}
+
+export async function createCpuEngine(shardUrl, opts = {}) {
+  const { manifest, bytes } = await loadSlice(shardUrl, opts);
+  const H = manifest.hidden, HD = manifest.head_dim;
+  const NH = manifest.heads, NKV = manifest.kv_heads, G = NH / NKV;
+  const QD = NH * HD, KVD = NKV * HD, INTER = manifest.intermediate;
+  const MAX_CTX = opts.maxCtx || 1024;
+  const f32 = (off, n) => ((bytes.byteOffset + off) % 4 === 0
+    ? new Float32Array(bytes.buffer, bytes.byteOffset + off, n)
+    : new Float32Array(bytes.slice(off, off + n * 4).buffer));
+  const W = new Map();
+  for (const t of manifest.tensors) {
+    if (t.quant === 'int8') {
+      W.set(t.key, { w: new Int8Array(bytes.buffer, bytes.byteOffset + t.weight_offset,
+                                      t.rows * t.cols),
+                     s: f32(t.scale_offset, t.rows), rows: t.rows, cols: t.cols });
+    } else {
+      W.set(t.key, { w: f32(t.weight_offset, t.nbytes / 4) });
+    }
+  }
+  const kv = new Map();
+  for (let l = manifest.start; l < manifest.end; l++) {
+    kv.set(l, { k: new Float32Array(MAX_CTX * KVD), v: new Float32Array(MAX_CTX * KVD) });
+  }
+  const x = new Float32Array(H), h = new Float32Array(H), tmp = new Float32Array(H);
+  const q = new Float32Array(QD), k = new Float32Array(KVD), v = new Float32Array(KVD);
+  const attn = new Float32Array(QD), proj = new Float32Array(H);
+  const gate = new Float32Array(INTER), up = new Float32Array(INTER);
+  const scores = new Float32Array(MAX_CTX);
+  let position = 0;
+  const mv = (layer, key, src, dst) => {
+    const t = W.get(`${layer}.${key}`);
+    cpuMatvec(t.w, t.s, t.rows, t.cols, src, dst);
+  };
+  function runLayer(l) {
+    if (position >= MAX_CTX) throw new Error('context longer than ' + MAX_CTX);
+    cpuRms(x, W.get(`${l}.in_norm`).w, H, manifest.eps, h);
+    mv(l, 'q', h, q); mv(l, 'k', h, k); mv(l, 'v', h, v);
+    cpuNormRope(q, W.get(`${l}.q_norm`).w, NH, HD, position, manifest.rope_theta);
+    cpuNormRope(k, W.get(`${l}.k_norm`).w, NKV, HD, position, manifest.rope_theta);
+    const cache = kv.get(l);
+    cache.k.set(k, position * KVD);
+    cache.v.set(v, position * KVD);
+    const tEnd = position + 1, scale = 1 / Math.sqrt(HD);
+    for (let kh = 0; kh < NKV; kh++) {
+      const kvBase = kh * HD;
+      for (let g = 0; g < G; g++) {
+        const qBase = (kh * G + g) * HD;
+        let mx = -3.4e38;
+        for (let t = 0; t < tEnd; t++) {
+          let d = 0;
+          const kb = t * KVD + kvBase;
+          for (let i = 0; i < HD; i++) d += q[qBase + i] * cache.k[kb + i];
+          scores[t] = d * scale;
+          if (scores[t] > mx) mx = scores[t];
+        }
+        let sum = 0;
+        for (let t = 0; t < tEnd; t++) { scores[t] = Math.exp(scores[t] - mx); sum += scores[t]; }
+        for (let i = 0; i < HD; i++) attn[qBase + i] = 0;
+        for (let t = 0; t < tEnd; t++) {
+          const p = scores[t] / sum, vb = t * KVD + kvBase;
+          for (let i = 0; i < HD; i++) attn[qBase + i] += p * cache.v[vb + i];
+        }
+      }
+    }
+    mv(l, 'o', attn, proj);
+    for (let i = 0; i < H; i++) tmp[i] = x[i] + proj[i];
+    cpuRms(tmp, W.get(`${l}.post_norm`).w, H, manifest.eps, h);
+    mv(l, 'gate', h, gate); mv(l, 'up', h, up);
+    for (let i = 0; i < INTER; i++) { const g = gate[i]; gate[i] = (g / (1 + Math.exp(-g))) * up[i]; }
+    mv(l, 'down', gate, proj);
+    for (let i = 0; i < H; i++) x[i] = tmp[i] + proj[i];
+  }
+  const timing = { n: 0, encode: 0, wait: 0 };
+  return {
+    kind: 'cpu',
+    manifest,
+    get position() { return position; },
+    reset() { position = 0; },
+    truncate(keep) { position = keep; },
+    stats() { return { position, layers: manifest.layers, start: manifest.start,
+                       end: manifest.end, hidden: H }; },
+    async forward(input, startPos) {
+      const t0 = performance.now();
+      position = startPos;
+      x.set(input);
+      for (let l = manifest.start; l < manifest.end; l++) runLayer(l);
+      timing.encode += performance.now() - t0;
+      timing.n += 1;
+      position += 1;
+      return new Float32Array(x);
+    },
+    timing,
+    adapterInfo: { vendor: 'cpu' },
+    features: [],
+  };
+}
+
+// CPU version of probeDevice: times one layer's seven int8 matvecs at this
+// model's sizes (median of 3 after a warm-up that lets the JIT compile).
+export async function probeCpu(d) {
+  const t0 = performance.now();
+  const H = d.hidden, QD = d.heads * d.head_dim, KVD = d.kv_heads * d.head_dim, I = d.intermediate;
+  const shapes = [[QD, H], [KVD, H], [KVD, H], [H, QD], [I, H], [I, H], [H, I]];
+  const maxW = Math.max(...shapes.map(([r, c]) => r * c));
+  const maxV = Math.max(H, QD, I);
+  const w = new Int8Array(maxW);
+  for (let i = 0; i < maxW; i++) w[i] = ((i * 2654435761) >>> 24) - 128;
+  const s = new Float32Array(maxV).fill(0.01);
+  const xin = new Float32Array(maxV), yout = new Float32Array(maxV);
+  for (let i = 0; i < maxV; i++) xin[i] = Math.sin(i * 0.37);
+  cpuMatvec(w, s, 64, H, xin, yout);            // warm-up / JIT
+  const runs = [];
+  for (let rep = 0; rep < 3; rep++) {
+    let total = 0;
+    for (const [rows, cols] of shapes) {
+      const t = performance.now();
+      cpuMatvec(w, s, rows, cols, xin, yout);
+      total += performance.now() - t;
+    }
+    runs.push(total);
+    await new Promise((r) => setTimeout(r, 0));  // let the socket breathe
+  }
+  runs.sort((a, b) => a - b);
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  const ios = /iPhone|iPad/.test(ua) ||
+              (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1);
+  // norms, rope, attention, adds: small next to the matvecs at short contexts
+  return { ms_per_layer: +(runs[1] * 1.05).toFixed(2), budget_mb: d.budget_mb || (ios ? 400 : 1500),
+           kind: ios ? 'ios-cpu' : 'desktop-cpu', probe_ms: Math.round(performance.now() - t0) };
+}
+
 function reportDiag(msg) {
+  if (typeof location === 'undefined') return;   // not a browser page (tests)
   const name = new URLSearchParams(location.search).get('name') || 'device';
   try {
     fetch('/diag/report?msg=' + encodeURIComponent(msg) + '&name=' +
@@ -886,25 +1086,64 @@ function reportDiag(msg) {
   } catch (e) { /* nothing more we can do */ }
 }
 
-async function holdWakeLock(say) {
-  if (!('wakeLock' in navigator)) {
-    say('no wake-lock API: keep this tab open and the screen awake', 'muted');
-    return;
-  }
-  const acquire = async () => {
-    try {
-      await navigator.wakeLock.request('screen');
-      say('screen wake lock held', 'ok');
-    } catch (e) {
-      say('wake lock refused: ' + e.message, 'bad');
+// Keep the screen on while this device contributes: iOS drops a page's
+// connection when the screen locks. Order of attempts:
+//  1. the Screen Wake Lock API (Safari 16.4+), which Safari only grants after a
+//     tap, so it is asked again on every tap and every time the page is visible;
+//  2. where that API is missing or refused (iPadOS 17 and older, some desktop
+//     Safari), a 1 px muted looping video, which keeps iOS from sleeping.
+// A banner asks for one tap until one of them holds.
+let awakeState = null;
+function keepAwake(say) {
+  if (awakeState || typeof document === 'undefined') return;
+  const st = awakeState = { lock: null, video: null, banner: null, said: '' };
+  const tell = (msg, cls) => { if (st.said !== msg) { st.said = msg; say(msg, cls); } };
+  const held = () => (st.lock && !st.lock.released) ||
+                     (st.video && !st.video.paused && document.visibilityState === 'visible');
+  const showBanner = (on) => {
+    if (on && !st.banner) {
+      const b = st.banner = document.createElement('button');
+      b.textContent = 'Tap here to keep this screen on';
+      b.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:9;padding:14px;' +
+        'border:0;border-radius:12px;background:#f5a524;color:#111;font:600 16px -apple-system,system-ui,sans-serif';
+      document.body.appendChild(b);
+    } else if (!on && st.banner) { st.banner.remove(); st.banner = null; }
+  };
+  const startVideo = async () => {
+    if (!st.video) {
+      const v = st.video = document.createElement('video');
+      v.setAttribute('playsinline', ''); v.setAttribute('muted', ''); v.muted = true;
+      v.loop = true; v.src = NOSLEEP_MP4;
+      v.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0.01;pointer-events:none';
+      document.body.appendChild(v);
+    }
+    try { await st.video.play(); return true; } catch (e) { return false; }
+  };
+  const acquire = async (fromTap) => {
+    if (document.visibilityState !== 'visible') return;
+    if ('wakeLock' in navigator && !(st.lock && !st.lock.released)) {
+      try {
+        st.lock = await navigator.wakeLock.request('screen');
+        st.lock.addEventListener('release', () => { if (!held()) showBanner(true); });
+      } catch (e) { st.lock = null; }
+    }
+    if (!(st.lock && !st.lock.released)) await startVideo();
+    if (held()) {
+      showBanner(false);
+      tell(st.lock ? 'screen kept on (wake lock)' : 'screen kept on (video fallback)', 'ok');
+    } else {
+      showBanner(true);
+      tell(fromTap ? 'could not keep the screen on: set Auto-Lock to Never while contributing'
+                   : 'tap the yellow button to keep this screen on', fromTap ? 'bad' : 'muted');
     }
   };
-  await acquire();
+  document.addEventListener('click', () => acquire(true), true);
+  document.addEventListener('touchend', () => acquire(true), true);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') acquire();
-    else say('tab backgrounded: this device is paused until it is visible again',
-             'bad');
+    if (document.visibilityState === 'visible') acquire(false);
+    else say('tab backgrounded: this device is paused until it is visible again', 'bad');
   });
+  acquire(false);
 }
 
 export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
@@ -939,7 +1178,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
 
     ws.onopen = () => {
       say('connected to coordinator');
-      holdWakeLock(say);
+      keepAwake(say);
     };
     ws.onerror = () => { /* close handler reports */ };
     let refused = false;
@@ -986,7 +1225,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
         }
         if (header.op === 'probe') {
           say('measuring this device for the planner…', 'muted');
-          const r = await probeDevice(header);
+          const r = (await hasWebGPU()) ? await probeDevice(header) : await probeCpu(header);
           reportDiag(`probe: ${r.ms_per_layer} ms/layer, budget ${r.budget_mb} MB, ${r.kind}, ${r.probe_ms} ms`);
           ws.send(encodeFrame({ op: 'probe', ok: true, id: header.id, ...r }, new Uint8Array(0)));
           return;
@@ -1007,7 +1246,9 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           };
           const keepalive = setInterval(sendProgress, 5000);
           try {
-            engine = await createEngine(
+            const make = (await hasWebGPU()) ? createEngine : createCpuEngine;
+            if (make === createCpuEngine) say('no WebGPU here: running layers on the CPU', 'muted');
+            engine = await make(
               `${shardUrl}?start=${header.start}&end=${header.end}`,
               { onStatus: say,
                 onProgress: (got, total) => {
@@ -1018,7 +1259,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             clearInterval(keepalive);
           }
           reportDiag(`ready: page open ${(performance.now() / 1000).toFixed(1)} s`);
-          try {
+          if (engine.kind !== 'cpu') try {
             const info = engine.adapterInfo || {};
             const over = await engine.probeOverhead();
             reportDiag(`gpu: empty submit+readback ${over.toFixed(1)} ms (median of 7); ` +
@@ -1026,19 +1267,19 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
                        `features: ${['subgroups', 'shader-f16', 'timestamp-query'].map((f) =>
                          f + '=' + (engine.features.includes(f) ? 'yes' : 'no')).join(' ')}`);
           } catch (e) { reportDiag('gpu probe failed: ' + e.message); }
-          try {
+          if (engine.kind !== 'cpu') try {
             const tune = await engine.tuneMatvec();
             reportDiag('matvec tune: ' + Object.entries(tune).map(([k, v]) =>
               `${k}=${v.pick} (r4 ${v.r4} ms, r8 ${v.r8 ?? 'DISAGREES'} ms, diff ${v.rel_diff})`).join('; '));
           } catch (e) { reportDiag('matvec tune failed: ' + e.message); }
-          try {
+          if (engine.kind !== 'cpu') try {
             const prof = await engine.profileKernels();
             reportDiag('kernel ms per dispatch: ' + Object.entries(prof)
                        .map(([k, v]) => k + '=' + v).join(' '));
           } catch (e) { reportDiag('kernel profile failed: ' + e.message); }
           ws.send(encodeFrame({ op: 'hello', ok: true, id: header.id, model: header.model,
                                 start: header.start, end: header.end,
-                                device: 'webgpu', hidden: engine.manifest.hidden,
+                                device: engine.kind || 'webgpu', hidden: engine.manifest.hidden,
                                 layers: engine.manifest.layers }, new Uint8Array(0)));
           return;
         }

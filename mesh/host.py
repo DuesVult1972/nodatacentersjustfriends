@@ -848,9 +848,15 @@ def probe_workers(state, names, cfg, token):
             lost.append(name)
             continue
         if not reply.get("ok"):
+            # The device is connected but can't compute (e.g. no WebGPU in this
+            # browser). Keep it as a standby with no memory so the planner gives
+            # it 0 layers; dropping it would just make it reconnect and fail
+            # again forever.
             print(json.dumps({"event": "probe_failed", "name": name,
-                              "error": reply.get("error")}), flush=True)
-            lost.append(name)
+                              "error": reply.get("error"),
+                              "note": "kept as standby, 0 layers"}), flush=True)
+            measured[name] = {"ms_per_layer": 1e6, "budget_mb": 0.0,
+                              "round_trip_ms": 0.0, "kind": "no-gpu"}
             continue
         # Round trip: best of 5 tiny pings, one device at a time (the probes
         # ran in parallel, so their wall time is not a round trip).
