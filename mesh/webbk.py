@@ -805,6 +805,77 @@ export async function createEngine(shardUrl, opts = {}) {
 // alive while it contributes; it must be re-acquired after a visibility change.
 // A second, HTTP-based channel for the page's own failures. If a WebSocket send
 // dies there is no way to report it over that same socket, so errors go here.
+// Speed + memory probe for the placement planner, run BEFORE layers are
+// assigned: times one layer's seven int8 matvecs at this model's sizes on random
+// weights (no download needed) with both kernel variants, and reports the
+// layer budget this device can hold.
+export async function probeDevice(d) {
+  const t0 = performance.now();
+  if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) throw new Error('no WebGPU adapter');
+  const device = await adapter.requestDevice();
+  try {
+    const module = device.createShaderModule({ code: SHADER_SRC });
+    const ro = { type: 'read-only-storage' };
+    const bgl = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: ro },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: ro },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: ro },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+    ] });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+    const variants = [['matvec_i8', 4], ['matvec_i8_r8', 8]].map(([entryPoint, rows]) =>
+      ({ rows, pl: device.createComputePipeline({ layout, compute: { module, entryPoint } }) }));
+    const H = d.hidden, QD = d.heads * d.head_dim, KVD = d.kv_heads * d.head_dim, I = d.intermediate;
+    const shapes = [[QD, H], [KVD, H], [KVD, H], [H, QD], [I, H], [I, H], [H, I]];
+    const maxW = Math.max(...shapes.map(([r, c]) => r * c));
+    const maxV = Math.max(H, QD, I);
+    const S = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+    const w = device.createBuffer({ size: Math.ceil(maxW / 16) * 16, usage: S });
+    const sc = device.createBuffer({ size: maxV * 4, usage: S });
+    const xin = device.createBuffer({ size: maxV * 4, usage: S });
+    const yout = device.createBuffer({ size: maxV * 4, usage: S });
+    const un = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const bg = device.createBindGroup({ layout: bgl, entries: [
+      { binding: 0, resource: { buffer: w } }, { binding: 1, resource: { buffer: sc } },
+      { binding: 2, resource: { buffer: xin } }, { binding: 3, resource: { buffer: yout } },
+      { binding: 4, resource: { buffer: un } }] });
+    const reps = 6;
+    let total = 0;
+    for (const [rows, cols] of shapes) {
+      device.queue.writeBuffer(un, 0, new Uint32Array([rows, cols, 0, 0]));
+      let best = Infinity;
+      for (const v of variants) {
+        for (let pass = 0; pass < 2; pass++) {          // first pass warms up
+          const t = performance.now();
+          const e = device.createCommandEncoder();
+          const p = e.beginComputePass();
+          p.setPipeline(v.pl); p.setBindGroup(0, bg);
+          for (let i = 0; i < reps; i++) p.dispatchWorkgroups(Math.ceil(rows / v.rows));
+          p.end();
+          device.queue.submit([e.finish()]);
+          await device.queue.onSubmittedWorkDone();
+          if (pass === 1) best = Math.min(best, (performance.now() - t) / reps);
+        }
+      }
+      total += best;
+    }
+    // norms, rope, attention, adds: ~12% on top of the matvecs in our profiles
+    const msPerLayer = total * 1.12;
+    const ua = navigator.userAgent || '';
+    const ios = /iPhone|iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    // A slice is held once in page memory while it loads and once on the GPU;
+    // Safari on iOS allows a page ~1.5 GB, so ~700 MB of layers is the safe cap.
+    const budgetMb = d.budget_mb || (ios ? 700 : 1500);
+    return { ms_per_layer: +msPerLayer.toFixed(2), budget_mb: budgetMb,
+             kind: ios ? 'ios' : 'desktop', probe_ms: Math.round(performance.now() - t0) };
+  } finally {
+    device.destroy();
+  }
+}
+
 function reportDiag(msg) {
   const name = new URLSearchParams(location.search).get('name') || 'device';
   try {
@@ -891,6 +962,13 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           say('refused: ' + header.error, 'bad');
           refused = true;
           ws.close();
+          return;
+        }
+        if (header.op === 'probe') {
+          say('measuring this device for the planner…', 'muted');
+          const r = await probeDevice(header);
+          reportDiag(`probe: ${r.ms_per_layer} ms/layer, budget ${r.budget_mb} MB, ${r.kind}, ${r.probe_ms} ms`);
+          ws.send(encodeFrame({ op: 'probe', ok: true, id: header.id, ...r }, new Uint8Array(0)));
           return;
         }
         if (header.op === 'hello') {

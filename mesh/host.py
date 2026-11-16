@@ -564,7 +564,8 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                port: int, tls: bool, check: bool, workers: int = 1,
                phone_layers: int = 0, generate: bool = False,
                prompt: str = "In two sentences, what is a peer-to-peer inference pod?",
-               max_tokens: int = 48, rows: int = 1, chat: bool = False) -> int:
+               max_tokens: int = 48, rows: int = 1, chat: bool = False,
+               plan: str = "even", mac_max_layers: int = 0) -> int:
     from .qwen3 import load_config
 
     cfg, _ = load_config(model_path)
@@ -605,9 +606,25 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                   flush=True)
             return 1
         names = list(state.workers)[:workers]
-        ranges = assign_ranges(names, phone_layers, cfg.layers)
-        names = match_saved(names, ranges, state.have, Path(model_path).name)
-        local_start = ranges[-1][1] if ranges else 0
+        if plan == "auto":
+            measured, lost = probe_workers(state, names, cfg, token)
+            if lost:
+                for name in lost:
+                    conn = state.workers.pop(name, None)
+                    try:
+                        if conn is not None:
+                            conn.sock.close()
+                    except OSError:
+                        pass
+                print(json.dumps({"event": "worker_lost_during_load", "workers": lost,
+                                  "note": "lost while measuring; waiting"}), flush=True)
+                continue
+            names, ranges, local_start = auto_plan(model_path, cfg, names, measured,
+                                                   mac_max_layers)
+        else:
+            ranges = assign_ranges(names, phone_layers, cfg.layers)
+            names = match_saved(names, ranges, state.have, Path(model_path).name)
+            local_start = ranges[-1][1] if ranges else 0
         if local_start >= cfg.layers:
             print(json.dumps({"event": "check_failed",
                               "error": "the phones would run every layer; reduce "
@@ -776,6 +793,140 @@ def _token_timing(result) -> dict:
             "compute_ms": round(compute, 1), "network_and_overhead_ms": round(wall - compute, 1),
             "tok_per_s": round(1000.0 / wall, 1) if wall else None,
             "prefill_ms": round(result.prefill_ms, 1)}
+
+
+def _layer_params(cfg) -> int:
+    return (cfg.hidden * (cfg.heads * cfg.head_dim) * 2
+            + cfg.hidden * (cfg.kv_heads * cfg.head_dim) * 2
+            + cfg.hidden * cfg.intermediate * 3)
+
+
+def probe_workers(state, names, cfg, token):
+    """Ask every device to time one layer of this model; also measure its round
+    trip. Returns ({name: {ms_per_layer, budget_mb, round_trip_ms}}, lost)."""
+    import time
+
+    from .protocol import ProtocolError, recv_frame, send_frame
+    from .wsproto import WSError
+
+    lost_errors = (OSError, ConnectionError, ProtocolError, WSError, ValueError)
+    sent, measured, lost = {}, {}, []
+    for name in names:
+        try:
+            send_frame(state.workers[name].sock,
+                       {"op": "probe", "id": 0, "token": token, "hidden": cfg.hidden,
+                        "heads": cfg.heads, "kv_heads": cfg.kv_heads,
+                        "head_dim": cfg.head_dim, "intermediate": cfg.intermediate})
+            sent[name] = time.perf_counter()
+        except lost_errors:
+            lost.append(name)
+    for name in names:
+        if name in lost:
+            continue
+        try:
+            reply, _ = recv_frame(state.workers[name].sock)
+            while reply.get("op") == "progress":
+                reply, _ = recv_frame(state.workers[name].sock)
+        except lost_errors:
+            lost.append(name)
+            continue
+        if not reply.get("ok"):
+            print(json.dumps({"event": "probe_failed", "name": name,
+                              "error": reply.get("error")}), flush=True)
+            lost.append(name)
+            continue
+        wall = (time.perf_counter() - sent[name]) * 1000.0
+        # The probes run in parallel, so the wall time also contains other
+        # devices' probes; the device's own probe time is the honest part.
+        rtt = max(1.0, min(wall - float(reply.get("probe_ms", 0)), 50.0))
+        measured[name] = {"ms_per_layer": float(reply["ms_per_layer"]),
+                          "budget_mb": float(reply.get("budget_mb", 700)),
+                          "round_trip_ms": round(rtt, 1), "kind": reply.get("kind")}
+        print(json.dumps({"event": "device_measured", "name": name, **measured[name]}),
+              flush=True)
+    return measured, lost
+
+
+_MAC_MS_CACHE: dict = {}
+
+
+def mac_ms_per_layer(model_path: str, cfg, device: str, dtype) -> float:
+    """Time two of the model's layers on this Mac (once per model/dtype)."""
+    import time
+
+    import torch
+
+    key = (model_path, device, str(dtype))
+    if key in _MAC_MS_CACHE:
+        return _MAC_MS_CACHE[key]
+    from .gpucheck import dequantized_blocks
+    from .qwen3 import BlockRunner
+
+    blocks = dequantized_blocks(model_path, 0, 2, dtype=dtype, device=device)
+    runner = BlockRunner(cfg, blocks, 0, device=device, dtype=dtype)
+    del blocks
+    x = torch.randn(1, cfg.hidden)
+    sync = torch.mps.synchronize if device == "mps" else (lambda: None)
+    for i in range(4):                     # warm up: first runs compile GPU kernels
+        runner.forward("probe", i, x)
+    sync()
+    runner.reset("probe")
+    times = []
+    for i in range(9):                     # median of individually timed passes
+        begin = time.perf_counter()
+        runner.forward("probe", i, x)
+        sync()
+        times.append((time.perf_counter() - begin) * 1000.0 / 2)
+    ms = sorted(times)[len(times) // 2]
+    runner.reset("probe")
+    del runner
+    if device == "mps":
+        torch.mps.empty_cache()
+    _MAC_MS_CACHE[key] = ms
+    return ms
+
+
+def mac_layer_budget(cfg, dtype) -> int:
+    """Layers the Mac can hold next to the fp32 embed + head, leaving headroom."""
+    import subprocess
+
+    import torch
+
+    total = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True,
+                               text=True).stdout.strip() or 16 * 1024 ** 3)
+    edges = cfg.vocab * cfg.hidden * 4 * 2
+    per_layer = _layer_params(cfg) * (2 if dtype == torch.float16 else 4)
+    room = total * 0.72 - edges - 1024 ** 3
+    return max(1, int(room // per_layer))
+
+
+def auto_plan(model_path, cfg, order, measured, mac_max_layers=0):
+    """Speed-aware placement (see mesh.planner). Returns (names, ranges, local_start)."""
+    import torch
+
+    from .planner import Device, plan_latency, ranges_from_plan
+
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    dtype = mac_dtype(cfg, cfg.layers, device)
+    mac_ms = mac_ms_per_layer(model_path, cfg, device, dtype)
+    mac_cap = mac_max_layers or mac_layer_budget(cfg, dtype)
+    layer_bytes = _layer_params(cfg) + 4 * (cfg.heads * cfg.head_dim * 2 + cfg.hidden * 2
+                                            + cfg.kv_heads * cfg.head_dim * 2
+                                            + cfg.intermediate * 2)
+    devices = [Device(n, measured[n]["ms_per_layer"],
+                      int(measured[n]["budget_mb"] * 1e6 // layer_bytes),
+                      measured[n]["round_trip_ms"]) for n in order if n in measured]
+    plan = plan_latency(devices, cfg.layers, mac_ms, min(mac_cap, cfg.layers))
+    names, ranges, local_start = ranges_from_plan(plan, [d.name for d in devices])
+    print(json.dumps({"event": "plan", "mac_ms_per_layer": round(mac_ms, 2),
+                      "mac_max_layers": mac_cap, "mac_layers": plan["mac_layers"],
+                      "devices": {d.name: {"layers": plan["layers"][d.name],
+                                           "ms_per_layer": d.ms_per_layer,
+                                           "max_layers": d.max_layers,
+                                           "round_trip_ms": d.round_trip_ms}
+                                  for d in devices},
+                      "predicted_ms_per_token": plan["ms_per_token"]}), flush=True)
+    return names, ranges, local_start
 
 
 def load_workers(state, names, ranges, token, model_id) -> list[str]:
