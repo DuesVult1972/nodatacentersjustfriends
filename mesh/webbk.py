@@ -1440,8 +1440,9 @@ function keepAwake(say) {
   if (awakeState || typeof document === 'undefined') return;
   const st = awakeState = { lock: null, video: null, banner: null, said: '' };
   const tell = (msg, cls) => { if (st.said !== msg) { st.said = msg; say(msg, cls); } };
-  const held = () => (st.lock && !st.lock.released) ||
-                     (st.video && !st.video.paused && document.visibilityState === 'visible');
+  // Only a real wake lock counts: the hidden video did not keep iPhones awake
+  // (11-17, a phone slept with it playing). The video still runs, harmlessly.
+  const held = () => !!(st.lock && !st.lock.released);
   const showBanner = (on) => {
     if (on && !st.banner) {
       const b = st.banner = document.createElement('button');
@@ -1481,7 +1482,7 @@ function keepAwake(say) {
     } else {
       showBanner(true);
       tell(fromTap ? 'could not keep the screen on: set Auto-Lock to Never while contributing'
-                   : 'tap the yellow button to keep this screen on', fromTap ? 'bad' : 'muted');
+                   : 'tap the yellow button once to keep this screen on', fromTap ? 'bad' : 'muted');
     }
   };
   document.addEventListener('click', () => acquire(true), true);
@@ -1606,9 +1607,16 @@ export function startWorkerPage({ say, reload, onState }) {
     } catch (e) { fails = 0; }
     const delay = Math.min(60000, fails < 3 ? PAGE_RETRY_MS : PAGE_RETRY_MS * 2 ** (fails - 2));
     if (fails >= 3) say('failed ' + fails + ' times in a row; next try in ' + Math.round(delay / 1000) + ' s', 'bad');
+    // When the host is back: same code -> just reconnect (a reload would drop
+    // the screen wake lock, which iOS only grants after a tap); new code ->
+    // reload to get it.
     setTimeout(function check() {
       fetch('/status', { cache: 'no-store' })
-        .then((r) => { if (r.ok) reload(); else throw new Error(); })
+        .then((r) => { if (!r.ok) throw new Error(); return r.json(); })
+        .then((s) => {
+          if (s.code && typeof CODE_VERSION !== 'undefined' && s.code === CODE_VERSION) go();
+          else reload();
+        })
         .catch(() => setTimeout(check, PAGE_RETRY_MS));
     }, delay);
   }
@@ -1654,6 +1662,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
     let refused = false;
     ws.onclose = () => {
       try { localStorage.removeItem('qm_loading'); } catch (e) {}   // not a crash
+      if (engine && engine.dispose) { try { engine.dispose(); } catch (e) {} engine = null; }
       say('coordinator closed the connection'); resolve({ closed: true, refused });
     };
 

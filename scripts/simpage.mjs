@@ -59,6 +59,7 @@ globalThis.WebSocket = class SimSocket extends RealWS {
   constructor(u) {
     super(u);
     sock = this;
+    deaf = false;            // a new connection is a fresh one
     this.addEventListener('message', (ev) => {
       try {
         const { header } = parse(ev.data);

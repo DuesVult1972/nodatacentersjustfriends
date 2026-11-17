@@ -206,6 +206,28 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
     return x * cos.unsqueeze(1) + rotated * sin.unsqueeze(1)
 
 
+class Int8Weight:
+    """A projection kept as int8 values + one scale per output column ([in, out],
+    the layout BlockRunner multiplies by). Half the memory of float16; the
+    product is (x @ int8) * scale, the same int8 model the browsers run."""
+
+    def __init__(self, q: torch.Tensor, scale: torch.Tensor):
+        self.q = q            # int8 [in, out]
+        self.scale = scale    # [out], compute dtype
+
+    def mm(self, x: torch.Tensor) -> torch.Tensor:
+        return (x @ self.q.to(x.dtype)) * self.scale
+
+    def to(self, device=None, dtype=None):
+        """Same interface as a tensor: the int8 values stay int8."""
+        return Int8Weight(self.q.to(device=device),
+                          self.scale.to(device=device, dtype=dtype or self.scale.dtype))
+
+
+def _mm(x: torch.Tensor, w) -> torch.Tensor:
+    return w.mm(x) if isinstance(w, Int8Weight) else x @ w
+
+
 class BlockRunner:
     """Holds a contiguous range of complete Qwen3 blocks plus per-session KV."""
 
@@ -292,9 +314,9 @@ class BlockRunner:
 
         for index, w in enumerate(self.blocks):
             y = rms_norm(x, w["in_norm"], cfg.eps)
-            q = (y @ w["q"]).reshape(n, cfg.heads, hd)
-            k = (y @ w["k"]).reshape(n, cfg.kv_heads, hd)
-            v = (y @ w["v"]).reshape(n, cfg.kv_heads, hd)
+            q = _mm(y, w["q"]).reshape(n, cfg.heads, hd)
+            k = _mm(y, w["k"]).reshape(n, cfg.kv_heads, hd)
+            v = _mm(y, w["v"]).reshape(n, cfg.kv_heads, hd)
             q = apply_rope(rms_norm(q, w["q_norm"], cfg.eps), cos, sin)
             k = apply_rope(rms_norm(k, w["k_norm"], cfg.eps), cos, sin)
 
@@ -309,12 +331,12 @@ class BlockRunner:
             scores = scores + mask[:, None, None, :]
             probs = torch.softmax(scores.float(), dim=-1).to(self.dtype)
             att = torch.einsum("nkgt,ktd->nkgd", probs, vs).reshape(n, cfg.heads * hd)
-            x = x + att @ w["o"]
+            x = x + _mm(att, w["o"])
 
             y = rms_norm(x, w["post_norm"], cfg.eps)
-            gate = y @ w["gate"]
-            up = y @ w["up"]
-            x = x + (F.silu(gate) * up) @ w["down"]
+            gate = _mm(y, w["gate"])
+            up = _mm(y, w["up"])
+            x = x + _mm(F.silu(gate) * up, w["down"])
 
         self.layers_executed += len(self.blocks)
         self.layer_tokens += len(self.blocks) * n

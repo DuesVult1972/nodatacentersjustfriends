@@ -576,6 +576,9 @@ def main(argv=None) -> int:
                       help="--plan auto: wait this long after the last device joins before planning")
     host.add_argument("--load-idle", type=float, default=45.0,
                       help="--plan auto: a device silent this long while loading is dropped")
+    host.add_argument("--mac-int8", action="store_true",
+                      help="layers beyond what fits in float16 are kept as int8 (half the "
+                           "memory, ~2x slower each); the rest stay float16")
     host.add_argument("--mac-max-layers", type=int, default=0,
                       help="cap on layers this Mac runs under --plan auto (0 = by memory)")
     host.add_argument("--chat", action="store_true",
@@ -646,7 +649,8 @@ def main(argv=None) -> int:
                           plan=args.plan, mac_max_layers=args.mac_max_layers,
                           desktop_budget_mb=args.desktop_budget_mb,
                           budgets={k: int(v) for k, v in (b.split("=", 1) for b in args.budget)},
-                          grace=args.grace, settle=args.settle, load_idle=args.load_idle)
+                          grace=args.grace, settle=args.settle, load_idle=args.load_idle,
+                          mac_int8=args.mac_int8)
     if args.command == "link":
         from .link import main as link_main
 

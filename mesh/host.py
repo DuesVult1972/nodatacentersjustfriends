@@ -209,6 +209,16 @@ class HostState:
         return True
 
 
+def code_version() -> str:
+    """Hash of the page + engine code: pages redial when it is unchanged and
+    reload only when it changed (a reload drops the screen wake lock)."""
+    import hashlib
+
+    from .webbk import ENGINE_JS, SHADER
+
+    return hashlib.sha1((SHADER + ENGINE_JS + WORKER_PAGE).encode()).hexdigest()[:12]
+
+
 def make_handler(state: HostState):
     from .webbk import ENGINE_JS, SHADER
 
@@ -233,7 +243,7 @@ def make_handler(state: HostState):
             if route == "/status":
                 stages = ([{"name": st.name, "layers": list(st.layers)}
                            for st in state.pipeline.stages] if state.pipeline else [])
-                info = {"model": state.model_id, "peers": stages}
+                info = {"model": state.model_id, "peers": stages, "code": code_version()}
                 if state.fleet is not None:
                     info.update(state.fleet.summary())
                 body = json.dumps(info).encode()
@@ -252,7 +262,8 @@ def make_handler(state: HostState):
                 self._send(200, WORKER_PAGE.encode(), "text/html; charset=utf-8")
                 return
             if route == "/shader.js":
-                body = "window.SHADER_SRC = " + json.dumps(SHADER) + ";\n" + ENGINE_JS
+                body = ("window.SHADER_SRC = " + json.dumps(SHADER) + ";\n"
+                        + f"const CODE_VERSION = {json.dumps(code_version())};\n" + ENGINE_JS)
                 self._send(200, body.encode(), "text/javascript; charset=utf-8")
                 return
             if route == "/shard":
@@ -520,10 +531,12 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                max_tokens: int = 48, rows: int = 1, chat: bool = False,
                plan: str = "even", mac_max_layers: int = 0,
                desktop_budget_mb: int = 0, budgets: dict | None = None,
-               grace: float = 30.0, settle: float = 3.0, load_idle: float = 45.0) -> int:
+               grace: float = 30.0, settle: float = 3.0, load_idle: float = 45.0,
+               mac_int8: bool = False) -> int:
     from .qwen3 import load_config
 
     cfg, _ = load_config(model_path)
+    MAC_WEIGHTS["int8"] = bool(mac_int8)
     state = HostState(model_path, cfg.hidden, token)
     _HAVE_REF["have"] = state.have
     state.max_workers = max(1, workers)
@@ -853,6 +866,25 @@ def probe_workers(state, names, cfg, token, desktop_budget_mb=0, budgets=None):
 _MAC_MS_CACHE: dict = {}
 
 
+# --mac-int8: layers beyond what fits in float16 are kept as int8 (half the
+# memory, ~2x slower per layer); the rest stay float16 at full speed. Set once
+# by serve_host.
+MAC_WEIGHTS = {"int8": False}
+
+
+def mac_int8_count(cfg, layers: int, dtype) -> int:
+    """How many of the Mac's `layers` must be int8 so the share fits memory."""
+    if not MAC_WEIGHTS["int8"]:
+        return 0
+    MAC_WEIGHTS["int8"] = False
+    try:
+        fp16_fit = mac_layer_budget(cfg, dtype)
+    finally:
+        MAC_WEIGHTS["int8"] = True
+    # (layers - k) float16 + k int8 (half size) <= fp16_fit float16 layers
+    return max(0, min(layers, 2 * (layers - fp16_fit)))
+
+
 def mac_ms_per_layer(model_path: str, cfg, device: str, dtype) -> float:
     """Time two of the model's layers on this Mac (once per model/dtype)."""
     import time
@@ -922,7 +954,8 @@ def mac_layer_budget(cfg, dtype) -> int:
     # block the logits are computed from (see Coordinator.logits)
     tied = getattr(cfg, "tie_embeddings", False)
     edges = cfg.vocab * cfg.hidden * 2 * (1 if tied else 2) + cfg.hidden * 16384 * 4
-    per_layer = _layer_params(cfg) * (2 if dtype == torch.float16 else 4)
+    per_layer = _layer_params(cfg) * (1 if MAC_WEIGHTS["int8"] else
+                                      2 if dtype == torch.float16 else 4)
     room = total * 0.72 - edges - 1024 ** 3
     return max(1, int(room // per_layer))
 
@@ -1321,12 +1354,16 @@ def build_local_stage(model_path: str, cfg, local_start: int):
 
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     dtype = mac_dtype(cfg, cfg.layers - local_start, device)
-    blocks = dequantized_blocks(model_path, local_start, cfg.layers, dtype=dtype, device=device)
+    k = mac_int8_count(cfg, cfg.layers - local_start, dtype)
+    blocks = (dequantized_blocks(model_path, local_start, local_start + k, dtype=dtype,
+                                 device=device, int8=True) if k else []) + \
+        dequantized_blocks(model_path, local_start + k, cfg.layers, dtype=dtype, device=device)
     stage = LocalStage(BlockRunner(cfg, blocks, local_start, device=device, dtype=dtype),
                        (local_start, cfg.layers))
     del blocks
     print(json.dumps({"event": "mac_stage", "layers": cfg.layers - local_start,
-                      "dtype": str(dtype).replace("torch.", ""), "device": device}), flush=True)
+                      "dtype": str(dtype).replace("torch.", ""), "device": device,
+                      "int8_layers": k}), flush=True)
     return stage
 
 
