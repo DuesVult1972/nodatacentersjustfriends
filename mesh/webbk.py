@@ -986,11 +986,11 @@ export async function probeDevice(d) {
     // buffer, checksum, saved copy, GPU upload). Measured 2026-11-16: a 606 MB
     // slice got the page killed at 605/606 MB, twice; 404 MB slices load fine.
     // Safari on iOS allows a page ~1.5 GB, so ~400 MB of layers is the cap.
-    // 2026-11-16: with the whole slice in page memory plus the GPU copy, 386 MB
-    // (8B, 2 layers) loaded and 579 MB (3 layers) killed the page. Weights now
-    // stream to the GPU tensor by tensor (one copy), so ~700 MB fits; a crash
-    // still teaches the host per device (mesh/fleet.py).
-    const budgetMb = d.budget_mb || (ios ? 700 : (d.desktop_budget_mb || 1500));
+    // Measured on real iPhones (WebGPU): 386 MB (8B, 2 layers) loads, 579 MB
+    // (3 layers) kills the page, both before (11-16) and after (11-17) weights
+    // streamed tensor by tensor, so the limit is GPU memory, not page memory.
+    // A crash still teaches the host per device (mesh/fleet.py).
+    const budgetMb = d.budget_mb || (ios ? 400 : (d.desktop_budget_mb || 1500));
     return { ms_per_layer: +msPerLayer.toFixed(2), budget_mb: budgetMb,
              kind: ios ? 'ios' : 'desktop', probe_ms: Math.round(performance.now() - t0) };
   } finally {
@@ -1235,10 +1235,10 @@ export async function probeWebGL(d) {
     // Measured 2026-11-16 while WebGL still held the slice twice (page copy +
     // graphics copy): iPhones/iPads 193 MB loaded, 386 MB killed the page;
     // Intel Mac mini (8 GB, ~1.5 GB graphics memory) killed at >= 1.16 GB.
-    // Textures now fill tensor by tensor (one copy): start at 400 / 900 MB;
-    // crashes still teach the host per device (mesh/fleet.py DeviceLimits).
+    // 11-17, streaming: iPhone WebGL still killed at 386 MB -> start at 250
+    // (one 8B layer); Mac mini 900 untested. Crashes teach the host per device.
     return { ms_per_layer: +(total * 1.15).toFixed(2),
-             budget_mb: d.budget_mb || (ios ? 400 : (d.desktop_budget_mb || 900)),
+             budget_mb: d.budget_mb || (ios ? 250 : (d.desktop_budget_mb || 900)),
              kind: ios ? 'ios-webgl' : 'desktop-webgl', renderer: gl.renderer,
              probe_ms: Math.round(performance.now() - t0) };
   } finally { gl.dispose(); }

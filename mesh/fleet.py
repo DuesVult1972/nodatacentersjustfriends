@@ -80,15 +80,17 @@ class DeviceLimits:
     @staticmethod
     def _rule(entry: dict) -> int | None:
         """Layers allowed by a recent crash in `entry`, or None if no crash.
-        Stay at the most that loaded fine; with no success yet, halve (crashed
-        at 16: try 8, then 4...). No probing back up: on a phone every failed
-        probe is a killed tab, and Safari stops reloading a page that crashed
-        twice. A crash expires after a day and the full budget is tried again."""
+        Never again at or above the crash; no probing back up: on a phone every
+        failed probe is a killed tab, and after two in a row Safari shows its own
+        error page, which only a person can reload. A crash expires after a day
+        and the full budget is tried again."""
         crash = entry.get("crash_layers")
         if not crash or time.time() - entry.get("crash_t", 0) >= CRASH_TTL:
             return None
-        ok = entry.get("ok_layers", 0)
-        return ok if ok > 0 else crash // 2
+        # one layer below the crash when it is small (phones: 3 crashed, 2 is
+        # right; halving to 1 wasted half the phone), half when it is large
+        step = crash - 1 if crash <= 4 else crash // 2
+        return max(entry.get("ok_layers", 0), step)
 
     def cap(self, dev: str, model: str, layers: int, kind: str | None = None,
             use_kind: bool = True) -> int:
@@ -398,15 +400,12 @@ class Fleet:
                            self._max_layers(p, use_kind),
                            self.measured[self._key(p)]["round_trip_ms"]) for p in peers]
 
+        # Never plan a device above what a same-kind sibling crashed at: that
+        # risks a second crash, and two in a row needs a person to reload the
+        # page (11-17). If it does not fit, say so and wait.
         devices = devices_for(True)
         try:
-            try:
-                plan = plan_latency(devices, self.cfg.layers, mac_ms, mac_cap)
-            except PlanError:
-                # guesses learned from same-kind devices are only guesses: if
-                # they make the plan impossible, plan without them
-                devices = devices_for(False)
-                plan = plan_latency(devices, self.cfg.layers, mac_ms, mac_cap)
+            plan = plan_latency(devices, self.cfg.layers, mac_ms, mac_cap)
         except PlanError as exc:
             held = sum(min(d.max_layers, self.cfg.layers) for d in devices) + mac_cap
             raise PlanWaiting(f"{exc}; short by {self.cfg.layers - held} layer(s): "
