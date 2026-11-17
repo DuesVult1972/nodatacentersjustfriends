@@ -102,7 +102,27 @@ class ShardReader:
             raise LoadError(f"missing tensor {name}")
         with safe_open(str(self.root / self.mapping[name]), framework="pt", device="cpu") as f:
             tensor = f.get_tensor(name)
+        if tensor.dtype == getattr(torch, "float8_e4m3fn", None):
+            tensor = self._dequant_fp8(name, tensor)
         return tensor.to(device=device, dtype=dtype).contiguous()
+
+    def _dequant_fp8(self, name: str, tensor: torch.Tensor) -> torch.Tensor:
+        """Qwen's FP8 checkpoints (e.g. Qwen3-14B-FP8): e4m3 weights plus one
+        `weight_scale_inv` per 128x128 block. Widened to float32 here; the
+        rest of the system then cuts and quantises it like any checkpoint."""
+        from safetensors import safe_open
+
+        scale_name = name + "_scale_inv"
+        if scale_name not in self.mapping:
+            raise LoadError(f"FP8 tensor {name} has no {scale_name}")
+        with safe_open(str(self.root / self.mapping[scale_name]), framework="pt",
+                       device="cpu") as f:
+            scale = f.get_tensor(scale_name).float()
+        rows, cols = tensor.shape
+        block_r = -(-rows // scale.shape[0])
+        block_c = -(-cols // scale.shape[1])
+        full = scale.repeat_interleave(block_r, 0)[:rows].repeat_interleave(block_c, 1)[:, :cols]
+        return tensor.float() * full
 
 
 def resolve_device(requested: str) -> torch.device:
