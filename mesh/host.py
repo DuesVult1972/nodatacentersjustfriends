@@ -497,13 +497,18 @@ def make_handler(state: HostState):
                     # Every stage starts each prompt from position 0: the browser
                     # keeps one KV cache and ignores session ids.
                     state.pipeline.reset_all()
+                    for st in state.pipeline.stages:
+                        st.timeline = [0, 0.0, 0.0]
                     result = coordinator.generate(prompt, max_tokens=max_tokens,
                                                   temperature=0.0, on_token=emit)
+                    timing = _token_timing(result)
                     print(json.dumps({"event": "chat_done", **produced,
                                       "prompt_tokens": result.prompt_tokens,
                                       "generated": len(result.tokens) - result.prompt_tokens,
                                       "text": result.text[:80],
-                                      "timing": _token_timing(result),
+                                      "timing": timing,
+                                      "timeline": word_timeline(state.pipeline,
+                                                                timing.get("ms_per_token")),
                                       "stages": [st.stats() for st in
                                                  state.pipeline.stages]}), flush=True)
             except KeyboardInterrupt:
@@ -768,6 +773,23 @@ def mac_dtype(cfg, layers: int, device: str):
     if device == "mps" and per_layer * layers * 4 > 6 * 1024 ** 3:
         return torch.float16
     return torch.float32
+
+
+def word_timeline(pipeline, ms_per_word: float) -> dict:
+    """Average time per generated word, stage by stage (reset before a prompt).
+    device_ms = the device's own compute; hop_ms = network + framing + page
+    handling on that hop; outside_ms = the rest of the word (output head,
+    sampling, host overhead)."""
+    stages, inside = [], 0.0
+    for st in pipeline.stages:
+        n, dev, wall = getattr(st, "timeline", (0, 0.0, 0.0))
+        if not n:
+            continue
+        stages.append({"name": st.name, "layers": list(st.layers),
+                       "device_ms": round(dev / n, 1), "hop_ms": round((wall - dev) / n, 1)})
+        inside += wall / n
+    return {"ms_per_word": ms_per_word, "stages": stages,
+            "outside_ms": round(ms_per_word - inside, 1) if ms_per_word else None}
 
 
 def _token_timing(result) -> dict:
@@ -1234,6 +1256,11 @@ class WSStage:
         # wall - device ms = network + framing + page handling
         self.last_prep_ms = (t1 - t0) * 1000.0
         self.last_wall_ms = (t2 - t1) * 1000.0
+        if rows == 1:                     # one word: feeds the per-word timeline
+            tl = self.__dict__.setdefault("timeline", [0, 0.0, 0.0])
+            tl[0] += 1
+            tl[1] += self.last_ms
+            tl[2] += self.last_wall_ms
         out = np.frombuffer(blob, dtype="<f4")
         if out.size != rows * hidden:
             raise RuntimeError(f"{self.name}: expected {rows*hidden} values, got {out.size}")
@@ -1272,6 +1299,11 @@ class LocalStage:
         if out.device.type == "mps":      # GPU work is async: time it for real
             __import__("torch").mps.synchronize()
         self.last_ms = (time.perf_counter() - begin) * 1000.0
+        if x.shape[0] == 1:
+            tl = self.__dict__.setdefault("timeline", [0, 0.0, 0.0])
+            tl[0] += 1
+            tl[1] += self.last_ms
+            tl[2] += self.last_ms
         # The Mac's layers may run in fp16; everything after them is fp32.
         return out.float() if out.dtype != __import__("torch").float32 else out
 
