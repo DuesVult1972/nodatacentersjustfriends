@@ -1973,7 +1973,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
       if (ws.readyState === 1 && performance.now() - lastWork < 3000) {
         try { ws.send(encodeFrame({ op: 'tick' }, new Uint8Array(0))); } catch (e) {}
       }
-    }, 30);
+    }, 100);   // 11-17: 30 ms x 5 devices = ~165 TLS frames/s for the host to unwrap
     ws.addEventListener('close', () => clearInterval(awake));
 
     // Heartbeat: the host sends {"op":"heartbeat"} every ~15 s. If an idle page
