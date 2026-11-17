@@ -106,6 +106,19 @@ class ShardReader:
             tensor = self._dequant_fp8(name, tensor)
         return tensor.to(device=device, dtype=dtype).contiguous()
 
+    def _fp8_block(self) -> tuple[int, int]:
+        """Block size from config.json quantization_config (Qwen: 128 x 128)."""
+        if not hasattr(self, "_block"):
+            self._block = (128, 128)
+            try:
+                q = json.loads((self.root / "config.json").read_text()).get(
+                    "quantization_config") or {}
+                if q.get("weight_block_size"):
+                    self._block = tuple(int(v) for v in q["weight_block_size"])
+            except (OSError, ValueError):
+                pass
+        return self._block
+
     def _dequant_fp8(self, name: str, tensor: torch.Tensor) -> torch.Tensor:
         """Qwen's FP8 checkpoints (e.g. Qwen3-14B-FP8): e4m3 weights plus one
         `weight_scale_inv` per 128x128 block. Widened to float32 here; the
@@ -119,8 +132,7 @@ class ShardReader:
                        device="cpu") as f:
             scale = f.get_tensor(scale_name).float()
         rows, cols = tensor.shape
-        block_r = -(-rows // scale.shape[0])
-        block_c = -(-cols // scale.shape[1])
+        block_r, block_c = self._fp8_block()
         full = scale.repeat_interleave(block_r, 0)[:rows].repeat_interleave(block_c, 1)[:, :cols]
         return tensor.float() * full
 

@@ -17,7 +17,11 @@ class FP8Tests(unittest.TestCase):
         rows, cols = 300, 260                         # not multiples of 128
         w = torch.randn(rows, cols)
         sr, sc = -(-rows // 128), -(-cols // 128)
-        scale = torch.rand(sr, sc) * 0.01 + 0.001     # weight_scale_inv per block
+        # weight_scale_inv per block, as real checkpoints make it: block max / 448
+        scale = torch.zeros(sr, sc)
+        for i in range(sr):
+            for j in range(sc):
+                scale[i, j] = w[i * 128:(i + 1) * 128, j * 128:(j + 1) * 128].abs().max() / 448
         full = scale.repeat_interleave(128, 0)[:rows].repeat_interleave(128, 1)[:, :cols]
         q = (w / full).to(torch.float8_e4m3fn)
         d = Path(tempfile.mkdtemp())
