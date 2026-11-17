@@ -76,6 +76,17 @@ class LimitsTests(unittest.TestCase):
         self.assertEqual(self.lim.cap("p3", "m", 25), 7)
         self.assertEqual(self.lim.cap("p3", "m", 25, use_kind=False), 25)
 
+    def test_two_failed_loads_at_one_size_count_as_a_crash(self):
+        self.assertFalse(self.lim.load_failed("d", "m", 6))   # once: bad luck
+        self.assertEqual(self.lim.cap("d", "m", 25), 25)
+        self.assertTrue(self.lim.load_failed("d", "m", 6))    # twice: a limit
+        self.assertEqual(self.lim.cap("d", "m", 25), 3)
+
+    def test_a_success_forgets_failed_loads(self):
+        self.lim.load_failed("d", "m", 2)
+        self.lim.loaded("d", "m", 2)
+        self.assertFalse(self.lim.load_failed("d", "m", 2))
+
 
 if __name__ == "__main__":
     unittest.main()

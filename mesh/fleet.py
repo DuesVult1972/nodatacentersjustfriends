@@ -127,10 +127,27 @@ class DeviceLimits:
             for key in ([dev] + ([f"kind:{kind}"] if kind else [])):
                 entry = self._entry(key, model)
                 entry["ok_layers"] = max(entry.get("ok_layers", 0), layers)
+                entry.get("fails", {}).pop(str(layers), None)
                 if entry.get("crash_layers", 10 ** 9) <= layers:
                     entry.pop("crash_layers", None)     # it just loaded that many
                     entry.pop("crash_t", None)
             self._save()
+
+    def load_failed(self, dev: str, model: str, layers: int) -> bool:
+        """A load of `layers` failed without a crash report (the connection
+        dropped). Once is bad luck (Wi-Fi); the same size failing twice is a
+        limit: treat it as a crash. Returns True when it was."""
+        if not dev or layers <= 0:
+            return False
+        with self._lock:
+            fails = self._entry(dev, model).setdefault("fails", {})
+            fails[str(layers)] = fails.get(str(layers), 0) + 1
+            count = fails[str(layers)]
+            self._save()
+        if count >= 2:
+            self.crashed(dev, model, layers)
+            return True
+        return False
 
     def crashed(self, dev: str, model: str, layers: int) -> None:
         if not dev or layers <= 0:
@@ -505,6 +522,9 @@ class Fleet:
             except Exception as exc:  # noqa: BLE001
                 log("worker_failed", name=peer.name, error=f"{type(exc).__name__}: {exc}")
                 failed.append(peer.name)
+                if self.limits.load_failed(peer.dev, self.model_id, span[1] - span[0]):
+                    log("device_limit_learned", name=peer.name, layers=span[1] - span[0],
+                        note="failed twice at this size: fewer layers from now on")
                 if peer.alive:
                     peer._lost(f"load failed: {exc}")
 
