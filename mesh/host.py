@@ -538,6 +538,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
 
     cfg, _ = load_config(model_path)
     MAC_WEIGHTS["int8"] = bool(mac_int8)
+    MAC_WEIGHTS["format"] = "q4" if bits == 4 else "int8"
     state = HostState(model_path, cfg.hidden, token)
     state.bits = bits
     _HAVE_REF["have"] = state.have
@@ -872,7 +873,12 @@ _MAC_MS_CACHE: dict = {}
 # --mac-int8: layers beyond what fits in float16 are kept as int8 (half the
 # memory, ~2x slower per layer); the rest stay float16 at full speed. Set once
 # by serve_host.
-MAC_WEIGHTS = {"int8": False}
+MAC_WEIGHTS = {"int8": False, "format": "int8"}   # overflow format: int8 or q4
+
+
+def _overflow_ratio() -> float:
+    """Memory of one overflow layer relative to a float16 one."""
+    return 0.5 if MAC_WEIGHTS["format"] == "int8" else (0.5 + 4 / 64) / 2
 
 
 def mac_int8_count(cfg, layers: int, dtype) -> int:
@@ -884,8 +890,11 @@ def mac_int8_count(cfg, layers: int, dtype) -> int:
         fp16_fit = mac_layer_budget(cfg, dtype)
     finally:
         MAC_WEIGHTS["int8"] = True
-    # (layers - k) float16 + k int8 (half size) <= fp16_fit float16 layers
-    return max(0, min(layers, 2 * (layers - fp16_fit)))
+    # (layers - k) float16 + k overflow layers (ratio r of a float16 one) <= fp16_fit
+    r = _overflow_ratio()
+    import math
+
+    return max(0, min(layers, math.ceil((layers - fp16_fit) / (1 - r))))
 
 
 def mac_ms_per_layer(model_path: str, cfg, device: str, dtype) -> float:
@@ -957,7 +966,7 @@ def mac_layer_budget(cfg, dtype) -> int:
     # block the logits are computed from (see Coordinator.logits)
     tied = getattr(cfg, "tie_embeddings", False)
     edges = cfg.vocab * cfg.hidden * 2 * (1 if tied else 2) + cfg.hidden * 8192 * 4
-    per_layer = _layer_params(cfg) * (1 if MAC_WEIGHTS["int8"] else
+    per_layer = _layer_params(cfg) * (2 * _overflow_ratio() if MAC_WEIGHTS["int8"] else
                                       2 if dtype == torch.float16 else 4)
     room = total * 0.72 - edges - 1024 ** 3
     return max(1, int(room // per_layer))
@@ -1358,15 +1367,17 @@ def build_local_stage(model_path: str, cfg, local_start: int):
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     dtype = mac_dtype(cfg, cfg.layers - local_start, device)
     k = mac_int8_count(cfg, cfg.layers - local_start, dtype)
+    q4 = MAC_WEIGHTS["format"] == "q4"
     blocks = (dequantized_blocks(model_path, local_start, local_start + k, dtype=dtype,
-                                 device=device, int8=True) if k else []) + \
+                                 device=device, int8=not q4, q4mac=q4) if k else []) + \
         dequantized_blocks(model_path, local_start + k, cfg.layers, dtype=dtype, device=device)
     stage = LocalStage(BlockRunner(cfg, blocks, local_start, device=device, dtype=dtype),
                        (local_start, cfg.layers))
     del blocks
     print(json.dumps({"event": "mac_stage", "layers": cfg.layers - local_start,
                       "dtype": str(dtype).replace("torch.", ""), "device": device,
-                      "int8_layers": k}), flush=True)
+                      "overflow_layers": k, "overflow_format": MAC_WEIGHTS["format"]}),
+          flush=True)
     return stage
 
 

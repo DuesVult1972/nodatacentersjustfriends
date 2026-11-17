@@ -30,7 +30,7 @@ def case_vector(hidden: int) -> np.ndarray:
 
 def dequantized_blocks(model_dir: str, start: int, end: int,
                        dtype=torch.float32, device: str = "cpu",
-                       int8: bool = False, bits: int = 8) -> list[dict]:
+                       int8: bool = False, bits: int = 8, q4mac: bool = False) -> list[dict]:
     """torch blocks whose weights are exactly the int8 values the GPU got.
 
     Built one tensor at a time and stored in `dtype` straight away. (This used
@@ -60,6 +60,13 @@ def dequantized_blocks(model_dir: str, start: int, end: int,
                 name = f"model.layers.{layer}." + name
             original = reader.get(name).numpy()
             if key in ("q", "k", "v", "o", "gate", "up", "down"):
+                if q4mac:          # Q4 on the Mac GPU, packed int4 kernel
+                    from .qwen3 import Int4Weight
+
+                    packed, scale = quantize_q4(original)
+                    block[key] = Int4Weight(torch.from_numpy(packed),
+                                            torch.from_numpy(scale), device)
+                    continue
                 if bits == 4:      # the exact Q4 weights the devices get
                     deq = dequantize_q4(*quantize_q4(original))
                     block[key] = torch.from_numpy(np.ascontiguousarray(deq.T)).to(

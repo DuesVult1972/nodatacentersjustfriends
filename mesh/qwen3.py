@@ -256,8 +256,34 @@ class Int8Weight:
                           self.scale.to(device=device, dtype=dtype or self.scale.dtype))
 
 
+class Int4Weight:
+    """A projection as Q4 (the same 4-bit groups the devices get), run with
+    PyTorch's packed int4 kernel: ~1 ms for a 17408x5120 matrix on an M3, faster
+    than float16 at ~0.28 of its memory. Built from mesh.shard.quantize_q4."""
+
+    GROUP = 64
+
+    def __init__(self, packed: torch.Tensor, scale: torch.Tensor, device):
+        # quantize_q4 puts weight 2i in the low nibble; torch's packer wants it
+        # in the high one
+        swapped = ((packed & 15) << 4) | (packed >> 4)
+        self.packed = torch._convert_weight_to_int4pack(swapped.to(device), 2)
+        out, groups = scale.shape
+        sz = torch.zeros(groups, out, 2, dtype=torch.float16, device=device)
+        sz[:, :, 0] = scale.t().to(device=device, dtype=torch.float16)
+        self.scales_zeros = sz           # value = (nibble - 8) * scale + 0
+
+    def mm(self, x: torch.Tensor) -> torch.Tensor:
+        y = torch._weight_int4pack_mm(x.to(torch.float16), self.packed, self.GROUP,
+                                      self.scales_zeros)
+        return y.to(x.dtype)
+
+    def to(self, device=None, dtype=None):
+        return self                      # built on its device; nothing to convert
+
+
 def _mm(x: torch.Tensor, w) -> torch.Tensor:
-    return w.mm(x) if isinstance(w, Int8Weight) else x @ w
+    return w.mm(x) if isinstance(w, (Int8Weight, Int4Weight)) else x @ w
 
 
 class BlockRunner:
