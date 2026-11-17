@@ -19,6 +19,8 @@
 //   drop_load   close the connection (a network drop) during the Nth load (1-based)
 //   freeze_load freeze the page (socket stays open) during the Nth load
 //   leave_after seconds after the first successful load: leave for good
+//   deaf_after  seconds after the first load: the connection silently stops
+//               delivering frames to the page (half-open, no error anywhere)
 //   reload_ms   how long a killed page takes to come back (default 1500)
 import { Worker } from 'node:worker_threads';
 import { mkdirSync } from 'node:fs';
@@ -53,6 +55,11 @@ function startPage(why) {
         log('page freezes during load (socket stays open)');
         w.postMessage({ type: 'freeze' });
       }
+    }
+    if (m.type === 'loaded' && profile.deaf_after !== undefined && !profile._deafDone) {
+      profile._deafDone = true;
+      setTimeout(() => { log('connection goes silent (half-open)'); w.postMessage({ type: 'deaf' }); },
+                 profile.deaf_after * 1000);
     }
     if (m.type === 'loaded' && profile.leave_after !== undefined && !leaving) {
       setTimeout(() => { log('leaves for good'); leaving = true; w.terminate().then(() => process.exit(0)); },

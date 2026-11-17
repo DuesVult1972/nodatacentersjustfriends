@@ -147,6 +147,52 @@ class DeviceLimits:
 
 
 # --------------------------------------------------------------------------
+# Device names from what a web page may see. Safari never tells a page its exact
+# model, but screen size (points, portrait) and pixel density narrow it to a
+# family of models that share a screen.
+
+MODEL_BY_SCREEN = {
+    ("iphone", "320x568@2"): "iPhone SE (1st)",
+    ("iphone", "375x667@2"): "iPhone SE/8",
+    ("iphone", "414x736@3"): "iPhone 8 Plus",
+    ("iphone", "375x812@3"): "iPhone X/XS/11 Pro/mini",
+    ("iphone", "414x896@2"): "iPhone XR/11",
+    ("iphone", "414x896@3"): "iPhone XS Max/11 Pro Max",
+    ("iphone", "390x844@3"): "iPhone 12/13/14",
+    ("iphone", "428x926@3"): "iPhone 12/13 Pro Max/14 Plus",
+    ("iphone", "393x852@3"): "iPhone 14 Pro/15/16",
+    ("iphone", "430x932@3"): "iPhone 15 Plus/Pro Max/16 Plus",
+    ("iphone", "402x874@3"): "iPhone 16 Pro/17",
+    ("iphone", "440x956@3"): "iPhone 16/17 Pro Max",
+    ("ipad", "768x1024@2"): "iPad 5/6/mini",
+    ("ipad", "810x1080@2"): "iPad 7/8/9",
+    ("ipad", "820x1180@2"): "iPad 10/Air",
+    ("ipad", "834x1112@2"): "iPad Air 3/Pro 10.5",
+    ("ipad", "834x1194@2"): "iPad Pro 11",
+    ("ipad", "834x1210@2"): "iPad Pro 11 (M4)",
+    ("ipad", "744x1133@2"): "iPad mini 6/7",
+    ("ipad", "1024x1366@2"): "iPad Pro 12.9",
+    ("ipad", "1032x1376@2"): "iPad Pro 13 (M4)",
+}
+GENERIC = {"iphone": "iPhone", "ipad": "iPad", "mac": "Mac", "android": "Android",
+           "pc": "PC", "device": "device"}
+
+
+def model_name(base: str, screen: str) -> str:
+    """'iPad 7/8/9' for base 'ipad' and screen '810x1080@2'; a name the page was
+    given explicitly (?name=kitchen-ipad) is kept as is."""
+    if base not in GENERIC:
+        return base
+    try:
+        w, rest = screen.split("x", 1)
+        h, dpr = rest.split("@", 1)
+        key = f"{int(float(w))}x{int(float(h))}@{round(float(dpr))}"
+    except ValueError:
+        key = ""
+    return MODEL_BY_SCREEN.get((base, key), GENERIC[base])
+
+
+# --------------------------------------------------------------------------
 # One connected browser
 
 
@@ -259,7 +305,7 @@ class Fleet:
         from .protocol import Connection
 
         first = lambda key, default="": (query.get(key) or [default])[0]
-        base = first("name", "device")[:24] or "device"
+        base = model_name(first("name", "device")[:32] or "device", first("screen")[:24])
         dev = first("dev")[:32]
         have = [h for h in first("have").split(",") if h]
         crashed = first("crashed")[:80]
@@ -280,7 +326,7 @@ class Fleet:
                 name, n = base, 2
                 taken = set(self.peers) | set(self.seat_names)
                 while name in taken:
-                    name, n = f"{base}-{n}", n + 1
+                    name, n = f"{base} #{n}", n + 1
             peer = self.Peer(name, Connection(sock, f"ws:{name}"), dev, have,
                              first("ua")[:60])
             peer.on_lost = self._on_lost
@@ -556,7 +602,29 @@ class Fleet:
         log("pipeline", stages=[{"name": s.name, "layers": list(s.layers)}
                                 for s in self.pipeline.stages])
 
+    def _heartbeat(self) -> None:
+        """Every 15 s send each idle peer a heartbeat frame (no reply). A page
+        that hears nothing for 45 s reconnects by itself, so a connection that
+        died without the phone noticing heals without anyone touching it."""
+        from .protocol import send_frame
+
+        while True:
+            time.sleep(15)
+            with self.lock:
+                peers = [p for p in self.peers.values() if p.alive]
+            for peer in peers:
+                if not peer._lock.acquire(blocking=False):
+                    continue                  # mid-request: it is hearing from us
+                try:
+                    send_frame(peer.conn.sock, {"op": "heartbeat"})
+                except Exception as exc:  # noqa: BLE001 - the socket is gone
+                    threading.Thread(target=peer._lost, args=(f"heartbeat: {exc}",),
+                                     daemon=True).start()
+                finally:
+                    peer._lock.release()
+
     def run(self) -> None:
+        threading.Thread(target=self._heartbeat, daemon=True).start()
         while True:
             self._wait_ready()
             mark = self.last_change

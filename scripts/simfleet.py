@@ -341,6 +341,25 @@ def s_tonight(ref):
         r2.stop()
 
 
+def s_silent_connection(ref):
+    """A serving device's connection goes silent with no error on the phone (the
+    11-17 Wi-Fi blip): its page notices within 45 s and rejoins by itself."""
+    r = Run("silent_connection", workers=2, mac_max=16, budgets=["ios=100"], grace=90)
+    try:
+        r.sim("a", probe={"ms_per_layer": 10, "kind": "ios"}, deaf_after=2)
+        r.sim("b", probe={"ms_per_layer": 10, "kind": "ios"})
+        r.wait("chat_ready")
+        joins = r.count("worker_connected")
+        deadline = time.time() + 90
+        while time.time() < deadline and r.count("worker_connected") <= joins:
+            time.sleep(1)
+        assert r.count("worker_connected") > joins, "the silent device never rejoined"
+        r.wait("seat_filled", timeout=60)
+        r.check_answers(ref)
+    finally:
+        r.stop()
+
+
 SCENARIOS = {name[2:]: fn for name, fn in list(globals().items()) if name.startswith("s_")}
 
 

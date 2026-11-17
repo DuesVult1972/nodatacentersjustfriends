@@ -1538,6 +1538,12 @@ export function startWorkerPage({ say, reload, onState }) {
     if (onState) onState('connecting');
     pruneOldSlices(say).then(savedSlices).then((have) => {
       const q = new URLSearchParams({ token, name, dev, ua: ua.slice(0, 60) });
+      try {   // screen size + pixel density: the host turns it into a model name
+        if (typeof screen !== 'undefined') {
+          const w = Math.min(screen.width, screen.height), h = Math.max(screen.width, screen.height);
+          q.set('screen', `${w}x${h}@${(typeof devicePixelRatio !== 'undefined' && devicePixelRatio) || 1}`);
+        }
+      } catch (e) {}
       if (have.length) q.set('have', have.join(','));
       if (crashed) { q.set('crashed', crashed); crashed = ''; }
       const wsUrl = `${scheme}://${location.host}/ws?${q}`;
@@ -1633,10 +1639,26 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
     }, 30);
     ws.addEventListener('close', () => clearInterval(awake));
 
+    // Heartbeat: the host sends {"op":"heartbeat"} every ~15 s. If an idle page
+    // hears nothing for 45 s the connection is dead even if the phone has not
+    // noticed (11-17: a Wi-Fi blip reset three devices; the host saw it, the
+    // phones sat on a dead socket forever). Close it and rejoin by ourselves.
+    let lastHeard = performance.now(), busy = 0;
+    const watchdog = setInterval(() => {
+      if (ws.readyState === 1 && !busy && performance.now() - lastHeard > 45000) {
+        reportDiag('no word from the host in 45 s; reconnecting');
+        say('lost touch with the host; reconnecting', 'bad');
+        try { ws.close(); } catch (e) {}
+      }
+    }, 5000);
+    ws.addEventListener('close', () => clearInterval(watchdog));
     let chain = Promise.resolve();
     ws.onmessage = (event) => {
       lastWork = performance.now();
-      chain = chain.then(() => handle(event)).catch((e) => say('handler: ' + e, 'bad'));
+      lastHeard = performance.now();
+      busy += 1;
+      chain = chain.then(() => handle(event)).catch((e) => say('handler: ' + e, 'bad'))
+        .finally(() => { busy -= 1; lastHeard = performance.now(); });
     };
 
     async function handle(event) {
@@ -1655,6 +1677,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           ws.close();
           return;
         }
+        if (header.op === 'heartbeat') return;      // see the watchdog above
         if (header.op === 'ping') {
           ws.send(encodeFrame({ op: 'ping', ok: true, id: header.id }, new Uint8Array(0)));
           return;
@@ -1673,6 +1696,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
         if (header.op === 'hello') {
           say('assigned "' + (header.name || 'worker') + '" — layers ' +
               header.start + ':' + header.end, 'ok');
+          try {   // show the host's name for this device (iphone-4, not just iphone)
+            const me = typeof document !== 'undefined' && document.getElementById('me');
+            if (me && header.name) me.textContent = 'This device: ' + header.name;
+          } catch (e) {}
           // While the slice downloads and loads, tell the host every few seconds.
           // A connection that carries nothing for minutes gets closed somewhere
           // on the way (seen with 400 MB slices over a mesh Wi-Fi), the page

@@ -53,7 +53,7 @@ const build = (header, blob) => {
   const v = new DataView(out.buffer); v.setUint32(0, j.length); v.setUint32(4, blob.length);
   out.set(j, 8); out.set(blob, 8 + j.length); return out.buffer;
 };
-let sock = null, layers = 0;
+let sock = null, layers = 0, deaf = false;
 const RealWS = globalThis.WebSocket;
 globalThis.WebSocket = class SimSocket extends RealWS {
   constructor(u) {
@@ -69,6 +69,10 @@ globalThis.WebSocket = class SimSocket extends RealWS {
       } catch (e) { /* not ours */ }
     });
   }
+  // a connection that silently stops delivering (half-open): the page's
+  // handler never sees another frame and no error ever fires
+  set onmessage(fn) { super.onmessage = (ev) => { if (!deaf) fn(ev); }; }
+  get onmessage() { return super.onmessage; }
   send(data) {
     try {
       const { header, blob } = parse(data);
@@ -87,6 +91,7 @@ globalThis.WebSocket = class SimSocket extends RealWS {
 };
 parentPort.on('message', (m) => {
   if (m.type === 'drop' && sock) sock.close();
+  if (m.type === 'deaf') deaf = true;
   if (m.type === 'freeze') { const end = Date.now() + 3600e3; while (Date.now() < end) { /* frozen page */ } }
 });
 
