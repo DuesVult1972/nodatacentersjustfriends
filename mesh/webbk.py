@@ -449,6 +449,7 @@ async function readBody(body, total, onProgress, regions) {
 // of the download (not from a copy).
 async function loadSlice(shardUrl, opts = {}) {
   const tLoad = performance.now();
+  const settled = (pr, ms) => Promise.race([pr, new Promise((r) => setTimeout(() => r(false), ms))]);
   const metaUrl = shardUrl + (shardUrl.includes('?') ? '&' : '?') + 'meta=1';
   const metaResp = await fetch(metaUrl);
   if (!metaResp.ok) throw new Error('shard manifest: HTTP ' + metaResp.status);
@@ -493,33 +494,59 @@ async function loadSlice(shardUrl, opts = {}) {
   const resp = await fetch(shardUrl);
   if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
   let body = resp.body, saving = null;
-  if (cache) {
+  // Save only when it can work. The save runs off a tee of the download, and if
+  // it fails mid-way the tee keeps buffering everything for it: on 11-17 an
+  // iPad with full storage ("internal error") ended up holding the slice twice
+  // and was killed right after its download. So: skip saving when storage looks
+  // short, and on a device where a save ever failed.
+  let noSave = false;
+  try { noSave = localStorage.getItem('qm_nosave') === '1'; } catch (e) {}
+  if (cache && !noSave) {
+    try {
+      const est = navigator.storage && navigator.storage.estimate
+        ? await settled(navigator.storage.estimate(), 3000) : null;
+      if (est && est.quota && est.quota - (est.usage || 0) < total * 1.3) {
+        noSave = true;
+        reportDiag(`not saving layers: ${(((est.quota - (est.usage || 0)) / 1e6) | 0)} MB of storage free`);
+      }
+    } catch (e) {}
+  }
+  if (cache && !noSave) {
     try {
       // Keep the newest few slices (a device can be handed a different layer
       // range after a restart); drop the oldest so storage stays bounded.
-      const keys = await cache.keys();
-      for (const key of keys.slice(0, Math.max(0, keys.length - 2))) await cache.delete(key);
+      const keys = (await settled(cache.keys(), 5000)) || [];
+      for (const key of keys.slice(0, Math.max(0, keys.length - 2))) await settled(cache.delete(key), 5000);
       const [mine, toCache] = body.tee();
       body = mine;
       saving = cache.put(cacheKey, new Response(toCache,
         { headers: { 'Content-Type': 'application/octet-stream' } }))
-        .then(() => true, (e) => { say('could not save layers on this device: ' + e.message, 'muted'); return false; });
+        .then(() => true, (e) => {
+          say('could not save layers on this device: ' + e.message + ' (will not try again)', 'muted');
+          try { localStorage.setItem('qm_nosave', '1'); } catch (e2) {}
+          return false;
+        });
     } catch (e) { saving = null; }
   }
+  // Saving is only a convenience for next time: never wait on it for long.
+  // 11-17: on an iPad the save failed ("internal error") and its promise never
+  // settled, so the page waited forever while still sending progress frames.
   let got;
   try {
     got = await readBody(body, total, opts.onProgress,
                          opts.regionsFor ? opts.regionsFor(manifest) : null);
   } catch (e) {
-    if (cache) { try { await saving; await cache.delete(cacheKey); } catch (e2) {} }
+    if (cache) { try { await settled(saving, 5000); await settled(cache.delete(cacheKey), 5000); } catch (e2) {} }
     throw e;
   }
   if (got.sha !== manifest.sha256) {
-    if (cache) { try { await saving; await cache.delete(cacheKey); } catch (e2) {} }
+    if (cache) { try { await settled(saving, 5000); await settled(cache.delete(cacheKey), 5000); } catch (e2) {} }
     throw new Error('downloaded layers failed the checksum');
   }
   reportDiag(`layers: downloaded ${(total / 1e6).toFixed(0)} MB + checksum in ${(performance.now() - tLoad).toFixed(0)} ms`);
-  if (saving && await saving) { markUsed(cacheKey); say('layers saved on this device for next time', 'ok'); }
+  const saved = saving ? await settled(saving, 20000) : false;
+  if (saved) { markUsed(cacheKey); say('layers saved on this device for next time', 'ok'); }
+  else if (saving) { reportDiag('layers not saved on this device (save failed or hung); continuing'); }
   if (opts.onProgress) opts.onProgress(total, total);
   return { manifest, bytes: got.bytes };
 }

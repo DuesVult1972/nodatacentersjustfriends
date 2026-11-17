@@ -1106,9 +1106,18 @@ class WSStage:
                     self._reader = None
                     self._lost(f"connection closed: {exc}")
                 return
-            self.last_seen = __import__("time").time()
-            if reply.get("op") in ("tick", "progress"):
-                continue               # radio keep-awake / load progress, not replies
+            now = __import__("time").time()
+            if reply.get("op") == "progress":
+                # only bytes that moved count as signs of life: a page stuck after
+                # its download kept sending the same numbers (11-17, iPad)
+                got = reply.get("got", 0)
+                if got != getattr(self, "_progress_got", None):
+                    self._progress_got = got
+                    self.last_seen = now
+                continue
+            self.last_seen = now
+            if reply.get("op") == "tick":
+                continue               # radio keep-awake, not a reply
             print(json.dumps({"event": "reader_frame", "worker": self.name,
                               "id": reply.get("id"), "op": reply.get("op"),
                               "bytes": len(payload)}), flush=True)
