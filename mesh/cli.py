@@ -551,7 +551,7 @@ def main(argv=None) -> int:
     host.add_argument("--check", action="store_true",
                       help="wait for the devices, then verify the whole pipeline")
     host.add_argument("--workers", type=int, default=1,
-                      help="how many browser workers to wait for")
+                      help="how many browser workers to wait for (--plan auto: the minimum; more may join)")
     host.add_argument("--phone-layers", type=int, default=0,
                       help="layers the phones run in total (default 8 per device)")
     host.add_argument("--generate", action="store_true",
@@ -569,6 +569,13 @@ def main(argv=None) -> int:
                       help="memory limit for one kind of device, e.g. ios=600 ios-webgl=200 "
                            "desktop-webgl=600 (kinds: ios, ios-webgl, ios-cpu, desktop, "
                            "desktop-webgl, desktop-cpu); repeatable")
+    host.add_argument("--grace", type=float, default=30.0,
+                      help="--plan auto: seconds a dropped device keeps its seat before "
+                           "a standby takes it or the host re-plans")
+    host.add_argument("--settle", type=float, default=3.0,
+                      help="--plan auto: wait this long after the last device joins before planning")
+    host.add_argument("--load-idle", type=float, default=45.0,
+                      help="--plan auto: a device silent this long while loading is dropped")
     host.add_argument("--mac-max-layers", type=int, default=0,
                       help="cap on layers this Mac runs under --plan auto (0 = by memory)")
     host.add_argument("--chat", action="store_true",
@@ -638,7 +645,8 @@ def main(argv=None) -> int:
                           max_tokens=args.max_tokens, rows=args.rows, chat=args.chat,
                           plan=args.plan, mac_max_layers=args.mac_max_layers,
                           desktop_budget_mb=args.desktop_budget_mb,
-                          budgets={k: int(v) for k, v in (b.split("=", 1) for b in args.budget)})
+                          budgets={k: int(v) for k, v in (b.split("=", 1) for b in args.budget)},
+                          grace=args.grace, settle=args.settle, load_idle=args.load_idle)
     if args.command == "link":
         from .link import main as link_main
 

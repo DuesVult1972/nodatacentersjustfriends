@@ -1,0 +1,99 @@
+// One simulated worker page (see simdevice.mjs). Browser APIs the page code
+// uses are replaced with Node equivalents; storage lives in files so it outlives
+// a killed page, like a phone's.
+import { parentPort, workerData } from 'node:worker_threads';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync, rmSync } from 'node:fs';
+
+const { host, profile } = workerData;
+const dir = profile.dir;
+const post = (m) => parentPort.postMessage(m);
+
+// --- browser shims ---------------------------------------------------------
+globalThis.window = globalThis;
+const lsFile = `${dir}/localStorage.json`;
+const ls = existsSync(lsFile) ? JSON.parse(readFileSync(lsFile, 'utf8')) : {};
+const saveLs = () => writeFileSync(lsFile, JSON.stringify(ls));
+globalThis.localStorage = {
+  getItem: (k) => (k in ls ? ls[k] : null),
+  setItem: (k, v) => { ls[k] = String(v); saveLs(); },
+  removeItem: (k) => { delete ls[k]; saveLs(); },
+};
+const ss = {};
+globalThis.sessionStorage = {
+  getItem: (k) => (k in ss ? ss[k] : null), setItem: (k, v) => { ss[k] = String(v); },
+  removeItem: (k) => { delete ss[k]; },
+};
+const cacheDir = `${dir}/cache`;
+mkdirSync(cacheDir, { recursive: true });
+const keyFile = (k) => `${cacheDir}/${Buffer.from(k).toString('base64url')}`;
+const keyOf = (r) => (typeof r === 'string' ? r : new URL(r.url).pathname);
+const cache = {
+  async match(k) { const f = keyFile(keyOf(k)); return existsSync(f) ? new Response(readFileSync(f)) : undefined; },
+  async put(k, resp) { writeFileSync(keyFile(keyOf(k)), new Uint8Array(await resp.arrayBuffer())); },
+  async keys() { return readdirSync(cacheDir).map((f) => ({ url: 'http://sim' + Buffer.from(f, 'base64url').toString() })); },
+  async delete(k) { const f = keyFile(keyOf(k)); if (existsSync(f)) { unlinkSync(f); return true; } return false; },
+};
+globalThis.caches = { open: async () => cache, delete: async () => { rmSync(cacheDir, { recursive: true, force: true }); mkdirSync(cacheDir, { recursive: true }); return true; } };
+const url = new URL(`${host}/worker?token=qwenmesh&name=${encodeURIComponent(profile.name || 'device')}`);
+globalThis.location = { search: url.search, protocol: url.protocol, host: url.host, href: url.href,
+                        reload: () => post({ type: 'reload' }) };
+Object.defineProperty(globalThis, 'navigator', { value: { userAgent: profile.ua, maxTouchPoints: profile.touch || 0 },
+                                                   configurable: true });
+const realFetch = globalThis.fetch;
+globalThis.fetch = (u, o) => realFetch(new URL(String(u), host), o);
+
+// --- fault injection on the socket ------------------------------------------
+const dec = new TextDecoder(), enc = new TextEncoder();
+const parse = (buf) => {
+  const v = new DataView(buf); const jl = v.getUint32(0); const bl = v.getUint32(4);
+  return { header: JSON.parse(dec.decode(new Uint8Array(buf, 8, jl))), blob: new Uint8Array(buf, 8 + jl, bl) };
+};
+const build = (header, blob) => {
+  const j = enc.encode(JSON.stringify(header)); const out = new Uint8Array(8 + j.length + blob.length);
+  const v = new DataView(out.buffer); v.setUint32(0, j.length); v.setUint32(4, blob.length);
+  out.set(j, 8); out.set(blob, 8 + j.length); return out.buffer;
+};
+let sock = null, layers = 0;
+const RealWS = globalThis.WebSocket;
+globalThis.WebSocket = class SimSocket extends RealWS {
+  constructor(u) {
+    super(u);
+    sock = this;
+    this.addEventListener('message', (ev) => {
+      try {
+        const { header } = parse(ev.data);
+        if (header.op === 'hello' && header.start !== undefined) {
+          layers = header.end - header.start;
+          post({ type: 'load-start', layers });
+        }
+      } catch (e) { /* not ours */ }
+    });
+  }
+  send(data) {
+    try {
+      const { header, blob } = parse(data);
+      if (header.op === 'probe' && header.ok && profile.probe) {
+        return super.send(build({ ...header, ...profile.probe }, blob));
+      }
+      if (header.op === 'hello' && header.ok) post({ type: 'loaded', layers });
+      if (header.op === 'forward' && profile.slow_ms) {
+        const wait = profile.slow_ms * layers * (header.n || 1);
+        setTimeout(() => { try { super.send(data); } catch (e) {} }, wait);
+        return;
+      }
+    } catch (e) { /* send as is */ }
+    return super.send(data);
+  }
+};
+parentPort.on('message', (m) => {
+  if (m.type === 'drop' && sock) sock.close();
+  if (m.type === 'freeze') { const end = Date.now() + 3600e3; while (Date.now() < end) { /* frozen page */ } }
+});
+
+// --- run the real page code -------------------------------------------------
+const src = await (await realFetch(new URL('/shader.js', host))).text();
+const file = `${dir}/shader_${process.pid}_${Date.now()}.mjs`;
+writeFileSync(file, src);
+const { startWorkerPage } = await import(file);
+unlinkSync(file);
+startWorkerPage({ say: (t) => post({ type: 'log', text: String(t) }), reload: () => post({ type: 'reload' }) });

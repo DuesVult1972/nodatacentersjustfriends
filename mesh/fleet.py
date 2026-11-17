@@ -1,0 +1,661 @@
+"""Hands-off device fleet for the host (`--plan auto`).
+
+Every browser that connects becomes a Peer and stays one until it disconnects.
+The Fleet measures peers, plans layer placement, loads them, and keeps the
+pipeline whole without restarts or an exact device count:
+
+* `--workers N` is a minimum. More devices may join at any time; the ones the
+  plan does not need wait as standbys.
+* A device that drops keeps its seat for `grace` seconds. If it comes back (the
+  page reconnects by itself) it gets the same layers again (saved on the device,
+  so no download). Otherwise a standby that can hold those layers takes the seat,
+  and if none can, the fleet re-plans with whoever is connected.
+* A device that reconnects while the host is loading is simply loaded again; the
+  host never waits on a dead connection.
+* If the connected devices cannot hold the model, the fleet says how far short
+  it is and waits for more devices instead of exiting.
+* Memory limits are learned per device: a page that gets killed while loading
+  leaves a marker, reports it when it reopens, and that device is given fewer
+  layers from then on (`DeviceLimits`). A plain network drop or a sleeping
+  screen does not count as a crash.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+
+def log(event: str, **fields) -> None:
+    # one write per line: print() writes the text and the newline separately,
+    # so lines from two threads could end up glued together
+    import sys
+
+    sys.stdout.write(json.dumps({"event": event, **fields}) + "\n")
+    sys.stdout.flush()
+
+
+class PlanWaiting(Exception):
+    """The connected devices cannot hold the model yet."""
+
+
+class LoadFailed(Exception):
+    def __init__(self, names):
+        super().__init__(", ".join(names))
+        self.names = names
+
+
+# --------------------------------------------------------------------------
+# Learned per-device memory limits
+
+CRASH_TTL = 24 * 3600   # a crash lowers the limit for a day, then it is retried
+
+
+class DeviceLimits:
+    """Per device id and model: the most layers that loaded fine, and the fewest
+    at which the page was killed. Stored as JSON so it survives host restarts."""
+
+    def __init__(self, path: str | Path | None = None):
+        default = Path.home() / ".qwenmesh" / "device_limits.json"
+        self.path = Path(path or os.environ.get("QWENMESH_LIMITS") or default)
+        self._lock = threading.Lock()
+        try:
+            self.data = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            self.data = {}
+
+    def _save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self.data, indent=1, sort_keys=True))
+        except OSError:
+            pass
+
+    def _entry(self, dev: str, model: str) -> dict:
+        return self.data.setdefault(dev, {}).setdefault(model, {})
+
+    @staticmethod
+    def _rule(entry: dict) -> int | None:
+        """Layers allowed by a recent crash in `entry`, or None if no crash.
+        Stay at the most that loaded fine; with no success yet, halve (crashed
+        at 16: try 8, then 4...). No probing back up: on a phone every failed
+        probe is a killed tab, and Safari stops reloading a page that crashed
+        twice. A crash expires after a day and the full budget is tried again."""
+        crash = entry.get("crash_layers")
+        if not crash or time.time() - entry.get("crash_t", 0) >= CRASH_TTL:
+            return None
+        ok = entry.get("ok_layers", 0)
+        return ok if ok > 0 else crash // 2
+
+    def cap(self, dev: str, model: str, layers: int, kind: str | None = None,
+            use_kind: bool = True) -> int:
+        """`layers` (what the device's budget allows) lowered by a recent crash of
+        this device, or else of another device of the same kind (three identical
+        iPhones should not each have to crash to learn the same limit)."""
+        if not dev:
+            return layers
+        with self._lock:
+            own = dict(self.data.get(dev, {}).get(model, {}))
+            kind = kind or self.data.get(dev, {}).get("_kind")
+            same = dict(self.data.get(f"kind:{kind}", {}).get(model, {})) if kind else {}
+        mine = self._rule(own)
+        if mine is not None:
+            return max(0, min(layers, mine))
+        crash = same.get("crash_layers")
+        if use_kind and crash and time.time() - same.get("crash_t", 0) < CRASH_TTL:
+            # a sibling died at `crash` layers: stay just below that (not at what
+            # some sibling happened to be given, which says nothing about limits)
+            return max(0, min(layers, max(own.get("ok_layers", 0), crash - 1)))
+        return layers
+
+    def set_kind(self, dev: str, kind: str | None) -> None:
+        if dev and kind and self.data.get(dev, {}).get("_kind") != kind:
+            with self._lock:
+                self.data.setdefault(dev, {})["_kind"] = kind
+                self._save()
+
+    def loaded(self, dev: str, model: str, layers: int) -> None:
+        if not dev or layers <= 0:
+            return
+        with self._lock:
+            kind = self.data.get(dev, {}).get("_kind")
+            for key in ([dev] + ([f"kind:{kind}"] if kind else [])):
+                entry = self._entry(key, model)
+                entry["ok_layers"] = max(entry.get("ok_layers", 0), layers)
+                if entry.get("crash_layers", 10 ** 9) <= layers:
+                    entry.pop("crash_layers", None)     # it just loaded that many
+                    entry.pop("crash_t", None)
+            self._save()
+
+    def crashed(self, dev: str, model: str, layers: int) -> None:
+        if not dev or layers <= 0:
+            return
+        with self._lock:
+            kind = self.data.get(dev, {}).get("_kind")
+            for key in ([dev] + ([f"kind:{kind}"] if kind else [])):
+                entry = self._entry(key, model)
+                entry["crash_layers"] = min(entry.get("crash_layers", 10 ** 9), layers)
+                entry["crash_t"] = time.time()
+                if entry.get("ok_layers", 0) >= layers:  # it was fine before, not now
+                    entry["ok_layers"] = layers - 1
+            self._save()
+
+
+# --------------------------------------------------------------------------
+# One connected browser
+
+
+def _peer_class():
+    from .host import WSStage
+
+    class Peer(WSStage):
+        def __init__(self, name, conn, dev, have, ua):
+            super().__init__(name, conn, (0, 0))
+            self.dev = dev
+            self.have = set(have)
+            self.ua = ua
+            self.loaded = None          # (model, start, end) held in its memory
+            self.last_seen = time.time()
+            self.gone = threading.Event()
+            self.kind = None
+            self.joined = time.time()
+
+        def _lost(self, why: str) -> None:
+            super()._lost(why)
+            self.gone.set()
+
+        @property
+        def alive(self) -> bool:
+            return not self._closed and not self.gone.is_set()
+
+        def stats(self) -> dict:
+            return dict(super().stats(), dev=self.dev, kind=self.kind)
+
+    return Peer
+
+
+# --------------------------------------------------------------------------
+
+
+class FleetPipelineMixin:
+    """HostPipeline whose browser stages can be swapped while it runs."""
+
+    fleet = None
+
+    def recover(self, suspect=None, wait: float | None = None) -> list[str]:
+        fleet = self.fleet
+        dropped = [i for i, peer in enumerate(fleet.seats) if peer is None or not peer.alive]
+        if not dropped:
+            return []
+        names = [fleet.seat_names[i] for i in dropped]
+        log("recovery_waiting", workers=names)
+        deadline = time.time() + (wait if wait is not None else fleet.grace + fleet.load_idle)
+        with fleet.cond:
+            while time.time() < deadline:
+                if all(fleet.seats[i] is not None and fleet.seats[i].alive for i in dropped):
+                    log("recovered", workers=names)
+                    return names
+                fleet.cond.wait(0.25)
+        log("recovery_timeout", workers=names)
+        return []
+
+    def check_alive(self, timeout: float = 5.0) -> None:
+        if any(peer is None or not peer.alive for peer in self.fleet.seats):
+            self.recover()
+        super().check_alive(timeout)
+
+
+class Fleet:
+    def __init__(self, state, model_path: str, cfg, token: str, *, min_workers: int = 1,
+                 mac_max_layers: int = 0, desktop_budget_mb: int = 0,
+                 budgets: dict | None = None, grace: float = 30.0, settle: float = 3.0,
+                 load_idle: float = 45.0, limits: DeviceLimits | None = None):
+        self.state = state
+        self.model_path = model_path
+        self.model_id = Path(model_path).name
+        self.cfg = cfg
+        self.token = token
+        self.min_workers = max(1, min_workers)
+        self.mac_max_layers = mac_max_layers
+        self.desktop_budget_mb = desktop_budget_mb
+        self.budgets = budgets or {}
+        self.grace = grace
+        self.settle = settle
+        self.load_idle = load_idle
+        self.limits = limits or DeviceLimits()
+        self.Peer = _peer_class()
+        self.lock = threading.RLock()
+        self.cond = threading.Condition(self.lock)
+        self.peers: dict[str, object] = {}      # name -> live Peer
+        self.measured: dict[str, dict] = {}     # device id (or name) -> probe result
+        self.seats: list = []                   # Peer or None, in pipeline order
+        self.seat_names: list[str] = []
+        self.seat_devs: list[str] = []
+        self.ranges: list[tuple[int, int]] = []
+        self.vacant_since: dict[int, float] = {}
+        self.filling: set[int] = set()
+        self.local = None
+        self.local_start = None
+        self.pipeline = None
+        self.coordinator = None
+        self.last_change = time.time()
+        self.status = "waiting for devices"
+        self._mac_cache = None                   # (ms_per_layer, cap, dtype)
+        from .host import _layer_params
+
+        self.layer_bytes = _layer_params(cfg) + 4 * (
+            cfg.heads * cfg.head_dim * 2 + cfg.hidden * 2
+            + cfg.kv_heads * cfg.head_dim * 2 + cfg.intermediate * 2)
+
+    # -- connections ----------------------------------------------------------
+
+    def join(self, sock, query: dict) -> None:
+        """Called on the connection's own thread; returns when the peer is gone."""
+        from .protocol import Connection
+
+        first = lambda key, default="": (query.get(key) or [default])[0]
+        base = first("name", "device")[:24] or "device"
+        dev = first("dev")[:32]
+        have = [h for h in first("have").split(",") if h]
+        crashed = first("crashed")[:80]
+        if crashed:
+            self._note_crash(dev, crashed)
+        with self.cond:
+            name = None
+            for old_name, old in list(self.peers.items()):
+                if dev and old.dev == dev:
+                    name = old_name          # same device: keep its name
+                    old._lost("the device reconnected")
+            if name is None:
+                # a device that was in a seat before keeps that seat's name
+                for i, seat_dev in enumerate(self.seat_devs):
+                    if dev and seat_dev == dev:
+                        name = self.seat_names[i]
+            if name is None:
+                name, n = base, 2
+                taken = set(self.peers) | set(self.seat_names)
+                while name in taken:
+                    name, n = f"{base}-{n}", n + 1
+            peer = self.Peer(name, Connection(sock, f"ws:{name}"), dev, have,
+                             first("ua")[:60])
+            peer.on_lost = self._on_lost
+            self.peers[name] = peer
+            self.last_change = time.time()
+            self.cond.notify_all()
+        log("worker_connected", name=name, dev=dev, crashed=crashed or None)
+        peer.gone.wait()
+
+    def _note_crash(self, dev: str, slice_id: str) -> None:
+        try:
+            model, span = slice_id.rsplit(":", 1)
+            start, end = (int(v) for v in span.split("-"))
+        except ValueError:
+            return
+        if model != self.model_id or end <= start:
+            return
+        self.limits.crashed(dev, model, end - start)
+        log("device_crashed_loading", dev=dev, layers=end - start,
+            note="this device gets fewer layers from now on")
+
+    def _on_lost(self, peer) -> None:
+        with self.cond:
+            if self.peers.get(peer.name) is peer:
+                del self.peers[peer.name]
+            for i, seat in enumerate(self.seats):
+                if seat is peer:
+                    self.seats[i] = None
+                    self.vacant_since[i] = time.time()
+                    log("seat_open", worker=peer.name, layers=list(self.ranges[i]))
+            self.last_change = time.time()
+            self.cond.notify_all()
+
+    # -- measuring --------------------------------------------------------------
+
+    def _key(self, peer) -> str:
+        return peer.dev or peer.name
+
+    def _probe(self, peer) -> dict:
+        cfg = self.cfg
+        try:
+            reply, _ = peer._call({"op": "probe", "token": self.token, "hidden": cfg.hidden,
+                                   "heads": cfg.heads, "kv_heads": cfg.kv_heads,
+                                   "head_dim": cfg.head_dim, "intermediate": cfg.intermediate,
+                                   "desktop_budget_mb": self.desktop_budget_mb or None,
+                                   "budgets": self.budgets or None},
+                                  timeout=120, idle=60)
+            result = {"ms_per_layer": float(reply["ms_per_layer"]),
+                      "budget_mb": float(reply.get("budget_mb", 400)),
+                      "kind": reply.get("kind")}
+            # --budget KIND=MB applies to the kind the planner sees
+            if result["kind"] in self.budgets:
+                result["budget_mb"] = float(self.budgets[result["kind"]])
+        except RuntimeError as exc:          # connected but cannot compute
+            log("probe_failed", name=peer.name, error=str(exc), note="standby, 0 layers")
+            result = {"ms_per_layer": 1e6, "budget_mb": 0.0, "kind": "no-gpu"}
+        pings = []
+        for _ in range(5):
+            begin = time.perf_counter()
+            peer._call({"op": "ping", "token": self.token}, timeout=15)
+            pings.append((time.perf_counter() - begin) * 1000.0)
+        # + ~2 ms the device spends encoding/submitting its GPU work per pass
+        result["round_trip_ms"] = round(min(pings) + 2.0, 1)
+        log("device_measured", name=peer.name, dev=peer.dev, **result)
+        return result
+
+    def _measure(self, peers) -> list:
+        """Probe peers not measured yet (by device id, so reconnects are free)."""
+        todo = [p for p in peers if self._key(p) not in self.measured]
+        failed = []
+
+        def run(peer):
+            try:
+                self.measured[self._key(peer)] = self._probe(peer)
+            except Exception as exc:  # noqa: BLE001 - the device dropped
+                log("probe_lost", name=peer.name, error=f"{type(exc).__name__}: {exc}")
+                failed.append(peer.name)
+
+        if todo:
+            with ThreadPoolExecutor(max_workers=len(todo)) as pool:
+                list(pool.map(run, todo))
+        for peer in peers:
+            m = self.measured.get(self._key(peer))
+            if m:
+                peer.kind = m.get("kind")
+                self.limits.set_kind(peer.dev, peer.kind)
+        return failed
+
+    def _max_layers(self, peer, use_kind: bool = True) -> int:
+        m = self.measured[self._key(peer)]
+        budget_layers = int(m["budget_mb"] * 1e6 // self.layer_bytes)
+        return self.limits.cap(peer.dev, self.model_id, budget_layers, m.get("kind"),
+                               use_kind=use_kind)
+
+    def _mac_info(self):
+        if self._mac_cache is None:
+            import torch
+
+            from .host import mac_dtype, mac_layer_budget, mac_ms_per_layer
+
+            device = "mps" if torch.backends.mps.is_available() else "cpu"
+            dtype = mac_dtype(self.cfg, self.cfg.layers, device)
+            ms = mac_ms_per_layer(self.model_path, self.cfg, device, dtype)
+            cap = self.mac_max_layers or mac_layer_budget(self.cfg, dtype)
+            self._mac_cache = (ms, min(cap, self.cfg.layers), dtype)
+        return self._mac_cache
+
+    # -- planning ------------------------------------------------------------
+
+    def _plan(self, peers):
+        from .host import match_saved_same_size
+        from .planner import Device, PlanError, plan_latency, ranges_from_plan
+
+        mac_ms, mac_cap, _ = self._mac_info()
+        def devices_for(use_kind):
+            return [Device(p.name, self.measured[self._key(p)]["ms_per_layer"],
+                           self._max_layers(p, use_kind),
+                           self.measured[self._key(p)]["round_trip_ms"]) for p in peers]
+
+        devices = devices_for(True)
+        try:
+            try:
+                plan = plan_latency(devices, self.cfg.layers, mac_ms, mac_cap)
+            except PlanError:
+                # guesses learned from same-kind devices are only guesses: if
+                # they make the plan impossible, plan without them
+                devices = devices_for(False)
+                plan = plan_latency(devices, self.cfg.layers, mac_ms, mac_cap)
+        except PlanError as exc:
+            held = sum(min(d.max_layers, self.cfg.layers) for d in devices) + mac_cap
+            raise PlanWaiting(f"{exc}; short by {self.cfg.layers - held} layer(s): "
+                              f"add a device") from exc
+        names, ranges, local_start = ranges_from_plan(plan, [d.name for d in devices])
+        have = {}
+        for p in peers:
+            have[p.name] = set(p.have)
+            if p.loaded and p.loaded[0] == self.model_id:
+                have[p.name].add(f"{self.model_id}:{p.loaded[1]}-{p.loaded[2]}")
+        names = match_saved_same_size(names, ranges, have, self.model_id)
+        log("plan", mac_ms_per_layer=round(mac_ms, 2), mac_max_layers=mac_cap,
+            mac_layers=plan["mac_layers"], predicted_ms_per_token=plan["ms_per_token"],
+            devices={d.name: {"layers": plan["layers"][d.name], "ms_per_layer": d.ms_per_layer,
+                              "max_layers": d.max_layers, "round_trip_ms": d.round_trip_ms}
+                     for d in devices})
+        return names, ranges, local_start
+
+    # -- loading -------------------------------------------------------------
+
+    def _load(self, peer, span) -> None:
+        start, end = span
+        if peer.loaded == (self.model_id, start, end):
+            return
+        reply, _ = peer._call({"op": "hello", "proto": 1, "token": self.token,
+                               "name": peer.name, "model": self.model_id,
+                               "start": start, "end": end, "session": "probe"},
+                              timeout=3600, idle=self.load_idle)
+        peer.loaded = (self.model_id, start, end)
+        peer.have.add(f"{self.model_id}:{start}-{end}")
+        self.limits.loaded(peer.dev, self.model_id, end - start)
+        log("worker_hello", name=peer.name, layers=[start, end], device=reply.get("device"))
+
+    def _load_all(self, pairs) -> list[str]:
+        failed = []
+
+        def run(pair):
+            peer, span = pair
+            try:
+                self._load(peer, span)
+            except Exception as exc:  # noqa: BLE001
+                log("worker_failed", name=peer.name, error=f"{type(exc).__name__}: {exc}")
+                failed.append(peer.name)
+                if peer.alive:
+                    peer._lost(f"load failed: {exc}")
+
+        if pairs:
+            with ThreadPoolExecutor(max_workers=len(pairs)) as pool:
+                list(pool.map(run, pairs))
+        return failed
+
+    def _build_local(self, local_start: int) -> None:
+        if self.local is not None and self.local_start == local_start:
+            return
+        import gc
+
+        import torch
+
+        from .host import build_local_stage
+
+        if self.local is not None:           # free the old Mac layers first
+            if self.pipeline is not None:
+                self.pipeline.stages = [s for s in self.pipeline.stages if s is not self.local]
+            self.local = None
+            gc.collect()
+            if torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+        self.local = build_local_stage(self.model_path, self.cfg, local_start)
+        self.local_start = local_start
+
+    # -- the main loop -------------------------------------------------------
+
+    def _alive_peers(self):
+        with self.lock:
+            return sorted((p for p in self.peers.values() if p.alive),
+                          key=lambda p: (p.joined, p.name))
+
+    def _wait_ready(self) -> None:
+        with self.cond:
+            while True:
+                alive = [p for p in self.peers.values() if p.alive]
+                quiet = time.time() - self.last_change
+                if len(alive) >= self.min_workers and quiet >= self.settle:
+                    return
+                self.status = (f"waiting for devices ({len(alive)} connected, "
+                               f"need {self.min_workers})")
+                self.cond.wait(0.5)
+
+    def _wait_change(self, since: float) -> None:
+        with self.cond:
+            while self.last_change <= since:
+                self.cond.wait(1.0)
+
+    def build(self) -> None:
+        """Measure, plan, load and publish. Holds the chat lock: no prompt runs
+        while layers move."""
+        with self.state.chat_lock:
+            self.status = "measuring devices"
+            peers = self._alive_peers()
+            lost = self._measure(peers)
+            if lost:
+                raise LoadFailed(lost)
+            peers = [p for p in peers if p.alive]
+            self.status = "planning"
+            names, ranges, local_start = self._plan(peers)
+            by_name = {p.name: p for p in peers}
+            self.status = "loading layers"
+            failed = self._load_all([(by_name[n], span) for n, span in zip(names, ranges)])
+            if failed:
+                raise LoadFailed(failed)
+            self.status = "loading this Mac's layers"
+            self._build_local(local_start)
+            stages = [by_name[n] for n in names]
+            for peer, span in zip(stages, ranges):
+                peer.layers = span
+            with self.cond:
+                self.seats = list(stages)
+                self.seat_names = list(names)
+                self.seat_devs = [p.dev for p in stages]
+                self.ranges = list(ranges)
+                self.vacant_since = {}
+            self._publish(stages)
+        self.status = "ready"
+        log("chat_ready", stages=[{"name": s.name, "layers": list(s.layers)}
+                                  for s in self.pipeline.stages])
+
+    def _publish(self, stages) -> None:
+        import torch
+
+        from .host import HostPipeline
+
+        everything = list(stages) + [self.local]
+        if self.pipeline is None:
+            Pipe = type("FleetPipeline", (FleetPipelineMixin, HostPipeline), {})
+            self.pipeline = Pipe(everything, self.cfg)
+            self.pipeline.fleet = self
+        else:
+            self.pipeline.stages = everything
+        self.state.pipeline = self.pipeline
+        self.state.model_id = self.model_id
+        if self.coordinator is None:
+            from .coordinator import Coordinator
+
+            device = "mps" if torch.backends.mps.is_available() else "cpu"
+            self.coordinator = Coordinator(self.model_path, self.pipeline, device=device,
+                                           dtype=torch.float32)
+        self.state.coordinator = self.coordinator
+        log("pipeline", stages=[{"name": s.name, "layers": list(s.layers)}
+                                for s in self.pipeline.stages])
+
+    def run(self) -> None:
+        while True:
+            self._wait_ready()
+            mark = self.last_change
+            try:
+                self.build()
+            except PlanWaiting as exc:
+                self.status = "waiting for more devices: " + str(exc)
+                log("plan_waiting", error=str(exc))
+                self._wait_change(mark)
+                continue
+            except LoadFailed as exc:
+                self.status = "a device dropped while loading; re-planning"
+                log("load_failed", workers=exc.names,
+                    note="re-planning with the devices that are connected")
+                continue
+            # --workers only gates the first start; later re-plans use whoever is
+            # left (the planner says if that is not enough memory)
+            self.min_workers = 1
+            self._supervise()
+            log("replanning", reason=self.status)
+
+    def _supervise(self) -> None:
+        """Keep every seat filled; return when a full re-plan is needed."""
+        while True:
+            with self.cond:
+                self.cond.wait(1.0)
+                vacant = [i for i, p in enumerate(self.seats)
+                          if (p is None or not p.alive) and i not in self.filling]
+                if not vacant:
+                    continue
+                busy = {id(p) for p in self.seats if p is not None}
+                spare = [p for p in self.peers.values() if p.alive and id(p) not in busy]
+            for i in vacant:
+                start, end = self.ranges[i]
+                need = end - start
+                same = [p for p in spare if p.dev and p.dev == self.seat_devs[i]]
+                pick = same[0] if same else None
+                waited = time.time() - self.vacant_since.get(i, time.time())
+                if pick is None and waited >= min(5.0, self.grace):
+                    # another device that can hold these layers (prefer the fastest)
+                    self._measure(spare)
+                    fits = [p for p in spare if p.alive and self._key(p) in self.measured
+                            and self._max_layers(p) >= need]
+                    fits.sort(key=lambda p: self.measured[self._key(p)]["ms_per_layer"])
+                    pick = fits[0] if fits else None
+                if pick is not None:
+                    spare.remove(pick)
+                    self._fill(i, pick)
+                elif waited >= self.grace:
+                    self.status = (f"{self.seat_names[i]} did not come back and no other "
+                                   f"device can take layers {start}-{end}")
+                    return
+
+    def _fill(self, index: int, peer) -> None:
+        self.filling.add(index)
+
+        def run():
+            span = self.ranges[index]
+            try:
+                self._load(peer, span)
+            except Exception as exc:  # noqa: BLE001
+                log("seat_fill_failed", seat=self.seat_names[index], worker=peer.name,
+                    error=f"{type(exc).__name__}: {exc}")
+                if peer.alive:
+                    peer._lost(f"load failed: {exc}")
+            else:
+                peer.layers = span
+                with self.cond:
+                    self.seats[index] = peer
+                    self.seat_devs[index] = peer.dev
+                    self.vacant_since.pop(index, None)
+                    stages = self.pipeline.stages
+                    stages[index] = peer
+                    self.cond.notify_all()
+                log("seat_filled", seat=self.seat_names[index], worker=peer.name,
+                    layers=list(span))
+            finally:
+                self.filling.discard(index)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    # -- status --------------------------------------------------------------
+
+    def summary(self) -> dict:
+        with self.lock:
+            seats = {id(p): i for i, p in enumerate(self.seats) if p is not None}
+            devices = []
+            for p in sorted(self.peers.values(), key=lambda p: p.name):
+                m = self.measured.get(self._key(p), {})
+                i = seats.get(id(p))
+                devices.append({"name": p.name, "kind": m.get("kind"),
+                                "layers": list(self.ranges[i]) if i is not None else None,
+                                "state": "serving" if i is not None else "standby",
+                                "ms_per_layer": m.get("ms_per_layer")})
+            for i, p in enumerate(self.seats):
+                if p is None or not p.alive:
+                    devices.append({"name": self.seat_names[i], "kind": None,
+                                    "layers": list(self.ranges[i]), "state": "missing"})
+            return {"status": self.status, "devices": devices,
+                    "mac_layers": (self.cfg.layers - self.local_start)
+                    if self.local_start is not None else None}

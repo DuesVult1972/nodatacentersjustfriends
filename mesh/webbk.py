@@ -729,6 +729,7 @@ export async function createEngine(shardUrl, opts = {}) {
   const timing = { n: 0, encode: 0, wait: 0 };
   return {
     manifest,
+    dispose() { try { device.destroy(); } catch (e) {} },
     get position() { return position; },
     reset() { position = 0; },
     truncate(keep) { position = keep; },
@@ -1194,7 +1195,13 @@ export async function probeWebGL(d) {
     const ios = /iPhone|iPad/.test(ua) ||
                 (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1);
     // + norms/rope/attention on the CPU, ~15% in the CPU engine's profile
-    return { ms_per_layer: +(total * 1.15).toFixed(2), budget_mb: d.budget_mb || (ios ? 400 : (d.desktop_budget_mb || 1500)),
+    // Measured 2026-11-16 on real devices: WebGL holds the slice twice while
+    // it uploads (page copy + graphics copy). iPhones/iPads: 193 MB loaded,
+    // 386 MB killed the page. Intel Mac mini (8 GB, ~1.5 GB graphics memory):
+    // killed at 1.16 GB and above. Start below those; crashes still teach the
+    // host per device (mesh/fleet.py DeviceLimits).
+    return { ms_per_layer: +(total * 1.15).toFixed(2),
+             budget_mb: d.budget_mb || (ios ? 250 : (d.desktop_budget_mb || 700)),
              kind: ios ? 'ios-webgl' : 'desktop-webgl', renderer: gl.renderer,
              probe_ms: Math.round(performance.now() - t0) };
   } finally { gl.dispose(); }
@@ -1285,6 +1292,7 @@ export async function createCpuEngine(shardUrl, opts = {}) {
   return {
     kind: gl ? 'webgl' : 'cpu',
     manifest,
+    dispose() { if (gl) gl.dispose(); W.clear(); kv.clear(); },
     get position() { return position; },
     reset() { position = 0; },
     truncate(keep) { position = keep; },
@@ -1390,10 +1398,15 @@ function keepAwake(say) {
         st.lock.addEventListener('release', () => { if (!held()) showBanner(true); });
       } catch (e) { st.lock = null; }
     }
-    if (!(st.lock && !st.lock.released)) await startVideo();
+    // Run the video too even when the lock was granted: iPhones still slept with
+    // a wake lock reported as held (2026-11-16).
+    const videoOk = await startVideo();
+    const how = (st.lock && !st.lock.released ? 'wake lock' : '') +
+                (videoOk ? (st.lock && !st.lock.released ? ' + video' : 'video') : '');
+    if (st.reported !== how) { st.reported = how; reportDiag('keep-awake: ' + (how || 'NONE') + (fromTap ? ' (after tap)' : '')); }
     if (held()) {
       showBanner(false);
-      tell(st.lock ? 'screen kept on (wake lock)' : 'screen kept on (video fallback)', 'ok');
+      tell('screen kept on (' + how + ')', 'ok');
     } else {
       showBanner(true);
       tell(fromTap ? 'could not keep the screen on: set Auto-Lock to Never while contributing'
@@ -1407,6 +1420,119 @@ function keepAwake(say) {
     else say('tab backgrounded: this device is paused until it is visible again', 'bad');
   });
   acquire(false);
+}
+
+// ---------------------------------------------------------------------------
+// The worker page's life: name, stable device id, saved slices, crash report,
+// connect, and reconnect when the host goes away. The HTML page calls this with
+// the real browser; the device simulator (scripts/simdevice.mjs) calls it in
+// Node with fakes for storage, so both run the same code.
+const SLICE_TTL_MS = 24 * 60 * 60 * 1000;
+const PAGE_RETRY_MS = 4000;
+function friendlyName(ua, touch) {
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && touch > 1)) return 'ipad';
+  if (/iPhone/.test(ua)) return 'iphone';
+  if (/Android/.test(ua)) return 'android';
+  if (/Macintosh/.test(ua)) return 'mac';
+  if (/Windows/.test(ua)) return 'pc';
+  return 'device';
+}
+export async function pruneOldSlices(say) {
+  try {
+    const cache = await caches.open('qwenmesh-shards-v1');
+    let used = {};
+    try { used = JSON.parse(localStorage.getItem('qm_used') || '{}'); } catch (e) { used = {}; }
+    const now = Date.now();
+    let removed = 0;
+    for (const req of await cache.keys()) {
+      const key = new URL(req.url).pathname;
+      if (!(key in used)) { used[key] = now; continue; }
+      if (now - used[key] > SLICE_TTL_MS) { await cache.delete(req); delete used[key]; removed += 1; }
+    }
+    try { localStorage.setItem('qm_used', JSON.stringify(used)); } catch (e) {}
+    if (removed) say('removed ' + removed + ' saved slice(s) unused for a day', 'muted');
+  } catch (e) { /* no Cache API here */ }
+}
+export async function clearSavedSlices(say) {
+  try {
+    await caches.delete('qwenmesh-shards-v1');
+    try { localStorage.removeItem('qm_used'); } catch (e) {}
+    say('all saved layers removed from this device', 'ok');
+  } catch (e) { say('could not remove saved layers: ' + e.message, 'bad'); }
+}
+async function savedSlices() {
+  try {
+    const cache = await caches.open('qwenmesh-shards-v1');
+    return (await cache.keys()).map((req) => {
+      const m = new URL(req.url).pathname.match(/^\/shard-cache\/([^/]+)\/([0-9]+-[0-9]+)\//);
+      return m ? decodeURIComponent(m[1]) + ':' + m[2] : null;
+    }).filter(Boolean);
+  } catch (e) { return []; }
+}
+export function startWorkerPage({ say, reload, onState }) {
+  let running = false;
+  const p = new URLSearchParams(location.search);
+  const token = p.get('token') || '';
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  const touch = (typeof navigator !== 'undefined' && navigator.maxTouchPoints) || 0;
+  let name = p.get('name') || 'device';
+  if (name === 'device') name = friendlyName(ua, touch);
+  let dev = '';
+  try {
+    dev = localStorage.getItem('qm_dev') || '';
+    if (!dev) { dev = Math.random().toString(36).slice(2, 12); localStorage.setItem('qm_dev', dev); }
+  } catch (e) { dev = 'p' + Math.random().toString(36).slice(2, 12); }
+  // A slice marker left from last time means the browser killed this page while
+  // it was loading those layers (a normal disconnect clears it).
+  let crashed = '';
+  try { crashed = localStorage.getItem('qm_loading') || ''; localStorage.removeItem('qm_loading'); } catch (e) {}
+  if (crashed) say('this page was closed while loading ' + crashed + ' (probably out of memory); telling the host', 'bad');
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+  function go() {
+    if (running) return;
+    running = true;
+    if (onState) onState('connecting');
+    pruneOldSlices(say).then(savedSlices).then((have) => {
+      const q = new URLSearchParams({ token, name, dev, ua: ua.slice(0, 60) });
+      if (have.length) q.set('have', have.join(','));
+      if (crashed) { q.set('crashed', crashed); crashed = ''; }
+      const wsUrl = `${scheme}://${location.host}/ws?${q}`;
+      say('connecting as ' + name + (have.length ? ' (saved: ' + have.join(', ') + ')' : ''), 'muted');
+      workerMain({ shardUrl: '/shard', wsUrl, onStatus: say })
+        .catch((e) => say('worker stopped: ' + e, 'bad'))
+        .then((result) => {
+          running = false;
+          if (onState) onState('disconnected');
+          if (result && result.refused) {
+            say('no free seat right now; checking again in 15 s', 'muted');
+            setTimeout(go, 15000);
+            return;
+          }
+          say('host gone; reloading as soon as it is back', 'muted');
+          waitForHostThenReload();
+        });
+    });
+  }
+  // Reloading (rather than redialling) means a restarted host also hands every
+  // device its newest page and engine code; saved layers survive the reload.
+  function waitForHostThenReload() {
+    let fails = 0;
+    try {
+      const last = +sessionStorage.getItem('qm_last') || 0;
+      fails = (Date.now() - last < 60000) ? (+sessionStorage.getItem('qm_fails') || 0) + 1 : 0;
+      sessionStorage.setItem('qm_fails', String(fails));
+      sessionStorage.setItem('qm_last', String(Date.now()));
+    } catch (e) { fails = 0; }
+    const delay = Math.min(60000, fails < 3 ? PAGE_RETRY_MS : PAGE_RETRY_MS * 2 ** (fails - 2));
+    if (fails >= 3) say('failed ' + fails + ' times in a row; next try in ' + Math.round(delay / 1000) + ' s', 'bad');
+    setTimeout(function check() {
+      fetch('/status', { cache: 'no-store' })
+        .then((r) => { if (r.ok) reload(); else throw new Error(); })
+        .catch(() => setTimeout(check, PAGE_RETRY_MS));
+    }, delay);
+  }
+  go();
+  return { name, dev, go };
 }
 
 export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
@@ -1445,7 +1571,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
     };
     ws.onerror = () => { /* close handler reports */ };
     let refused = false;
-    ws.onclose = () => { say('coordinator closed the connection'); resolve({ closed: true, refused }); };
+    ws.onclose = () => {
+      try { localStorage.removeItem('qm_loading'); } catch (e) {}   // not a crash
+      say('coordinator closed the connection'); resolve({ closed: true, refused });
+    };
 
     // Keep the phone's Wi-Fi radio awake while it is generating. Between tokens
     // a device idles 200+ ms while the others work; the radio dozes and a frame
@@ -1512,6 +1641,14 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             } catch (e) { /* the close handler deals with a dead socket */ }
           };
           const keepalive = setInterval(sendProgress, 5000);
+          // Crash marker: if the browser kills this page while it loads (out of
+          // memory), the marker is still there when the page reopens and is
+          // reported to the host, which then gives this device fewer layers. A
+          // normal disconnect clears it (see ws.onclose).
+          const sliceId = `${header.model}:${header.start}-${header.end}`;
+          try { localStorage.setItem('qm_loading', sliceId); } catch (e) {}
+          if (engine && engine.dispose) { engine.dispose(); }
+          engine = null;
           try {
             const be = await pickBackend();
             if (be !== 'webgpu') say(be === 'webgl' ? 'no WebGPU here: using the GPU through WebGL2'
@@ -1527,6 +1664,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
                 } });
           } finally {
             clearInterval(keepalive);
+            try { localStorage.removeItem('qm_loading'); } catch (e) {}
           }
           reportDiag(`ready: page open ${(performance.now() / 1000).toFixed(1)} s`);
           if (engine.kind === undefined) try {

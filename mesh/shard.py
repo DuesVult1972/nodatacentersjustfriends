@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 import struct
 from pathlib import Path
 
@@ -138,11 +140,44 @@ def get_shard(model_dir: str | Path, start: int, end: int,
         # Never serve a shard for the wrong range: a stale cache keyed by the
         # model name alone would hand a device the wrong layers.
         if manifest.get("start") == start and manifest.get("end") == end:
+            try:
+                os.utime(blob_path)          # most recently used: evicted last
+            except OSError:
+                pass
             return manifest, blob_path.read_bytes()
     manifest, blob = build_shard(model_dir, start, end)
-    meta.write_text(json.dumps(manifest))
-    blob_path.write_bytes(blob)
+    _save_bounded(Path(cache_dir), meta, blob_path, manifest, blob)
     return manifest, blob
+
+
+def _save_bounded(cache_dir: Path, meta: Path, blob_path: Path, manifest: dict,
+                  blob: bytes) -> None:
+    """Save a cut slice for next time, but never fill the disk: every re-plan
+    can cut new ranges, and on 2026-11-16 ~40 of them (13 GB) filled it. Keeps
+    the cache under QWENMESH_SHARD_CACHE_GB (default 3), evicting the least
+    recently used slices, and saves nothing when under 2 GB would be left."""
+    cap = float(os.environ.get("QWENMESH_SHARD_CACHE_GB", "3")) * 1e9
+    if len(blob) > cap or shutil.disk_usage(cache_dir).free - len(blob) < 2e9:
+        return
+    bins = sorted(cache_dir.glob("*.bin"), key=lambda p: p.stat().st_mtime)
+    total = sum(p.stat().st_size for p in bins)
+    while bins and total + len(blob) > cap:
+        old = bins.pop(0)
+        total -= old.stat().st_size
+        for path in (old, old.with_name(old.name[:-4] + ".json")):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    try:
+        meta.write_text(json.dumps(manifest))
+        blob_path.write_bytes(blob)
+    except OSError:                          # disk trouble: serve without saving
+        for path in (meta, blob_path):
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 _ = struct  # struct kept for callers that want to pack offsets ad hoc

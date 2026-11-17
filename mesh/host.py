@@ -53,6 +53,8 @@ here; nothing else is uploaded.</p>
 <button id="btn" onclick="go()">Start contributing</button>
 <button id="clear" onclick="clearSaved()" style="margin-left:8px;padding:10px 14px;border-radius:9px;border:1px solid #2c3442;background:transparent;color:#e6e9ef;font:inherit">Remove saved layers</button>
 <p class="muted">Starts automatically and reconnects by itself. The button is only a fallback.</p>
+<p id="me" style="font-weight:600;margin:10px 0 4px"></p>
+<div id="fleet" class="muted" style="font-size:13px;line-height:1.6"></div>
 <section id="chat">
 <form id="ask" autocomplete="off">
   <input id="prompt" placeholder="Ask the mesh something" enterkeyhint="send">
@@ -64,115 +66,39 @@ Keep this tab open while it answers.</pre>
 </section>
 <pre id="log">idle</pre>
 <script type="module">
-import { workerMain } from '/shader.js';
+import { startWorkerPage, clearSavedSlices } from '/shader.js';
 const el = document.getElementById('log');
 const lines = [];
 const say = (s, cls) => {
   lines.push(cls ? `<span class="${cls}">${s}</span>` : s);
   el.innerHTML = lines.slice(-14).join('\\n');
 };
-// Starts by itself and keeps itself connected: if the host restarts or drops
-// this device, the page dials back in after a short pause. No taps, no reloads.
-let running = false;
-const RETRY_MS = 4000;
+// Starts by itself and keeps itself connected (see startWorkerPage in the
+// engine code, which the device simulator runs too).
+let page = null;
 function go() {
-  if (running) return;
-  running = true;
-  document.getElementById('btn').disabled = true;
-  const p = new URLSearchParams(location.search);
-  const token = p.get('token') || '';
-  const name = p.get('name') || 'browser';
-  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-  let dev = '';
-  try {
-    dev = localStorage.getItem('qm_dev') || '';
-    if (!dev) { dev = Math.random().toString(36).slice(2, 12); localStorage.setItem('qm_dev', dev); }
-  } catch (e) { dev = 'p' + Math.random().toString(36).slice(2, 12); }
-  const base = `${scheme}://${location.host}/ws?token=${encodeURIComponent(token)}&name=${name}&dev=${dev}`;
-  pruneOldSlices().then(savedSlices).then((have) => {
-  const wsUrl = base + (have.length ? '&have=' + encodeURIComponent(have.join(',')) : '');
-  say('connecting' + (have.length ? ' (saved: ' + have.join(', ') + ')' : ''), 'muted');
-  workerMain({ shardUrl: '/shard', wsUrl, onStatus: (s, cls) => say(s, cls) })
-    .catch((e) => say('worker stopped: ' + e, 'bad'))
-    .then((result) => {
-      running = false;
-      if (result && result.refused) {
-        say('no free seat right now; checking again in 15 s', 'muted');
-        setTimeout(go, 15000);
-        return;
-      }
-      say('host gone; reloading as soon as it is back', 'muted');
-      waitForHostThenReload();
-    });
-  });
-}
-// Saved slices unused for a day are deleted when the page opens; the button
-// removes them all. (A page can only clean up while it is open.)
-const SLICE_TTL_MS = 24 * 60 * 60 * 1000;
-async function pruneOldSlices() {
-  try {
-    const cache = await caches.open('qwenmesh-shards-v1');
-    let used = {};
-    try { used = JSON.parse(localStorage.getItem('qm_used') || '{}'); } catch (e) { used = {}; }
-    const now = Date.now();
-    let removed = 0;
-    for (const req of await cache.keys()) {
-      const key = new URL(req.url).pathname;
-      if (!(key in used)) { used[key] = now; continue; }   // saved before ages were kept
-      if (now - used[key] > SLICE_TTL_MS) {
-        await cache.delete(req); delete used[key]; removed += 1;
-      }
-    }
-    try { localStorage.setItem('qm_used', JSON.stringify(used)); } catch (e) {}
-    if (removed) say('removed ' + removed + ' saved slice(s) unused for a day', 'muted');
-  } catch (e) { /* no Cache API here: nothing saved, nothing to prune */ }
-}
-async function clearSaved() {
-  try {
-    await caches.delete('qwenmesh-shards-v1');
-    try { localStorage.removeItem('qm_used'); } catch (e) {}
-    say('all saved layers removed from this device', 'ok');
-  } catch (e) { say('could not remove saved layers: ' + e.message, 'bad'); }
-}
-window.clearSaved = clearSaved;
-// Slices this device already holds ("model:start-end"), so the host can hand it
-// the same layers again instead of making it download someone else's.
-async function savedSlices() {
-  try {
-    const cache = await caches.open('qwenmesh-shards-v1');
-    return (await cache.keys()).map((req) => {
-      const m = new URL(req.url).pathname.match(new RegExp('^/shard-cache/([^/]+)/([0-9]+-[0-9]+)/'));
-      return m ? decodeURIComponent(m[1]) + ':' + m[2] : null;
-    }).filter(Boolean);
-  } catch (e) { return []; }
+  if (page) { page.go(); return; }
+  page = startWorkerPage({ say, reload: () => location.reload() });
+  document.getElementById('me').textContent = 'This device: ' + page.name;
 }
 window.go = go;
-// Reloading (rather than redialling from this page) means a restarted host also
-// hands every device its newest page and engine code. Saved layers survive the
-// reload, so it costs a checksum, not a download.
-function waitForHostThenReload() {
-  // Count quick consecutive reloads; if this page keeps failing right after it
-  // loads (a broken update, a device that cannot run the layers), wait longer
-  // each time instead of reloading every device in a tight loop.
-  let fails = 0;
+window.clearSaved = () => clearSavedSlices(say);
+// Every device in the mesh, so a missing one is easy to spot from any device.
+const fleetEl = document.getElementById('fleet');
+async function showFleet() {
   try {
-    const last = +sessionStorage.getItem('qm_last') || 0;
-    fails = (Date.now() - last < 60000) ? (+sessionStorage.getItem('qm_fails') || 0) + 1 : 0;
-    sessionStorage.setItem('qm_fails', String(fails));
-    sessionStorage.setItem('qm_last', String(Date.now()));
-  } catch (e) { fails = 0; }
-  const delay = Math.min(60000, fails < 3 ? RETRY_MS : RETRY_MS * 2 ** (fails - 2));
-  if (fails >= 3) say('failed ' + fails + ' times in a row; next try in ' + Math.round(delay / 1000) + ' s', 'bad');
-  setTimeout(function check() {
-    fetch('/status', { cache: 'no-store' })
-      .then((r) => { if (r.ok) location.reload(); else throw new Error(); })
-      .catch(() => setTimeout(check, RETRY_MS));
-  }, delay);
+    const s = await (await fetch('/status', { cache: 'no-store' })).json();
+    if (!s.devices) { fleetEl.textContent = ''; return; }
+    const mark = { serving: '●', standby: '○', missing: '✕' };
+    fleetEl.innerHTML = '<b>' + (s.status || '') + '</b><br>' + s.devices.map((d) =>
+      `${mark[d.state] || '?'} ${d.name}${d.layers ? ' · layers ' + d.layers.join('-') : ''}` +
+      `${d.state === 'missing' ? ' <span class="bad">missing: open or reload its page</span>' : ''}` +
+      `${d.state === 'standby' ? ' <span class="muted">standby</span>' : ''}`).join('<br>') +
+      (s.mac_layers ? `<br>● host Mac · ${s.mac_layers} layers` : '');
+  } catch (e) { /* host restarting */ }
 }
-// Some browsers only grant the screen wake lock after a tap; any tap re-asks.
-document.addEventListener('click', () => {
-  if ('wakeLock' in navigator) navigator.wakeLock.request('screen').catch(() => {});
-});
+setInterval(showFleet, 4000);
+showFleet();
 // Ask from this same tab: if this device opened a separate chat tab, iOS would
 // pause this one and the model's layers that live here would stall mid-answer.
 const form = document.getElementById('ask');
@@ -246,6 +172,7 @@ class HostState:
         self.have: dict[str, set] = {}  # device name -> {"model:start-end"} it holds
         self.dev: dict[str, str] = {}   # seat name -> stable device id from the page
         self.seat_lock = threading.Lock()
+        self.fleet = None               # mesh.fleet.Fleet under --plan auto
 
     def mark_vacant(self, stage) -> None:
         with self.seat_lock:
@@ -294,8 +221,10 @@ def make_handler(state: HostState):
             if route == "/status":
                 stages = ([{"name": st.name, "layers": list(st.layers)}
                            for st in state.pipeline.stages] if state.pipeline else [])
-                body = json.dumps({"model": state.model_id,
-                                   "peers": stages}).encode()
+                info = {"model": state.model_id, "peers": stages}
+                if state.fleet is not None:
+                    info.update(state.fleet.summary())
+                body = json.dumps(info).encode()
                 self._send(200, body, "application/json")
                 return
             if route == "/diag/report":
@@ -377,6 +306,10 @@ def make_handler(state: HostState):
             except OSError:
                 pass
             sock = WSSocket(self.connection, "/ws", dict(self.headers.items()))
+            if state.fleet is not None:
+                state.fleet.join(sock, query)
+                self.close_connection = True
+                return
             dev = (query.get("dev") or [""])[0][:32]
             if dev:
                 self._replace_own_seat(dev)
@@ -498,8 +431,8 @@ def make_handler(state: HostState):
                 return
             coordinator = state.coordinator
             if coordinator is None:
-                self._send(503, b'{"error":"no workers connected yet"}',
-                           "application/json")
+                why = state.fleet.status if state.fleet is not None else "no workers connected yet"
+                self._send(503, json.dumps({"error": why}).encode(), "application/json")
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -574,7 +507,8 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                prompt: str = "In two sentences, what is a peer-to-peer inference pod?",
                max_tokens: int = 48, rows: int = 1, chat: bool = False,
                plan: str = "even", mac_max_layers: int = 0,
-               desktop_budget_mb: int = 0, budgets: dict | None = None) -> int:
+               desktop_budget_mb: int = 0, budgets: dict | None = None,
+               grace: float = 30.0, settle: float = 3.0, load_idle: float = 45.0) -> int:
     from .qwen3 import load_config
 
     cfg, _ = load_config(model_path)
@@ -601,6 +535,22 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
     print(json.dumps({"event": "host_ready", "urls": links, "layers": list(layers),
                       "workers": workers, "worker_page": worker_url, "tls": tls}),
           flush=True)
+
+    if plan == "auto" and chat:
+        from .fleet import Fleet
+
+        state.fleet = Fleet(state, model_path, cfg, token, min_workers=workers,
+                            mac_max_layers=mac_max_layers, desktop_budget_mb=desktop_budget_mb,
+                            budgets=budgets, grace=grace, settle=settle, load_idle=load_idle)
+        print(json.dumps({"event": "waiting_for_workers", "need": workers, "open": worker_url,
+                          "note": "at least this many; more may join at any time"}), flush=True)
+        try:
+            state.fleet.run()
+        except KeyboardInterrupt:
+            return 0
+        finally:
+            state.done.set()
+        return 0
 
     if phone_layers <= 0:
         phone_layers = min(cfg.layers - 4, 8 * workers)
@@ -1141,6 +1091,7 @@ class WSStage:
                     self._reader = None
                     self._lost(f"connection closed: {exc}")
                 return
+            self.last_seen = __import__("time").time()
             if reply.get("op") in ("tick", "progress"):
                 continue               # radio keep-awake / load progress, not replies
             print(json.dumps({"event": "reader_frame", "worker": self.name,
@@ -1151,7 +1102,13 @@ class WSStage:
             if event is not None:
                 event.set()
 
-    def _call(self, header: dict, blob: bytes = b"", timeout: float = 180.0):
+    def _call(self, header: dict, blob: bytes = b"", timeout: float = 180.0,
+              idle: float | None = None):
+        """Send one request and wait for its reply. `idle`: also give up when the
+        device sends nothing at all (not even progress/tick frames) for that long,
+        so a frozen page fails in seconds instead of after `timeout`."""
+        import time as _time
+
         from .protocol import send_frame
 
         if self._closed:
@@ -1162,8 +1119,18 @@ class WSStage:
             request_id = self._id
             event = threading.Event()
             self._events[request_id] = event
+            self.last_seen = _time.time()
             send_frame(self.conn.sock, dict(header, id=request_id), blob)
-            if not event.wait(timeout):
+            deadline = _time.time() + timeout
+            answered = False
+            while True:
+                if event.wait(0.5):
+                    answered = True
+                    break
+                now = _time.time()
+                if now > deadline or (idle and now - self.last_seen > idle):
+                    break
+            if not answered:
                 self._events.pop(request_id, None)
                 # A silent device is treated as gone, so its page reconnects and
                 # takes the seat back instead of the host waiting on it forever.
@@ -1319,6 +1286,24 @@ class HostPipeline:
 
     def stats(self) -> dict:
         return {"stages": [stage.stats() for stage in self.stages]}
+
+
+def build_local_stage(model_path: str, cfg, local_start: int):
+    """This Mac's own layers [local_start, cfg.layers), on MPS when available."""
+    import torch
+
+    from .gpucheck import dequantized_blocks
+    from .qwen3 import BlockRunner
+
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    dtype = mac_dtype(cfg, cfg.layers - local_start, device)
+    blocks = dequantized_blocks(model_path, local_start, cfg.layers, dtype=dtype, device=device)
+    stage = LocalStage(BlockRunner(cfg, blocks, local_start, device=device, dtype=dtype),
+                       (local_start, cfg.layers))
+    del blocks
+    print(json.dumps({"event": "mac_stage", "layers": cfg.layers - local_start,
+                      "dtype": str(dtype).replace("torch.", ""), "device": device}), flush=True)
+    return stage
 
 
 def match_saved(names: list[str], ranges, have: dict, model_id: str) -> list[str]:

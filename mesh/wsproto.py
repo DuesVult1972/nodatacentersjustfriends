@@ -195,6 +195,16 @@ class WSSocket:
             _send_frame(self.sock, b"", opcode=0x8)
         except OSError:
             pass
+        # shutdown() really ends the connection: close() only drops this
+        # reference, and the HTTP server's own references kept the socket open,
+        # so a dropped page never noticed (it kept loading and never
+        # reconnected), and a thread blocked reading it was never woken.
+        try:
+            import socket as _socket
+
+            self.sock.shutdown(_socket.SHUT_RDWR)
+        except OSError:
+            pass
         try:
             self.sock.close()
         except OSError:
