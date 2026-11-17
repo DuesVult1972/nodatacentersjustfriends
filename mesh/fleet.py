@@ -286,7 +286,8 @@ class Fleet:
     def __init__(self, state, model_path: str, cfg, token: str, *, min_workers: int = 1,
                  mac_max_layers: int = 0, desktop_budget_mb: int = 0,
                  budgets: dict | None = None, grace: float = 30.0, settle: float = 3.0,
-                 load_idle: float = 45.0, limits: DeviceLimits | None = None):
+                 load_idle: float = 45.0, limits: DeviceLimits | None = None,
+                 bits: int = 8):
         self.state = state
         self.model_path = model_path
         self.model_id = Path(model_path).name
@@ -320,9 +321,15 @@ class Fleet:
         self._mac_cache = None                   # (ms_per_layer, cap, dtype)
         from .host import _layer_params
 
-        self.layer_bytes = _layer_params(cfg) + 4 * (
+        self.bits = bits
+        # bytes of one layer's slice: int8 = 1 byte/weight + a scale per row;
+        # Q4 = half a byte + a 4-byte scale per 64 weights
+        per_weight = 1.0 if bits == 8 else 0.5 + 4 / 64
+        self.layer_bytes = int(_layer_params(cfg) * per_weight) + 4 * (
             cfg.heads * cfg.head_dim * 2 + cfg.hidden * 2
             + cfg.kv_heads * cfg.head_dim * 2 + cfg.intermediate * 2)
+        # learned limits are per model AND slice format
+        self.model_id = self.model_id + (".q4" if bits == 4 else "")
 
     # -- connections ----------------------------------------------------------
 
@@ -399,6 +406,7 @@ class Fleet:
                                    "heads": cfg.heads, "kv_heads": cfg.kv_heads,
                                    "head_dim": cfg.head_dim, "intermediate": cfg.intermediate,
                                    "desktop_budget_mb": self.desktop_budget_mb or None,
+                                   "bits": self.bits,
                                    "budgets": self.budgets or None},
                                   timeout=120, idle=60)
             result = {"ms_per_layer": float(reply["ms_per_layer"]),

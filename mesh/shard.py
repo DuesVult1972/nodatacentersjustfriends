@@ -56,8 +56,41 @@ def quantize_rows(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return q, scale.astype(np.float32)
 
 
+Q4_GROUP = 64
+
+
+def quantize_q4(values: np.ndarray, group: int = Q4_GROUP) -> tuple[np.ndarray, np.ndarray]:
+    """Symmetric 4-bit with one scale per `group` weights along each row (the
+    usual "Q4" layout). Values -7..7 are stored as 1..15 (+8), two per byte:
+    weight 2i in the low nibble, 2i+1 in the high one, so a little-endian u32
+    holds weights 8j..8j+7 in nibble order. Returns (packed uint8 [rows, cols/2],
+    scales float32 [rows, cols/group])."""
+    rows = values.shape[0]
+    flat = values.reshape(rows, -1).astype(np.float32)
+    cols = flat.shape[1]
+    if cols % group:
+        raise ValueError(f"{cols} columns is not a multiple of the 4-bit group {group}")
+    blocks = flat.reshape(rows, cols // group, group)
+    scale = np.abs(blocks).max(axis=2) / 7.0
+    scale[scale == 0] = 1.0
+    q = np.clip(np.rint(blocks / scale[:, :, None]), -7, 7).astype(np.int8).reshape(rows, cols)
+    u = (q + 8).astype(np.uint8)
+    packed = (u[:, 0::2] | (u[:, 1::2] << 4)).astype(np.uint8)
+    return packed, scale.astype(np.float32)
+
+
+def dequantize_q4(packed: np.ndarray, scale: np.ndarray, group: int = Q4_GROUP) -> np.ndarray:
+    rows = packed.shape[0]
+    lo = (packed & 15).astype(np.int16) - 8
+    hi = (packed >> 4).astype(np.int16) - 8
+    q = np.empty((rows, packed.shape[1] * 2), dtype=np.float32)
+    q[:, 0::2] = lo
+    q[:, 1::2] = hi
+    return (q.reshape(rows, -1, group) * scale[:, :, None]).reshape(rows, -1)
+
+
 def build_shard(model_dir: str | Path, start: int, end: int,
-                include_edges: bool = False) -> tuple[dict, bytes]:
+                include_edges: bool = False, bits: int = 8) -> tuple[dict, bytes]:
     cfg, _ = load_config(model_dir)
     reader = ShardReader(model_dir)
     blobs: list[bytes] = []
@@ -71,6 +104,12 @@ def build_shard(model_dir: str | Path, start: int, end: int,
             data = array.astype(np.float32).tobytes()
             entry.update(rows=1, cols=int(array.size), quant="f32",
                          weight_offset=offset, scale_offset=None)
+        elif quant and bits == 4:
+            q, scales = quantize_q4(array)
+            data = q.tobytes() + scales.tobytes()
+            entry.update(rows=int(array.shape[0]), cols=int(array.shape[1]),
+                         quant="int4", group=Q4_GROUP, weight_offset=offset,
+                         scale_offset=offset + q.nbytes)
         elif quant:
             q, scales = quantize_rows(array)
             data = q.tobytes() + scales.tobytes()
@@ -82,7 +121,8 @@ def build_shard(model_dir: str | Path, start: int, end: int,
             entry.update(rows=int(array.shape[0]), cols=int(array.shape[1]),
                          quant="f32", weight_offset=offset, scale_offset=None)
         entry["nbytes"] = len(data)
-        entry["scale_bytes"] = (int(array.shape[0]) * 4) if entry["scale_offset"] is not None else 0
+        entry["scale_bytes"] = (len(data) - (entry["scale_offset"] - offset)
+                                if entry["scale_offset"] is not None else 0)
         tensors.append(entry)
         blobs.append(data)
         offset += len(data)
@@ -103,7 +143,7 @@ def build_shard(model_dir: str | Path, start: int, end: int,
 
     blob = b"".join(blobs)
     manifest = {
-        "model": str(Path(model_dir).name),
+        "model": str(Path(model_dir).name) + (".q4" if bits == 4 else ""),
         "start": start,
         "end": end,
         "layers": end - start,
@@ -116,6 +156,7 @@ def build_shard(model_dir: str | Path, start: int, end: int,
         "eps": cfg.eps,
         "rope_theta": cfg.rope_theta,
         "tensors": tensors,
+        "bits": bits,
         "bytes": len(blob),
         "sha256": hashlib.sha256(blob).hexdigest(),
     }
@@ -131,21 +172,22 @@ def shard_paths(cache_dir: Path, model: str, start: int, end: int) -> tuple[Path
 
 
 def get_shard(model_dir: str | Path, start: int, end: int,
-              cache_dir: str | Path = "shards") -> tuple[dict, bytes]:
+              cache_dir: str | Path = "shards", bits: int = 8) -> tuple[dict, bytes]:
     """Quantise once, reuse afterwards (a 28-layer 0.6B shard takes ~10 s)."""
-    name = Path(model_dir).name
+    name = Path(model_dir).name + (".q4" if bits == 4 else "")
     meta, blob_path = shard_paths(Path(cache_dir), name, start, end)
     if meta.exists() and blob_path.exists():
         manifest = json.loads(meta.read_text())
         # Never serve a shard for the wrong range: a stale cache keyed by the
         # model name alone would hand a device the wrong layers.
-        if manifest.get("start") == start and manifest.get("end") == end:
+        if manifest.get("start") == start and manifest.get("end") == end \
+                and manifest.get("bits", 8) == bits:
             try:
                 os.utime(blob_path)          # most recently used: evicted last
             except OSError:
                 pass
             return manifest, blob_path.read_bytes()
-    manifest, blob = build_shard(model_dir, start, end)
+    manifest, blob = build_shard(model_dir, start, end, bits=bits)
     _save_bounded(Path(cache_dir), meta, blob_path, manifest, blob)
     return manifest, blob
 

@@ -140,6 +140,50 @@ fn matvec_i8_r8(@builtin(workgroup_id) wg: vec3<u32>,
   if (t == 0u && row < mp.rows) { yout[row] = red[lid.x] * scales[row]; }
 }
 
+// Q4: 8 weights per u32 (nibble i = weight 8j+i, stored +8), one f32 scale per
+// 64 weights (8 words) of a row. Same bindings as matvec_i8: w8 holds the
+// packed words as vec4<u32> (4 words = 32 weights), scales has rows*cols/64.
+fn q4dot(w: u32, a: vec4<f32>, b: vec4<f32>) -> f32 {
+  let lo = vec4<f32>(f32(w & 15u), f32((w >> 4u) & 15u), f32((w >> 8u) & 15u), f32((w >> 12u) & 15u)) - 8.0;
+  let hi = vec4<f32>(f32((w >> 16u) & 15u), f32((w >> 20u) & 15u), f32((w >> 24u) & 15u), f32((w >> 28u) & 15u)) - 8.0;
+  return dot(lo, a) + dot(hi, b);
+}
+
+@compute @workgroup_size(128)
+fn matvec_q4(@builtin(workgroup_id) wg: vec3<u32>,
+             @builtin(local_invocation_id) lid: vec3<u32>) {
+  let r = lid.x / 32u;
+  let t = lid.x % 32u;
+  let row = wg.x * MV_ROWS + r;
+  var acc = 0.0;
+  if (row < mp.rows) {
+    let n32 = mp.cols >> 5u;              // vec4<u32> per row (32 weights each)
+    let ngroups = mp.cols >> 6u;          // 64-weight groups per row
+    let wbase = row * n32;
+    let sbase = row * ngroups;
+    var j = t;
+    loop {
+      if (j >= n32) { break; }
+      let p = w8[wbase + j];
+      let xi = j * 8u;                    // 32 weights = 8 vec4 of x
+      let part = q4dot(p.x, xin[xi], xin[xi + 1u]) + q4dot(p.y, xin[xi + 2u], xin[xi + 3u])
+               + q4dot(p.z, xin[xi + 4u], xin[xi + 5u]) + q4dot(p.w, xin[xi + 6u], xin[xi + 7u]);
+      acc = acc + part * scales[sbase + (j >> 1u)];
+      j = j + 32u;
+    }
+  }
+  red[lid.x] = acc;
+  workgroupBarrier();
+  var stride = 16u;
+  loop {
+    if (stride == 0u) { break; }
+    if (t < stride) { red[lid.x] = red[lid.x] + red[lid.x + stride]; }
+    workgroupBarrier();
+    stride = stride / 2u;
+  }
+  if (t == 0u && row < mp.rows) { yout[row] = red[lid.x]; }
+}
+
 struct NormParams { n: u32, eps: f32, _pad0: u32, _pad1: u32 };
 @group(0) @binding(0) var<storage, read> nx: array<f32>;
 @group(0) @binding(1) var<storage, read> nw: array<f32>;
@@ -569,18 +613,20 @@ export async function createEngine(shardUrl, opts = {}) {
   // Weights go to the GPU tensor by tensor as the slice streams in (see readBody).
   const gpu = new Map();
   const uploadTensor = (t, view) => {           // view = this tensor's bytes
-    const weightBytes = t.quant === 'int8' ? t.rows * t.cols : t.nbytes;
+    const weightBytes = t.quant === 'int8' ? t.rows * t.cols
+                      : t.quant === 'int4' ? t.rows * t.cols / 2 : t.nbytes;
     const old = gpu.get(t.key);
     if (old) { old.w.destroy(); if (old.s) old.s.destroy(); }   // a re-download
     const wbuf = device.createBuffer({ size: Math.max(16, Math.ceil(weightBytes / 16) * 16),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(wbuf, 0, view.subarray(0, weightBytes));
     let sbuf = null;
-    if (t.quant === 'int8') {
+    if (t.quant === 'int8' || t.quant === 'int4') {
       const so = t.scale_offset - t.weight_offset;
-      sbuf = device.createBuffer({ size: t.rows * 4,
+      const sb = t.scale_bytes || t.rows * 4;
+      sbuf = device.createBuffer({ size: Math.max(16, sb),
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(sbuf, 0, view.subarray(so, so + t.rows * 4));
+      device.queue.writeBuffer(sbuf, 0, view.subarray(so, so + sb));
     }
     gpu.set(t.key, { w: wbuf, s: sbuf, rows: t.rows, cols: t.cols, quant: t.quant });
   };
@@ -612,7 +658,7 @@ export async function createEngine(shardUrl, opts = {}) {
     { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
   ] });
   const mvLayout = device.createPipelineLayout({ bindGroupLayouts: [mvBGL] });
-  for (const name of ['matvec_i8', 'matvec_i8_r8']) {
+  for (const name of ['matvec_i8', 'matvec_i8_r8', 'matvec_q4']) {
     pipe[name] = device.createComputePipeline({ layout: mvLayout,
                                                 compute: { module, entryPoint: name } });
   }
@@ -708,6 +754,12 @@ export async function createEngine(shardUrl, opts = {}) {
   let position = 0;
 
   function mvDispatch(pass, layer, key, src, dst, rows) {
+    if (gpu.get(`${layer}.${key}`).quant === 'int4') {
+      pass.setPipeline(pipe.matvec_q4);
+      pass.setBindGroup(0, matvec(layer, key, src, dst));
+      pass.dispatchWorkgroups(Math.ceil(rows / 4));
+      return;
+    }
     const v = MV_VARIANTS[mvPick[key] || 'r4'];
     pass.setPipeline(v.pl);
     pass.setBindGroup(0, matvec(layer, key, src, dst));
@@ -824,6 +876,7 @@ export async function createEngine(shardUrl, opts = {}) {
     // check they agree, keep the faster. Returns {key: {pick, r4, r8, diff}}.
     async tuneMatvec(reps = 8) {
       const L = manifest.start;
+      if (gpu.get(`${L}.q`).quant === 'int4') return {};   // one Q4 kernel, nothing to pick
       const mats = { q: [h, q, QD], k: [h, k, KVD], o: [attn, proj, H],
                      gate: [h, gate, INTER], down: [act, proj, H] };
       const outBuf = device.createBuffer({ size: Math.max(QD, KVD, H, INTER) * 4,
@@ -882,6 +935,7 @@ export async function createEngine(shardUrl, opts = {}) {
     // the per-token time actually goes to.
     async profileKernels(reps = 10) {
       const L = manifest.start;
+      if (gpu.get(`${L}.q`).quant === 'int4') return {};
       const jobs = {
         rmsnorm: [pipe.rmsnorm, () => bindRms(L, 'in_norm', x, h), 1],
         matvec_q: [pipe.matvec_i8, () => matvec(L, 'q', h, q), mvGroups(QD)],
@@ -969,7 +1023,8 @@ export async function probeDevice(d) {
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
     ] });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
-    const variants = [['matvec_i8', 4], ['matvec_i8_r8', 8]].map(([entryPoint, rows]) =>
+    const kinds = d.bits === 4 ? [['matvec_q4', 4]] : [['matvec_i8', 4], ['matvec_i8_r8', 8]];
+    const variants = kinds.map(([entryPoint, rows]) =>
       ({ rows, pl: device.createComputePipeline({ layout, compute: { module, entryPoint } }) }));
     const H = d.hidden, QD = d.heads * d.head_dim, KVD = d.kv_heads * d.head_dim, I = d.intermediate;
     const shapes = [[QD, H], [KVD, H], [KVD, H], [H, QD], [I, H], [I, H], [H, I]];
@@ -977,7 +1032,7 @@ export async function probeDevice(d) {
     const maxV = Math.max(H, QD, I);
     const S = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
     const w = device.createBuffer({ size: Math.ceil(maxW / 16) * 16, usage: S });
-    const sc = device.createBuffer({ size: maxV * 4, usage: S });
+    const sc = device.createBuffer({ size: Math.max(maxV * 4, Math.ceil(maxW / 64) * 4), usage: S });
     const xin = device.createBuffer({ size: maxV * 4, usage: S });
     const yout = device.createBuffer({ size: maxV * 4, usage: S });
     const un = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -1058,6 +1113,26 @@ function cpuMatvec(W, s, rows, cols, x, y) {
   }
 }
 
+// Q4 (see matvec_q4): byte b of a row = weights 2b (low nibble) and 2b+1 (high),
+// stored +8; one scale per 64 weights.
+function cpuMatvecQ4(P, S, rows, cols, x, y) {
+  const half = cols >> 1, ng = cols >> 6;
+  for (let r = 0; r < rows; r++) {
+    const o = r * half;
+    let acc = 0;
+    for (let g = 0; g < ng; g++) {
+      let part = 0;
+      const b0 = o + g * 32, x0 = g * 64;
+      for (let b = 0; b < 32; b++) {
+        const v = P[b0 + b], xi = x0 + 2 * b;
+        part += ((v & 15) - 8) * x[xi] + ((v >> 4) - 8) * x[xi + 1];
+      }
+      acc += part * S[r * ng + g];
+    }
+    y[r] = acc;
+  }
+}
+
 function cpuRms(x, w, n, eps, y) {
   let sum = 0;
   for (let i = 0; i < n; i++) sum += x[i] * x[i];
@@ -1116,6 +1191,48 @@ void main() {
   o = acc;
 }`;
 
+// Q4 for WebGL: RGBA32UI texels hold 4 u32 = 32 weights; texel
+// (x = (g % WG) * 4 + k, y = floor(g / WG) * cols32 + j) = words 4j..4j+3 of row
+// 4g+k. Scales: RGBA32F texel (x = g % WG, y = floor(g / WG) * ngroups + q) =
+// the 4 rows' scales for 64-weight group q.
+const GL_FS_Q4 = `#version 300 es
+precision highp float; precision highp int;
+precision highp usampler2D; precision highp sampler2D;
+uniform usampler2D W; uniform sampler2D S; uniform sampler2D X;
+uniform int cols32; uniform int ngroups; uniform int G; uniform int WG;
+out vec4 o;
+float q4dot(uint w, vec4 a, vec4 b) {
+  vec4 lo = vec4(float(w & 15u), float((w >> 4u) & 15u), float((w >> 8u) & 15u), float((w >> 12u) & 15u)) - 8.0;
+  vec4 hi = vec4(float((w >> 16u) & 15u), float((w >> 20u) & 15u), float((w >> 24u) & 15u), float((w >> 28u) & 15u)) - 8.0;
+  return dot(lo, a) + dot(hi, b);
+}
+void main() {
+  int gx = int(gl_FragCoord.x), gy = int(gl_FragCoord.y);
+  int g = gy * WG + gx;
+  if (g >= G) { o = vec4(0.0); return; }
+  int x0 = gx * 4, y0 = gy * cols32, s0 = gy * ngroups;
+  vec4 acc = vec4(0.0);
+  for (int j = 0; j < cols32; j++) {
+    int xi = j * 8;
+    vec4 a0 = texelFetch(X, ivec2(xi, 0), 0), a1 = texelFetch(X, ivec2(xi + 1, 0), 0);
+    vec4 a2 = texelFetch(X, ivec2(xi + 2, 0), 0), a3 = texelFetch(X, ivec2(xi + 3, 0), 0);
+    vec4 a4 = texelFetch(X, ivec2(xi + 4, 0), 0), a5 = texelFetch(X, ivec2(xi + 5, 0), 0);
+    vec4 a6 = texelFetch(X, ivec2(xi + 6, 0), 0), a7 = texelFetch(X, ivec2(xi + 7, 0), 0);
+    vec4 part;
+    uvec4 w;
+    w = texelFetch(W, ivec2(x0, y0 + j), 0);
+    part.x = q4dot(w.x, a0, a1) + q4dot(w.y, a2, a3) + q4dot(w.z, a4, a5) + q4dot(w.w, a6, a7);
+    w = texelFetch(W, ivec2(x0 + 1, y0 + j), 0);
+    part.y = q4dot(w.x, a0, a1) + q4dot(w.y, a2, a3) + q4dot(w.z, a4, a5) + q4dot(w.w, a6, a7);
+    w = texelFetch(W, ivec2(x0 + 2, y0 + j), 0);
+    part.z = q4dot(w.x, a0, a1) + q4dot(w.y, a2, a3) + q4dot(w.z, a4, a5) + q4dot(w.w, a6, a7);
+    w = texelFetch(W, ivec2(x0 + 3, y0 + j), 0);
+    part.w = q4dot(w.x, a0, a1) + q4dot(w.y, a2, a3) + q4dot(w.z, a4, a5) + q4dot(w.w, a6, a7);
+    acc += part * texelFetch(S, ivec2(gx, s0 + j / 2), 0);
+  }
+  o = acc;
+}`;
+
 function createGL() {
   let canvas = null;
   if (typeof OffscreenCanvas !== 'undefined') canvas = new OffscreenCanvas(1, 1);
@@ -1142,6 +1259,16 @@ function createGL() {
                 cols4: gl.getUniformLocation(prog, 'cols4'), G: gl.getUniformLocation(prog, 'G'),
                 WG: gl.getUniformLocation(prog, 'WG') };
   gl.uniform1i(loc.W, 0); gl.uniform1i(loc.X, 1);
+  const progQ4 = gl.createProgram();
+  gl.attachShader(progQ4, sh(gl.VERTEX_SHADER, GL_VS));
+  gl.attachShader(progQ4, sh(gl.FRAGMENT_SHADER, GL_FS_Q4));
+  gl.linkProgram(progQ4);
+  if (!gl.getProgramParameter(progQ4, gl.LINK_STATUS)) throw new Error('GL link (q4): ' + gl.getProgramInfoLog(progQ4));
+  gl.useProgram(progQ4);
+  const locQ4 = {};
+  for (const n of ['W', 'S', 'X', 'cols32', 'ngroups', 'G', 'WG']) locQ4[n] = gl.getUniformLocation(progQ4, n);
+  gl.uniform1i(locQ4.W, 0); gl.uniform1i(locQ4.X, 1); gl.uniform1i(locQ4.S, 3);
+  gl.useProgram(prog);
   const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   const TW = Math.min(4096, maxTex), WG = TW / 4;
   const tex = (unit) => {
@@ -1194,7 +1321,78 @@ function createGL() {
     if (err) throw new Error('GL upload error ' + err + (err === gl.OUT_OF_MEMORY ? ' (out of GPU memory)' : ''));
     return { t, G, cols4, rows };
   }
+  // shared: input texture per column count, output framebuffer per row-group count
+  function ensureIO(cols4, G) {
+    if (!xTex.has(cols4)) {
+      const xt = tex(1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, cols4, 1, 0, gl.RGBA, gl.FLOAT, null);
+      xTex.set(cols4, xt);
+    }
+    if (!outs.has(G)) {
+      const ow = Math.min(G, WG), oh = Math.ceil(G / WG);
+      const ot = tex(2);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, ow, oh, 0, gl.RGBA, gl.FLOAT, null);
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, ot, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('GL float framebuffer incomplete');
+      outs.set(G, { fbo, w: ow, h: oh, buf: new Float32Array(ow * oh * 4) });
+    }
+  }
+  function upload4(packed, scales, rows, cols) {
+    if (rows % 4 || cols % 64) throw new Error('Q4 matrix sizes must be multiples of 4 x 64');
+    const G = rows / 4, cols32 = cols / 32, ngroups = cols / 64, cols4 = cols / 4;
+    const w = Math.min(G, WG) * 4, hgt = Math.ceil(G / WG) * cols32;
+    const sw = Math.min(G, WG), sh2 = Math.ceil(G / WG) * ngroups;
+    if (w > maxTex || hgt > maxTex || cols4 > maxTex || sh2 > maxTex) throw new Error(`matrix ${rows}x${cols} too big for this GPU's textures (${maxTex})`);
+    let data = null, sdata = null;
+    if (packed) {
+      const words = rows * cols / 8;
+      const src = (packed.byteOffset % 4 === 0) ? new Uint32Array(packed.buffer, packed.byteOffset, words)
+                                                : new Uint32Array(packed.slice().buffer);
+      data = new Uint32Array(w * hgt * 4);
+      sdata = new Float32Array(sw * sh2 * 4);
+      for (let g = 0; g < G; g++) {
+        const gxx = g % WG, gyy = Math.floor(g / WG);
+        for (let k = 0; k < 4; k++) {
+          const r = g * 4 + k, so = r * (cols / 8);
+          for (let j = 0; j < cols32; j++) {
+            const d = ((gyy * cols32 + j) * w + gxx * 4 + k) * 4;
+            data[d] = src[so + 4 * j]; data[d + 1] = src[so + 4 * j + 1];
+            data[d + 2] = src[so + 4 * j + 2]; data[d + 3] = src[so + 4 * j + 3];
+          }
+          for (let q = 0; q < ngroups; q++) sdata[((gyy * ngroups + q) * sw + gxx) * 4 + k] = scales[r * ngroups + q];
+        }
+      }
+    }
+    const t = tex(0);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, w, hgt, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, data);
+    const st = tex(3);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, sw, sh2, 0, gl.RGBA, gl.FLOAT, sdata);
+    ensureIO(cols4, G);
+    const err = gl.getError();
+    if (err) throw new Error('GL upload error ' + err + (err === gl.OUT_OF_MEMORY ? ' (out of GPU memory)' : ''));
+    return { t, st, G, cols4, cols32, ngroups, rows, q4: true };
+  }
+  function run4(hd, x, y) {
+    gl.useProgram(progQ4);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, xTex.get(hd.cols4));
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, hd.cols4, 1, gl.RGBA, gl.FLOAT, x, 0);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, hd.t);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, hd.st);
+    const out = outs.get(hd.G);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
+    gl.viewport(0, 0, out.w, out.h);
+    gl.uniform1i(locQ4.cols32, hd.cols32); gl.uniform1i(locQ4.ngroups, hd.ngroups);
+    gl.uniform1i(locQ4.G, hd.G); gl.uniform1i(locQ4.WG, WG);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.readPixels(0, 0, out.w, out.h, gl.RGBA, gl.FLOAT, out.buf);
+    const b = out.buf;
+    for (let r = 0; r < hd.rows; r++) y[r] = b[r];
+    gl.useProgram(prog);
+  }
   function run(hd, x, y, scales) {
+    if (hd.q4) return run4(hd, x, y);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, xTex.get(hd.cols4));
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, hd.cols4, 1, gl.RGBA, gl.FLOAT, x, 0);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, hd.t);
@@ -1211,7 +1409,7 @@ function createGL() {
   function dispose() {
     try { const e = gl.getExtension('WEBGL_lose_context'); if (e) e.loseContext(); } catch (e) {}
   }
-  return { upload, run, dispose, maxTex, renderer: (() => {
+  return { upload, upload4, run, dispose, maxTex, renderer: (() => {
     try { const d = gl.getExtension('WEBGL_debug_renderer_info');
           return d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER); }
     catch (e) { return '?'; } })() };
@@ -1244,7 +1442,7 @@ export async function probeWebGL(d) {
     let total = 0;
     const x = new Float32Array(Math.max(H, QD, I)), y = new Float32Array(Math.max(H, QD, I));
     for (const [rows, cols] of shapes) {
-      const hd = gl.upload(null, rows, cols);
+      const hd = d.bits === 4 ? gl.upload4(null, null, rows, cols) : gl.upload(null, rows, cols);
       const xs = x.subarray(0, cols);
       gl.run(hd, xs, y, null);                       // warm-up (compiles, allocates)
       let best = Infinity;
@@ -1285,6 +1483,11 @@ export async function createCpuEngine(shardUrl, opts = {}) {
       const sc = f32(u8, t.scale_offset - base, t.rows);
       if (gl) W.set(t.key, { g: gl.upload(w8, t.rows, t.cols), s: sc.slice(), rows: t.rows, cols: t.cols });
       else W.set(t.key, { w: w8, s: sc, rows: t.rows, cols: t.cols });
+    } else if (t.quant === 'int4') {
+      const p4 = new Uint8Array(u8.buffer, u8.byteOffset + wo, t.rows * t.cols / 2);
+      const sc = f32(u8, t.scale_offset - base, t.rows * t.cols / 64);
+      if (gl) W.set(t.key, { g: gl.upload4(p4, sc, t.rows, t.cols), rows: t.rows, cols: t.cols });
+      else W.set(t.key, { p4, s: sc, rows: t.rows, cols: t.cols });
     } else {
       const w = f32(u8, wo, t.nbytes / 4);
       W.set(t.key, { w: gl ? w.slice() : w });
@@ -1318,6 +1521,7 @@ export async function createCpuEngine(shardUrl, opts = {}) {
   const mv = (layer, key, src, dst) => {
     const t = W.get(`${layer}.${key}`);
     if (t.g) gl.run(t.g, src, dst, t.s);
+    else if (t.p4) cpuMatvecQ4(t.p4, t.s, t.rows, t.cols, src, dst);
     else cpuMatvec(t.w, t.s, t.rows, t.cols, src, dst);
   };
   function runLayer(l) {
@@ -1398,13 +1602,18 @@ export async function probeCpu(d) {
   const s = new Float32Array(maxV).fill(0.01);
   const xin = new Float32Array(maxV), yout = new Float32Array(maxV);
   for (let i = 0; i < maxV; i++) xin[i] = Math.sin(i * 0.37);
-  cpuMatvec(w, s, 64, H, xin, yout);            // warm-up / JIT
+  const q4 = d.bits === 4;
+  const P = q4 ? new Uint8Array(Math.ceil(maxW / 2)).fill(0x9a) : null;
+  const S4 = q4 ? new Float32Array(Math.ceil(maxW / 64)).fill(0.01) : null;
+  const mvx = (rows, cols) => (q4 ? cpuMatvecQ4(P, S4, rows, cols, xin, yout)
+                                  : cpuMatvec(w, s, rows, cols, xin, yout));
+  mvx(64, H);                                   // warm-up / JIT
   const runs = [];
   for (let rep = 0; rep < 3; rep++) {
     let total = 0;
     for (const [rows, cols] of shapes) {
       const t = performance.now();
-      cpuMatvec(w, s, rows, cols, xin, yout);
+      mvx(rows, cols);
       total += performance.now() - t;
     }
     runs.push(total);

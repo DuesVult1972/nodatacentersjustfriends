@@ -185,6 +185,7 @@ class HostState:
         self.dev: dict[str, str] = {}   # seat name -> stable device id from the page
         self.seat_lock = threading.Lock()
         self.fleet = None               # mesh.fleet.Fleet under --plan auto
+        self.bits = 8                   # device slices: 8 = int8 rows, 4 = Q4 groups
 
     def mark_vacant(self, stage) -> None:
         with self.seat_lock:
@@ -274,7 +275,7 @@ def make_handler(state: HostState):
                 end = int(query.get("end", ["1"])[0])
                 from .shard import get_shard
 
-                manifest, blob = get_shard(state.model_path, start, end)
+                manifest, blob = get_shard(state.model_path, start, end, bits=state.bits)
                 if query.get("meta"):
                     self._send(200, json.dumps(manifest).encode(), "application/json")
                 else:
@@ -532,12 +533,13 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                plan: str = "even", mac_max_layers: int = 0,
                desktop_budget_mb: int = 0, budgets: dict | None = None,
                grace: float = 30.0, settle: float = 3.0, load_idle: float = 45.0,
-               mac_int8: bool = False) -> int:
+               mac_int8: bool = False, bits: int = 8) -> int:
     from .qwen3 import load_config
 
     cfg, _ = load_config(model_path)
     MAC_WEIGHTS["int8"] = bool(mac_int8)
     state = HostState(model_path, cfg.hidden, token)
+    state.bits = bits
     _HAVE_REF["have"] = state.have
     state.max_workers = max(1, workers)
     handler = make_handler(state)
@@ -566,7 +568,8 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
 
         state.fleet = Fleet(state, model_path, cfg, token, min_workers=workers,
                             mac_max_layers=mac_max_layers, desktop_budget_mb=desktop_budget_mb,
-                            budgets=budgets, grace=grace, settle=settle, load_idle=load_idle)
+                            budgets=budgets, grace=grace, settle=settle, load_idle=load_idle,
+                            bits=bits)
         print(json.dumps({"event": "waiting_for_workers", "need": workers, "open": worker_url,
                           "note": "at least this many; more may join at any time"}), flush=True)
         try:
