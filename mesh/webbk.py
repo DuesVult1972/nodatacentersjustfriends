@@ -184,6 +184,113 @@ fn matvec_q4(@builtin(workgroup_id) wg: vec3<u32>,
   if (t == 0u && row < mp.rows) { yout[row] = red[lid.x]; }
 }
 
+
+// Batched matvec: nr input rows (x = nr rows of `cols`, y = nr rows of `rows`)
+// in one pass, so each weight word is read once and used for every row.
+// nr lives in _pad0 of the uniform. Same bindings/layout as matvec_i8.
+override NR: u32 = 8u;   // rows per pass, set per pipeline (loops unroll)
+var<workgroup> red_b: array<f32, 1024>;   // NR x 128 partial sums
+// Combine all NR rows' partials together: one barrier ladder, not NR.
+fn reduce_all(lid: u32, t: u32, row: u32, acc: array<f32, 8>, scale: f32) {
+  for (var k = 0u; k < NR; k = k + 1u) { red_b[k * 128u + lid] = acc[k]; }
+  workgroupBarrier();
+  var stride = 16u;
+  loop {
+    if (stride == 0u) { break; }
+    if (t < stride) {
+      for (var k = 0u; k < NR; k = k + 1u) {
+        red_b[k * 128u + lid] = red_b[k * 128u + lid] + red_b[k * 128u + lid + stride];
+      }
+    }
+    workgroupBarrier();
+    stride = stride / 2u;
+  }
+  if (t == 0u && row < mp.rows) {
+    for (var k = 0u; k < NR; k = k + 1u) { yout[k * mp.rows + row] = red_b[k * 128u + lid] * scale; }
+  }
+}
+
+@compute @workgroup_size(128)
+fn matvec_i8_nr(@builtin(workgroup_id) wg: vec3<u32>,
+                @builtin(local_invocation_id) lid: vec3<u32>) {
+  let r = lid.x / 32u;
+  let t = lid.x % 32u;
+  let row = wg.x * MV_ROWS + r;
+  let c4 = mp.cols >> 2u;
+  var acc: array<f32, 8>;
+  for (var k = 0u; k < 8u; k = k + 1u) { acc[k] = 0.0; }
+  if (row < mp.rows) {
+    let base = row * mp.cols;
+    if ((mp.cols & 15u) == 0u) {
+      let n16 = mp.cols >> 4u;
+      let wbase = base >> 4u;
+      var j = t;
+      loop {
+        if (j >= n16) { break; }
+        let p = w8[wbase + j];
+        let w0 = i8x4(p.x); let w1 = i8x4(p.y); let w2 = i8x4(p.z); let w3 = i8x4(p.w);
+        let xi = j * 4u;
+        for (var k = 0u; k < NR; k = k + 1u) {
+          let xb = k * c4 + xi;
+          acc[k] = acc[k] + dot(w0, xin[xb]) + dot(w1, xin[xb + 1u])
+                          + dot(w2, xin[xb + 2u]) + dot(w3, xin[xb + 3u]);
+        }
+        j = j + 32u;
+      }
+    } else {
+      var i = t;
+      loop {
+        if (i >= mp.cols) { break; }
+        let w = w_byte(base + i);
+        for (var k = 0u; k < NR; k = k + 1u) { acc[k] = acc[k] + w * x_at(k * mp.cols + i); }
+        i = i + 32u;
+      }
+    }
+  }
+  let sc = select(0.0, scales[row], row < mp.rows);
+  reduce_all(lid.x, t, row, acc, sc);
+}
+
+fn q4lo(w: u32) -> vec4<f32> {
+  return vec4<f32>(f32(w & 15u), f32((w >> 4u) & 15u), f32((w >> 8u) & 15u), f32((w >> 12u) & 15u)) - 8.0;
+}
+fn q4hi(w: u32) -> vec4<f32> {
+  return vec4<f32>(f32((w >> 16u) & 15u), f32((w >> 20u) & 15u), f32((w >> 24u) & 15u), f32((w >> 28u) & 15u)) - 8.0;
+}
+
+@compute @workgroup_size(128)
+fn matvec_q4_nr(@builtin(workgroup_id) wg: vec3<u32>,
+                @builtin(local_invocation_id) lid: vec3<u32>) {
+  let r = lid.x / 32u;
+  let t = lid.x % 32u;
+  let row = wg.x * MV_ROWS + r;
+  let c4 = mp.cols >> 2u;
+  var acc: array<f32, 8>;
+  for (var k = 0u; k < 8u; k = k + 1u) { acc[k] = 0.0; }
+  if (row < mp.rows) {
+    let n32 = mp.cols >> 5u;
+    let ngroups = mp.cols >> 6u;
+    let wbase = row * n32;
+    let sbase = row * ngroups;
+    var j = t;
+    loop {
+      if (j >= n32) { break; }
+      let p = w8[wbase + j];
+      let l0 = q4lo(p.x); let h0 = q4hi(p.x); let l1 = q4lo(p.y); let h1 = q4hi(p.y);
+      let l2 = q4lo(p.z); let h2 = q4hi(p.z); let l3 = q4lo(p.w); let h3 = q4hi(p.w);
+      let sc = scales[sbase + (j >> 1u)];
+      for (var k = 0u; k < NR; k = k + 1u) {
+        let xi = k * c4 + j * 8u;
+        let part = dot(l0, xin[xi]) + dot(h0, xin[xi + 1u]) + dot(l1, xin[xi + 2u]) + dot(h1, xin[xi + 3u])
+                 + dot(l2, xin[xi + 4u]) + dot(h2, xin[xi + 5u]) + dot(l3, xin[xi + 6u]) + dot(h3, xin[xi + 7u]);
+        acc[k] = acc[k] + part * sc;
+      }
+      j = j + 32u;
+    }
+  }
+  reduce_all(lid.x, t, row, acc, 1.0);
+}
+
 struct NormParams { n: u32, eps: f32, _pad0: u32, _pad1: u32 };
 @group(0) @binding(0) var<storage, read> nx: array<f32>;
 @group(0) @binding(1) var<storage, read> nw: array<f32>;
@@ -214,6 +321,38 @@ fn rmsnorm(@builtin(local_invocation_id) lid: vec3<u32>) {
   loop {
     if (j >= np.n) { break; }
     ny[j] = nx[j] * scale * nw[j];
+    j = j + 128u;
+  }
+}
+
+
+// One workgroup per row; row r reads/writes at r*n.
+@compute @workgroup_size(128)
+fn rmsnorm_nr(@builtin(workgroup_id) wg: vec3<u32>,
+              @builtin(local_invocation_id) lid: vec3<u32>) {
+  let o = wg.x * np.n;
+  var sum = 0.0;
+  var i = lid.x;
+  loop {
+    if (i >= np.n) { break; }
+    sum = sum + nx[o + i] * nx[o + i];
+    i = i + 128u;
+  }
+  red[lid.x] = sum;
+  workgroupBarrier();
+  var stride = 64u;
+  loop {
+    if (stride == 0u) { break; }
+    if (lid.x < stride) { red[lid.x] = red[lid.x] + red[lid.x + stride]; }
+    workgroupBarrier();
+    stride = stride / 2u;
+  }
+  let mean = red[0] / f32(np.n);
+  let scale = 1.0 / sqrt(mean + np.eps);
+  var j = lid.x;
+  loop {
+    if (j >= np.n) { break; }
+    ny[o + j] = nx[o + j] * scale * nw[j];
     j = j + 128u;
   }
 }
@@ -301,6 +440,123 @@ fn attention(@builtin(workgroup_id) wg: vec3<u32>,
 
   for (var g = 0u; g < ap.group; g = g + 1u) {
     let q_base = (kv_head * ap.group + g) * hd;
+    // scores[t] = q . k_t / sqrt(hd)
+    var t = lid.x;
+    loop {
+      if (t >= t_end) { break; }
+      var dot = 0.0;
+      var d = 0u;
+      loop {
+        if (d >= hd) { break; }
+        dot = dot + aq[q_base + d] * ak[t * kv_dim + kv_base + d];
+        d = d + 1u;
+      }
+      scores[t] = dot * scale;
+      t = t + 128u;
+    }
+    workgroupBarrier();
+    if (lid.x == 0u) {
+      var mx = -3.4e38;
+      var j = 0u;
+      loop {
+        if (j >= t_end) { break; }
+        mx = max(mx, scores[j]);
+        j = j + 1u;
+      }
+      var sum = 0.0;
+      var k = 0u;
+      loop {
+        if (k >= t_end) { break; }
+        let e = exp(scores[k] - mx);
+        scores[k] = e;
+        sum = sum + e;
+        k = k + 1u;
+      }
+      scratch[0] = sum;
+    }
+    workgroupBarrier();
+    let total = scratch[0];
+    if (lid.x < hd) {
+      var acc = 0.0;
+      var j = 0u;
+      loop {
+        if (j >= t_end) { break; }
+        acc = acc + (scores[j] / total) * av[j * kv_dim + kv_base + lid.x];
+        j = j + 1u;
+      }
+      ao[q_base + lid.x] = acc;
+    }
+    workgroupBarrier();
+  }
+}
+
+// Batched rope / attention: workgroup y = row. Rows attend causally to earlier
+// rows of the same batch (all rows are in the cache before attention runs).
+@compute @workgroup_size(128)
+fn qk_norm_rope_nr(@builtin(workgroup_id) wg: vec3<u32>,
+                @builtin(local_invocation_id) lid: vec3<u32>) {
+  let head = wg.x;
+  let hd = rp.head_dim;
+  let half = hd / 2u;
+  let row = wg.y;
+  let base = (row * rp.heads + head) * hd;
+  var sum = 0.0;
+  var i = lid.x;
+  loop {
+    if (i >= hd) { break; }
+    let v = rq[base + i];
+    sum = sum + v * v;
+    i = i + 128u;
+  }
+  red[lid.x] = sum;
+  workgroupBarrier();
+  var stride = 64u;
+  loop {
+    if (stride == 0u) { break; }
+    if (lid.x < stride) { red[lid.x] = red[lid.x] + red[lid.x + stride]; }
+    workgroupBarrier();
+    stride = stride / 2u;
+  }
+  let inv = 1.0 / sqrt(red[0] / f32(hd) + 1e-6);
+  // HF rotate_half: pairs are (i, i + hd/2), frequency depends on i only.
+  if (lid.x < half) {
+    let a = rq[base + lid.x] * inv * rw[lid.x];
+    let b = rq[base + lid.x + half] * inv * rw[lid.x + half];
+    let freq = 1.0 / pow(rp.theta, f32(lid.x * 2u) / f32(hd));
+    let angle = f32(rp.position + row) * freq;
+    let c = cos(angle);
+    let s = sin(angle);
+    rq[base + lid.x] = a * c - b * s;
+    rq[base + lid.x + half] = b * c + a * s;
+  }
+}
+
+// All n rows at once: row r goes to cache slot position + r.
+@compute @workgroup_size(128)
+fn kv_write_nr(@builtin(workgroup_id) wg: vec3<u32>,
+               @builtin(local_invocation_id) lid: vec3<u32>) {
+  var i = lid.x;
+  loop {
+    if (i >= kp.kv_dim) { break; }
+    kv_cache[(kp.position + wg.x) * kp.kv_dim + i] = kv_new[wg.x * kp.kv_dim + i];
+    i = i + 128u;
+  }
+}
+
+@compute @workgroup_size(128)
+fn attention_nr(@builtin(workgroup_id) wg: vec3<u32>,
+             @builtin(local_invocation_id) lid: vec3<u32>) {
+  // One workgroup per kv head; `group` query heads share it (GQA).
+  let kv_head = wg.x;
+  let hd = ap.head_dim;
+  let kv_dim = ap.kv_heads * hd;
+  let row = wg.y;
+  let t_end = ap.position + row + 1u;
+  let scale = 1.0 / sqrt(f32(hd));
+  let kv_base = kv_head * hd;
+
+  for (var g = 0u; g < ap.group; g = g + 1u) {
+    let q_base = (row * ap.kv_heads * ap.group + kv_head * ap.group + g) * hd;
     // scores[t] = q . k_t / sqrt(hd)
     var t = lid.x;
     loop {
@@ -692,7 +948,8 @@ export async function createEngine(shardUrl, opts = {}) {
   }
 
   const pipe = {};
-  for (const name of ['rmsnorm', 'qk_norm_rope', 'kv_write', 'attention',
+  for (const name of ['rmsnorm', 'rmsnorm_nr', 'qk_norm_rope', 'qk_norm_rope_nr', 'kv_write', 'kv_write_nr',
+                      'attention', 'attention_nr',
                       'add_kernel', 'swiglu']) {
     pipe[name] = device.createComputePipeline({ layout: 'auto',
                                                 compute: { module, entryPoint: name } });
@@ -712,6 +969,12 @@ export async function createEngine(shardUrl, opts = {}) {
     pipe[name] = device.createComputePipeline({ layout: mvLayout,
                                                 compute: { module, entryPoint: name } });
   }
+  // Batched kernels: one pipeline per row count (NR is a constant so the
+  // per-row accumulators stay in registers), built on first use.
+  const nrPipes = {};
+  const nrPipe = (name, nr) => nrPipes[name + nr] || (nrPipes[name + nr] =
+    device.createComputePipeline({ layout: mvLayout,
+      compute: { module, entryPoint: name, constants: { NR: nr } } }));
   const MV_VARIANTS = { r4: { pl: pipe.matvec_i8, rows: 4 },
                         r8: { pl: pipe.matvec_i8_r8, rows: 8 } };
   const mvPick = {};   // matrix key -> variant name, set by tuneMatvec()
@@ -728,10 +991,13 @@ export async function createEngine(shardUrl, opts = {}) {
     size: Math.max(16, n * 4),
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
 
-  const x = storage(H), h = storage(H), tmp = storage(H);
-  const q = storage(QD), k = storage(KVD), v = storage(KVD);
-  const attn = storage(QD), proj = storage(H);
-  const gate = storage(INTER), up = storage(INTER), act = storage(INTER);
+  // Activation buffers hold up to MAXB rows (row r at r*dim) for batched passes.
+  const MAXB = 8;
+  const x = storage(H * MAXB), h = storage(H * MAXB), tmp = storage(H * MAXB);
+  const q = storage(QD * MAXB), k = storage(KVD * MAXB), v = storage(KVD * MAXB);
+  const attn = storage(QD * MAXB), proj = storage(H * MAXB);
+  const gate = storage(INTER * MAXB), up = storage(INTER * MAXB), act = storage(INTER * MAXB);
+
   // One KV cache PER LAYER. A single shared cache is subtly wrong: each layer
   // overwrites the previous layer's keys, which only happens to be harmless
   // when the whole cache is one position long (batch of one, first token).
@@ -757,10 +1023,10 @@ export async function createEngine(shardUrl, opts = {}) {
     u[l].attn = unif(32);
   }
 
-  function matvec(layer, key, src, dst) {
+  function matvec(layer, key, src, dst, nr = 0) {
     const t = gpu.get(`${layer}.${key}`);
     device.queue.writeBuffer(u[layer][key], 0,
-      new Uint32Array([t.rows, t.cols, 0, 0]));
+      new Uint32Array([t.rows, t.cols, nr, 0]));
     const bg = device.createBindGroup({ layout: mvBGL,
       entries: [{binding:0,resource:{buffer:t.w}}, {binding:1,resource:{buffer:t.s}},
                 {binding:2,resource:{buffer:src}}, {binding:3,resource:{buffer:dst}},
@@ -786,24 +1052,31 @@ export async function createEngine(shardUrl, opts = {}) {
   }
 
   // struct RopeParams { heads: u32, head_dim: u32, position: u32, theta: f32 }
-  function bindRope(layer, key, buf, heads) {
-    const slot = key === 'q' ? 'qRope' : 'kRope';
+  function bindRope(layer, key, buf, heads, pl = pipe.qk_norm_rope) {
+    const slot = (key === 'q' ? 'qRope' : 'kRope');
+    const ub = u[layer][slot];
     const ab = new ArrayBuffer(16);
     const dv = new DataView(ab);
     dv.setUint32(0, heads, true);
     dv.setUint32(4, HD, true);
     dv.setUint32(8, position, true);
     dv.setFloat32(12, manifest.rope_theta, true);
-    device.queue.writeBuffer(u[layer][slot], 0, ab);
-    return device.createBindGroup({ layout: pipe.qk_norm_rope.getBindGroupLayout(0),
+    device.queue.writeBuffer(ub, 0, ab);
+    return device.createBindGroup({ layout: pl.getBindGroupLayout(0),
       entries: [{binding:0,resource:{buffer:buf}},
                 {binding:1,resource:{buffer:gpu.get(`${layer}.${key}_norm`).w}},
-                {binding:2,resource:{buffer:u[layer][slot]}}] });
+                {binding:2,resource:{buffer:ub}}] });
   }
 
   let position = 0;
 
-  function mvDispatch(pass, layer, key, src, dst, rows) {
+  function mvDispatch(pass, layer, key, src, dst, rows, nr = 0) {
+    if (nr > 1) {
+      pass.setPipeline(nrPipe(gpu.get(`${layer}.${key}`).quant === 'int4' ? 'matvec_q4_nr' : 'matvec_i8_nr', nr));
+      pass.setBindGroup(0, matvec(layer, key, src, dst, nr));
+      pass.dispatchWorkgroups(Math.ceil(rows / 4));
+      return;
+    }
     if (gpu.get(`${layer}.${key}`).quant === 'int4') {
       pass.setPipeline(pipe.matvec_q4);
       pass.setBindGroup(0, matvec(layer, key, src, dst));
@@ -854,18 +1127,66 @@ export async function createEngine(shardUrl, opts = {}) {
     pass.end();
   }
 
-  function kvWrite(layer, slot, src, cache) {
+  // n rows (2..8) in one pass: matvecs read each weight once for all rows.
+  // Row r sits at position + r; all rows are written to the KV cache before
+  // attention, and row r only reads slots up to its own position.
+  function runLayerBatch(layer, enc, n) {
+    const pass = enc.beginComputePass();
+    const bindNorm = (norm, src, dst) => {
+      const slot = norm === 'in_norm' ? 'inNorm' : 'postNorm';
+      writeNorm(u[layer][slot], H, manifest.eps);
+      return device.createBindGroup({ layout: pipe.rmsnorm_nr.getBindGroupLayout(0),
+        entries: [{binding:0,resource:{buffer:src}},
+                  {binding:1,resource:{buffer:gpu.get(`${layer}.${norm}`).w}},
+                  {binding:2,resource:{buffer:dst}}, {binding:3,resource:{buffer:u[layer][slot]}}] });
+    };
+    pass.setPipeline(pipe.rmsnorm_nr);
+    pass.setBindGroup(0, bindNorm('in_norm', x, h));
+    pass.dispatchWorkgroups(n);
+    mvDispatch(pass, layer, 'q', h, q, QD, n);
+    mvDispatch(pass, layer, 'k', h, k, KVD, n);
+    mvDispatch(pass, layer, 'v', h, v, KVD, n);
+    pass.setPipeline(pipe.qk_norm_rope_nr);
+    pass.setBindGroup(0, bindRope(layer, 'q', q, manifest.heads, pipe.qk_norm_rope_nr));
+    pass.dispatchWorkgroups(manifest.heads, n);
+    pass.setBindGroup(0, bindRope(layer, 'k', k, manifest.kv_heads, pipe.qk_norm_rope_nr));
+    pass.dispatchWorkgroups(manifest.kv_heads, n);
+    pass.setPipeline(pipe.kv_write_nr);
+    pass.setBindGroup(0, kvWrite(layer, 'kvk', k, kv.get(layer).k, pipe.kv_write_nr));
+    pass.dispatchWorkgroups(n);
+    pass.setBindGroup(0, kvWrite(layer, 'kvv', v, kv.get(layer).v, pipe.kv_write_nr));
+    pass.dispatchWorkgroups(n);
+    pass.setPipeline(pipe.attention_nr);
+    pass.setBindGroup(0, attnBind(layer, pipe.attention_nr));
+    pass.dispatchWorkgroups(manifest.kv_heads, n);
+    mvDispatch(pass, layer, 'o', attn, proj, H, n);
+    pass.setPipeline(pipe.add_kernel);
+    pass.setBindGroup(0, addBind(x, proj, tmp)); pass.dispatchWorkgroups(Math.ceil(n * H / 128));
+    pass.setPipeline(pipe.rmsnorm_nr);
+    pass.setBindGroup(0, bindNorm('post_norm', tmp, h));
+    pass.dispatchWorkgroups(n);
+    mvDispatch(pass, layer, 'gate', h, gate, INTER, n);
+    mvDispatch(pass, layer, 'up', h, up, INTER, n);
+    pass.setPipeline(pipe.swiglu);
+    pass.setBindGroup(0, swigluBind(gate, up, act)); pass.dispatchWorkgroups(Math.ceil(n * INTER / 128));
+    mvDispatch(pass, layer, 'down', act, proj, H, n);
+    pass.setPipeline(pipe.add_kernel);
+    pass.setBindGroup(0, addBind(tmp, proj, x)); pass.dispatchWorkgroups(Math.ceil(n * H / 128));
+    pass.end();
+  }
+
+  function kvWrite(layer, slot, src, cache, pl = pipe.kv_write) {
     device.queue.writeBuffer(u[layer][slot], 0,
       new Uint32Array([KVD, position, MAX_CTX, 0]));
-    return device.createBindGroup({ layout: pipe.kv_write.getBindGroupLayout(0),
+    return device.createBindGroup({ layout: pl.getBindGroupLayout(0),
       entries: [{binding:0,resource:{buffer:src}}, {binding:1,resource:{buffer:cache}},
                 {binding:2,resource:{buffer:u[layer][slot]}}] });
   }
 
-  function attnBind(layer) {
+  function attnBind(layer, pl = pipe.attention) {
     device.queue.writeBuffer(u[layer].attn, 0, new Uint32Array([manifest.kv_heads,
       manifest.heads / manifest.kv_heads, HD, position, MAX_CTX, 0, 0, 0]));
-    return device.createBindGroup({ layout: pipe.attention.getBindGroupLayout(0),
+    return device.createBindGroup({ layout: pl.getBindGroupLayout(0),
       entries: [{binding:0,resource:{buffer:q}},
                 {binding:1,resource:{buffer:kv.get(layer).k}},
                 {binding:2,resource:{buffer:kv.get(layer).v}},
@@ -885,7 +1206,7 @@ export async function createEngine(shardUrl, opts = {}) {
                 {binding:2,resource:{buffer:y}}] });
   }
 
-  const readback = device.createBuffer({ size: H * 4,
+  const readback = device.createBuffer({ size: H * 4 * MAXB,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
 
   const timing = { n: 0, encode: 0, wait: 0 };
@@ -897,6 +1218,44 @@ export async function createEngine(shardUrl, opts = {}) {
     truncate(keep) { position = keep; },
     stats() { return { position, layers: manifest.layers, start: manifest.start,
                        end: manifest.end, hidden: H }; },
+    // n rows (input = n*H floats) from startPos; chunks of up to 8 rows, each
+    // chunk one command encoder, one submit, one read-back.
+    async forwardBatch(input, n, startPos) {
+      if (n === 1) {
+        const out = new Float32Array(n * H);
+        for (let r = 0; r < n; r++) {
+          out.set(await this.forward(input.subarray(r * H, (r + 1) * H), startPos + r), r * H);
+        }
+        return out;
+      }
+      const out = new Float32Array(n * H);
+      for (let c = 0; c < n; c += MAXB) {
+        const m = Math.min(MAXB, n - c);
+        if (m === 1) {
+          out.set(await this.forward(input.subarray(c * H, (c + 1) * H), startPos + c), c * H);
+          continue;
+        }
+        const t0 = performance.now();
+        position = startPos + c;
+        device.queue.writeBuffer(x, 0, input.subarray(c * H, (c + m) * H));
+        const enc = device.createCommandEncoder();
+        for (let l = manifest.start; l < manifest.end; l++) runLayerBatch(l, enc, m);
+        enc.copyBufferToBuffer(x, 0, readback, 0, m * H * 4);
+        device.queue.submit([enc.finish()]);
+        const t1 = performance.now();
+        await readback.mapAsync(GPUMapMode.READ);
+        timing.encode += t1 - t0;
+        timing.wait += performance.now() - t1;
+        timing.n += m;
+        try {
+          out.set(new Float32Array(readback.getMappedRange(0, m * H * 4).slice(0)), c * H);
+        } finally {
+          readback.unmap();
+          position = startPos + c + m;
+        }
+      }
+      return out;
+    },
     async forward(input, startPos) {
       const t0 = performance.now();
       position = startPos;
@@ -911,7 +1270,7 @@ export async function createEngine(shardUrl, opts = {}) {
       timing.wait += performance.now() - t1;
       timing.n += 1;
       try {
-        const out = new Float32Array(readback.getMappedRange().slice(0));
+        const out = new Float32Array(readback.getMappedRange(0, H * 4).slice(0));
         return out;
       } finally {
         readback.unmap();
@@ -2111,6 +2470,26 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             reportDiag('matvec tune: ' + Object.entries(tune).map(([k, v]) =>
               `${k}=${v.pick} (r4 ${v.r4} ms, r8 ${v.r8 ?? 'DISAGREES'} ms, diff ${v.rel_diff})`).join('; '));
           } catch (e) { reportDiag('matvec tune failed: ' + e.message); }
+          if (engine.kind === undefined && engine.forwardBatch) try {
+            // batched vs per-row: same numbers? and what n rows cost vs 1
+            const Hh = engine.manifest.hidden, inp = new Float32Array(8 * Hh);
+            for (let i = 0; i < inp.length; i++) inp[i] = Math.sin(i * 0.013) * 0.7;
+            const ms = {};
+            const run = async (n) => { engine.reset(); const t = performance.now();
+              const y = await engine.forwardBatch(inp.subarray(0, n * Hh), n, 0);
+              ms[n] = performance.now() - t; return y; };
+            for (const n of [1, 2, 4, 8]) { await run(n); await run(n); }
+            const rows = new Float32Array(8 * Hh);
+            engine.reset();
+            for (let r = 0; r < 8; r++) rows.set(await engine.forward(inp.subarray(r * Hh, (r + 1) * Hh), r), r * Hh);
+            const yb = await run(8);
+            let d = 0, m = 1e-6;
+            for (let i = 0; i < rows.length; i++) { d = Math.max(d, Math.abs(rows[i] - yb[i])); m = Math.max(m, Math.abs(rows[i])); }
+            for (const n of [1, 2, 4, 8]) await run(n);
+            engine.reset();
+            reportDiag('batch bench ms: ' + [1, 2, 4, 8].map((n) => n + ' rows=' + ms[n].toFixed(1)).join(' ') +
+                       `; batched vs per-row rel diff ${(d / m).toExponential(1)}`);
+          } catch (e) { reportDiag('batch bench failed: ' + e.message); engine.reset(); }
           if (engine.kind === undefined) try {
             const prof = await engine.profileKernels();
             reportDiag('kernel ms per dispatch: ' + Object.entries(prof)
@@ -2143,12 +2522,16 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           } else {
             new Uint8Array(input.buffer).set(blob.subarray(0, n * hidden * 4));
           }
-          const out = new Float32Array(n * hidden);
+          let out = new Float32Array(n * hidden);
           const t0 = performance.now();
-          for (let row = 0; row < n; row++) {
-            const slice = input.subarray(row * hidden, (row + 1) * hidden);
-            const y = await engine.forward(slice, header.start_pos + row);
-            out.set(y, row * hidden);
+          if (engine.forwardBatch) {
+            out = await engine.forwardBatch(input, n, header.start_pos);
+          } else {
+            for (let row = 0; row < n; row++) {
+              const slice = input.subarray(row * hidden, (row + 1) * hidden);
+              const y = await engine.forward(slice, header.start_pos + row);
+              out.set(y, row * hidden);
+            }
           }
           const ms = performance.now() - t0;
           say('forward #' + header.id + ' done in ' + ms.toFixed(1) + ' ms', 'ok');
