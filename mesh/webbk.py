@@ -1919,6 +1919,23 @@ export function startWorkerPage({ say, reload, onState }) {
   return { name, dev, go };
 }
 
+// float16 on the wire: half the bytes per hop (20 KB -> 10 KB for 14B).
+const H16 = (() => { const t = new Float32Array(65536);
+  for (let h = 0; h < 65536; h++) {
+    const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, m = h & 1023;
+    t[h] = e === 0 ? s * m * 5.960464477539063e-8 : e === 31 ? (m ? NaN : s * Infinity)
+         : s * (1 + m / 1024) * Math.pow(2, e - 15);
+  }
+  return t; })();
+const _f = new Float32Array(1), _u = new Uint32Array(_f.buffer);
+function toHalf(v) {
+  _f[0] = v; const x = _u[0], sign = (x >>> 16) & 0x8000;
+  let e = ((x >>> 23) & 0xff) - 112; let m = x & 0x7fffff;
+  if (e <= 0) { if (e < -10) return sign; m = (m | 0x800000) >>> (1 - e); return sign | ((m + 0x1000) >>> 13); }
+  if (e >= 31) return sign | 0x7c00;
+  return sign | ((e << 10) + ((m + 0x1000) >>> 13));
+}
+
 export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
   const say = onStatus || (() => {});
   const enc = new TextEncoder();
@@ -2119,7 +2136,13 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           // The blob starts at 8 + jsonLen, which is not 4-byte aligned, so it
           // must be copied rather than viewed in place.
           const input = new Float32Array(n * hidden);
-          new Uint8Array(input.buffer).set(blob.subarray(0, n * hidden * 4));
+          if (header.wire === 'f16') {
+            const h = new Uint16Array(n * hidden);
+            new Uint8Array(h.buffer).set(blob.subarray(0, n * hidden * 2));
+            for (let i = 0; i < h.length; i++) input[i] = H16[h[i]];
+          } else {
+            new Uint8Array(input.buffer).set(blob.subarray(0, n * hidden * 4));
+          }
           const out = new Float32Array(n * hidden);
           const t0 = performance.now();
           for (let row = 0; row < n; row++) {
@@ -2137,12 +2160,18 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             tm.n = 0; tm.encode = 0; tm.wait = 0;
           }
           try {
+            let payload = out;
+            if (header.wire === 'f16') {
+              payload = new Uint16Array(out.length);
+              for (let i = 0; i < out.length; i++) payload[i] = toHalf(out[i]);
+            }
             const frame = encodeFrame({ op: 'forward', ok: true, id: header.id,
                                         ms: +ms.toFixed(2), position: engine.position,
+                                        wire: header.wire === 'f16' ? 'f16' : 'f32',
                                         // where the rest of the hop goes on this page
                                         q_ms: +queued.toFixed(1),
                                         page_ms: +(performance.now() - tStart - ms).toFixed(1) },
-                                      out);
+                                      payload);
             if (ws.readyState !== 1) {
               reportDiag('ws readyState=' + ws.readyState + ' before forward reply #' + header.id);
             }

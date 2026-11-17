@@ -1253,12 +1253,13 @@ class WSStage:
         import numpy as np
 
         rows, hidden = x.shape
+        # float16 on the wire: half the bytes per hop (devices answer in kind)
         frame = {"op": "forward", "session": session, "start_pos": int(start),
-                 "n": int(rows), "hidden": int(hidden)}
+                 "n": int(rows), "hidden": int(hidden), "wire": "f16"}
         import time as _t
 
         t0 = _t.perf_counter()
-        payload = x.detach().cpu().numpy().astype("<f4").tobytes()
+        payload = x.detach().cpu().numpy().astype("<f2").tobytes()
         t1 = _t.perf_counter()
         reply, blob = self._call(frame, payload)
         t2 = _t.perf_counter()
@@ -1275,7 +1276,7 @@ class WSStage:
             pq = self.__dict__.setdefault("page_split", [0.0, 0.0])
             pq[0] += float(reply.get("q_ms", 0.0))
             pq[1] += float(reply.get("page_ms", 0.0))
-        out = np.frombuffer(blob, dtype="<f4")
+        out = np.frombuffer(blob, dtype="<f2" if reply.get("wire") == "f16" else "<f4").astype("<f4")
         if out.size != rows * hidden:
             raise RuntimeError(f"{self.name}: expected {rows*hidden} values, got {out.size}")
         return __import__("torch").from_numpy(out.reshape(rows, hidden).copy())
