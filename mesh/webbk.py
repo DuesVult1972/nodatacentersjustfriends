@@ -1475,8 +1475,39 @@ export async function createCpuEngine(shardUrl, opts = {}) {
   const f32 = (u8, off, n) => ((u8.byteOffset + off) % 4 === 0
     ? new Float32Array(u8.buffer, u8.byteOffset + off, n)
     : new Float32Array(u8.slice(off, off + n * 4).buffer));
+  // WebGL: q/k/v (and gate/up) read the same input, so each set is uploaded
+  // as ONE matrix: one draw + one read-back instead of three (two). Read-backs
+  // stall the GPU; this takes a layer from 7 of them to 4.
+  const FUSE = { q: 'qkv', k: 'qkv', v: 'qkv', gate: 'gu', up: 'gu' };
+  const PARTS = { qkv: ['q', 'k', 'v'], gu: ['gate', 'up'] };
+  const pending = new Map();      // "layer.group" -> {part: {t, u8, base}}
+  const fuseUpload = (layer, group) => {
+    const parts = PARTS[group].map((k) => pending.get(`${layer}.${group}`)[k]);
+    const rows = parts.reduce((a, p) => a + p.t.rows, 0), cols = parts[0].t.cols;
+    const q4 = parts[0].t.quant === 'int4';
+    const rowBytes = q4 ? cols / 2 : cols, rowScales = q4 ? cols / 64 : 1;
+    const W8 = new Uint8Array(rows * rowBytes), SC = new Float32Array(rows * rowScales);
+    let r0 = 0;
+    for (const { t, u8, base } of parts) {
+      W8.set(u8.subarray(t.weight_offset - base, t.weight_offset - base + t.rows * rowBytes), r0 * rowBytes);
+      SC.set(f32(u8, t.scale_offset - base, t.rows * rowScales), r0 * rowScales);
+      r0 += t.rows;
+    }
+    const g = q4 ? gl.upload4(W8, SC, rows, cols)
+                 : gl.upload(new Int8Array(W8.buffer), rows, cols);
+    W.set(`${layer}.${group}`, { g, s: q4 ? null : SC, rows, cols });
+    pending.delete(`${layer}.${group}`);
+  };
   // u8 holds the slice's bytes from file offset `base` on
   const addTensor = (t, u8, base) => {
+    const [layer, name] = t.key.split('.');
+    if (gl && FUSE[name] && (t.quant === 'int8' || t.quant === 'int4')) {
+      const key = `${layer}.${FUSE[name]}`;
+      if (!pending.has(key)) pending.set(key, {});
+      pending.get(key)[name] = { t, u8, base };
+      if (PARTS[FUSE[name]].every((k) => pending.get(key)[k])) fuseUpload(layer, FUSE[name]);
+      return;
+    }
     const wo = t.weight_offset - base;
     if (t.quant === 'int8') {
       const w8 = new Int8Array(u8.buffer, u8.byteOffset + wo, t.rows * t.cols);
@@ -1513,9 +1544,13 @@ export async function createCpuEngine(shardUrl, opts = {}) {
     kv.set(l, { k: new Float32Array(MAX_CTX * KVD), v: new Float32Array(MAX_CTX * KVD) });
   }
   const x = new Float32Array(H), h = new Float32Array(H), tmp = new Float32Array(H);
-  const q = new Float32Array(QD), k = new Float32Array(KVD), v = new Float32Array(KVD);
+  // q, k, v (and gate, up) are views into one buffer so a fused matrix fills
+  // them with a single write
+  const qkv = new Float32Array(QD + 2 * KVD);
+  const q = qkv.subarray(0, QD), k = qkv.subarray(QD, QD + KVD), v = qkv.subarray(QD + KVD);
   const attn = new Float32Array(QD), proj = new Float32Array(H);
-  const gate = new Float32Array(INTER), up = new Float32Array(INTER);
+  const gu = new Float32Array(2 * INTER);
+  const gate = gu.subarray(0, INTER), up = gu.subarray(INTER);
   const scores = new Float32Array(MAX_CTX);
   let position = 0;
   const mv = (layer, key, src, dst) => {
@@ -1527,7 +1562,8 @@ export async function createCpuEngine(shardUrl, opts = {}) {
   function runLayer(l) {
     if (position >= MAX_CTX) throw new Error('context longer than ' + MAX_CTX);
     cpuRms(x, W.get(`${l}.in_norm`).w, H, manifest.eps, h);
-    mv(l, 'q', h, q); mv(l, 'k', h, k); mv(l, 'v', h, v);
+    if (W.has(`${l}.qkv`)) mv(l, 'qkv', h, qkv);
+    else { mv(l, 'q', h, q); mv(l, 'k', h, k); mv(l, 'v', h, v); }
     cpuNormRope(q, W.get(`${l}.q_norm`).w, NH, HD, position, manifest.rope_theta);
     cpuNormRope(k, W.get(`${l}.k_norm`).w, NKV, HD, position, manifest.rope_theta);
     const cache = kv.get(l);
@@ -1558,7 +1594,8 @@ export async function createCpuEngine(shardUrl, opts = {}) {
     mv(l, 'o', attn, proj);
     for (let i = 0; i < H; i++) tmp[i] = x[i] + proj[i];
     cpuRms(tmp, W.get(`${l}.post_norm`).w, H, manifest.eps, h);
-    mv(l, 'gate', h, gate); mv(l, 'up', h, up);
+    if (W.has(`${l}.gu`)) mv(l, 'gu', h, gu);
+    else { mv(l, 'gate', h, gate); mv(l, 'up', h, up); }
     for (let i = 0; i < INTER; i++) { const g = gate[i]; gate[i] = (g / (1 + Math.exp(-g))) * up[i]; }
     mv(l, 'down', gate, proj);
     for (let i = 0; i < H; i++) x[i] = tmp[i] + proj[i];
