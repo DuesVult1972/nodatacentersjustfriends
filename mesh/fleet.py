@@ -756,7 +756,9 @@ class Fleet:
                 devices.append({"name": p.name, "kind": m.get("kind"),
                                 "layers": list(self.ranges[i]) if i is not None else None,
                                 "state": "serving" if i is not None else "standby",
-                                "ms_per_layer": m.get("ms_per_layer")})
+                                "ms_per_layer": m.get("ms_per_layer"),
+                                "round_trip_ms": m.get("round_trip_ms"),
+                                "max_layers": self._max_layers(p) if m else None})
             for i, p in enumerate(self.seats):
                 if p is None or not p.alive:
                     devices.append({"name": self.seat_names[i], "kind": None,

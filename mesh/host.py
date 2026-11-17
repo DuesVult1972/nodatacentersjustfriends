@@ -104,6 +104,8 @@ async function showFleet() {
     const mark = { serving: '●', standby: '○', missing: '✕' };
     fleetEl.innerHTML = '<b>' + (s.status || '') + '</b><br>' + s.devices.map((d) =>
       `${mark[d.state] || '?'} ${d.name}${d.layers ? ' · layers ' + d.layers.join('-') : ''}` +
+      (d.ms_per_layer && d.ms_per_layer < 1e5 ? ` <span class="muted">· ${d.ms_per_layer} ms/layer · ${d.round_trip_ms} ms trip · fits ${d.max_layers}` +
+        `${d.kind && d.kind.includes('webgl') ? ' · WebGL' : d.kind && d.kind.includes('cpu') ? ' · CPU' : ''}</span>` : '') +
       `${d.state === 'missing' ? ' <span class="bad">missing: open or reload its page</span>' : ''}` +
       `${d.state === 'standby' ? ' <span class="muted">standby</span>' : ''}`).join('<br>') +
       (s.mac_layers ? `<br>● host Mac · ${s.mac_layers} layers` : '');
