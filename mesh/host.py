@@ -53,7 +53,8 @@ here; nothing else is uploaded.</p>
 <button id="btn" onclick="go()">Start contributing</button>
 <button id="clear" onclick="clearSaved()" style="margin-left:8px;padding:10px 14px;border-radius:9px;border:1px solid #2c3442;background:transparent;color:#e6e9ef;font:inherit">Remove saved layers</button>
 <p class="muted">Starts automatically and reconnects by itself. The button is only a fallback.</p>
-<p id="me" style="font-weight:600;margin:10px 0 4px"></p>
+<p style="margin:10px 0 4px"><span id="me" style="font-weight:600"></span>
+<a href="#" id="rename" style="margin-left:8px;color:#8fb0ff;font-size:13px">rename</a></p>
 <div id="fleet" class="muted" style="font-size:13px;line-height:1.6"></div>
 <section id="chat">
 <form id="ask" autocomplete="off">
@@ -83,6 +84,17 @@ function go() {
 }
 window.go = go;
 window.clearSaved = () => clearSavedSlices(say);
+// Safari never tells a page its exact model, so the host guesses from the
+// screen ('iPhone X/XS/11 Pro/mini'). Name it once here ('iPhone 11 Pro'); the
+// device remembers and the host uses that name from then on.
+document.getElementById('rename').addEventListener('click', (ev) => {
+  ev.preventDefault();
+  const now = (document.getElementById('me').textContent || '').replace('This device: ', '');
+  const typed = (prompt('Name this device (e.g. iPhone 11 Pro, iPad 8):', now) || '').trim();
+  if (!typed) return;
+  try { localStorage.setItem('qm_name', typed.slice(0, 32)); } catch (e) {}
+  location.reload();
+});
 // Every device in the mesh, so a missing one is easy to spot from any device.
 const fleetEl = document.getElementById('fleet');
 async function showFleet() {

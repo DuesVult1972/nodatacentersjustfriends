@@ -1519,7 +1519,11 @@ export function startWorkerPage({ say, reload, onState }) {
   const token = p.get('token') || '';
   const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
   const touch = (typeof navigator !== 'undefined' && navigator.maxTouchPoints) || 0;
-  let name = p.get('name') || 'device';
+  // A name typed on this device (see the page's rename box) wins, then ?name=,
+  // then the host's best guess from the screen (it cannot know the exact model).
+  let saved = '';
+  try { saved = localStorage.getItem('qm_name') || ''; } catch (e) {}
+  let name = saved || p.get('name') || 'device';
   if (name === 'device') name = friendlyName(ua, touch);
   let dev = '';
   try {

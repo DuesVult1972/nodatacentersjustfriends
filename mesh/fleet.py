@@ -178,7 +178,7 @@ GENERIC = {"iphone": "iPhone", "ipad": "iPad", "mac": "Mac", "android": "Android
            "pc": "PC", "device": "device"}
 
 
-def model_name(base: str, screen: str) -> str:
+def model_name(base: str, screen: str, ua: str = "") -> str:
     """'iPad 7/8/9' for base 'ipad' and screen '810x1080@2'; a name the page was
     given explicitly (?name=kitchen-ipad) is kept as is."""
     if base not in GENERIC:
@@ -189,7 +189,16 @@ def model_name(base: str, screen: str) -> str:
         key = f"{int(float(w))}x{int(float(h))}@{round(float(dpr))}"
     except ValueError:
         key = ""
-    return MODEL_BY_SCREEN.get((base, key), GENERIC[base])
+    guess = MODEL_BY_SCREEN.get((base, key), GENERIC[base])
+    # iOS 26 (needed for WebGPU) runs on iPhone 11 and later only
+    import re
+
+    m = re.search(r"OS (\d+)_", ua)
+    if m and int(m.group(1)) >= 26:
+        guess = {"iPhone X/XS/11 Pro/mini": "iPhone 11 Pro/12-13 mini",
+                 "iPhone XR/11": "iPhone 11",
+                 "iPhone XS Max/11 Pro Max": "iPhone 11 Pro Max"}.get(guess, guess)
+    return guess
 
 
 # --------------------------------------------------------------------------
@@ -305,7 +314,8 @@ class Fleet:
         from .protocol import Connection
 
         first = lambda key, default="": (query.get(key) or [default])[0]
-        base = model_name(first("name", "device")[:32] or "device", first("screen")[:24])
+        base = model_name(first("name", "device")[:32] or "device", first("screen")[:24],
+                          first("ua"))
         dev = first("dev")[:32]
         have = [h for h in first("have").split(",") if h]
         crashed = first("crashed")[:80]
