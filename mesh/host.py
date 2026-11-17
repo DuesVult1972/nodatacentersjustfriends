@@ -899,14 +899,17 @@ def match_saved_same_size(names, ranges, have, model_id):
 
 
 def mac_layer_budget(cfg, dtype) -> int:
-    """Layers the Mac can hold next to the fp32 embed + head, leaving headroom."""
+    """Layers the Mac can hold next to the embed + head, leaving headroom."""
     import subprocess
 
     import torch
 
     total = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True,
                                text=True).stdout.strip() or 16 * 1024 ** 3)
-    edges = cfg.vocab * cfg.hidden * 4 * 2
+    # bfloat16 embed + transposed head (one tensor when tied), plus the float32
+    # block the logits are computed from (see Coordinator.logits)
+    tied = getattr(cfg, "tie_embeddings", False)
+    edges = cfg.vocab * cfg.hidden * 2 * (1 if tied else 2) + cfg.hidden * 16384 * 4
     per_layer = _layer_params(cfg) * (2 if dtype == torch.float16 else 4)
     room = total * 0.72 - edges - 1024 ** 3
     return max(1, int(room // per_layer))

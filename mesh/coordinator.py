@@ -523,11 +523,17 @@ class Coordinator:
         self.pipeline = pipeline
         self.device = resolve_device(device)
         self.dtype = dtype
-        embed, norm, head = load_edges(model_dir, self.cfg, dtype=dtype, device=self.device)
+        # Embedding and output head stay in bfloat16, the checkpoint's own
+        # precision, so nothing is lost: rows are widened to float32 when used.
+        # In float32 (plus a transposed float32 copy of the head) they took
+        # 7.5 GB for Qwen3-8B, which left the Mac room for only ~16 layers.
+        edge_dtype = torch.bfloat16 if dtype == torch.float32 else dtype
+        embed, norm, head = load_edges(model_dir, self.cfg, dtype=edge_dtype, device=self.device)
         self.embed, self.norm, self.head = embed, norm, head
-        # Materialise [hidden, vocab] once: the transposed view is a strided
-        # operand that costs several ms per token on the GPU.
-        self.head_matrix = head.float().t().contiguous()
+        # [hidden, vocab], contiguous, so a block of vocab columns is one read.
+        self.head_matrix = head.t().contiguous()
+        if head is not embed:
+            self.head = None                  # only the transposed copy is used
         self.draft = None
         if draft_layers:
             self.draft = DraftModel(model_dir, self.cfg, draft_layers, self.device,
@@ -553,7 +559,18 @@ class Coordinator:
         # live on the GPU, which is where this 1024x151936 matmul should run.
         x = hidden.to(self.device).float()
         normed = (x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.cfg.eps)) * self.norm.float()
-        return normed @ self.head_matrix
+        normed = normed.float()
+        head = self.head_matrix
+        if head.dtype == torch.float32:
+            return normed @ head
+        # float32 logits from the bfloat16 head, a block of the vocabulary at a
+        # time (each block widened exactly), so answers match a float32 head
+        vocab = head.shape[1]
+        out = torch.empty(normed.shape[:-1] + (vocab,), dtype=torch.float32, device=normed.device)
+        step = 16384
+        for begin in range(0, vocab, step):
+            out[..., begin:begin + step] = normed @ head[:, begin:begin + step].float()
+        return out
 
     # -- generation ---------------------------------------------------------
     def generate(self, prompt: str, max_tokens: int = 32, temperature: float = 0.0,
