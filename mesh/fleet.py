@@ -106,6 +106,13 @@ class DeviceLimits:
         mine = self._rule(own)
         if mine is not None:
             return max(0, min(layers, mine))
+        # Probe up, carefully: a device that has loaded its full allowance in two
+        # sessions with no crash may try one more layer (Safari's real limit
+        # grows with the phone's RAM; 400 MB was measured on 3-4 GB phones).
+        # A crash at the new size sends it straight back (rule above).
+        ok = own.get("ok_layers", 0)
+        if ok >= layers and own.get("clean", 0) >= 2:
+            return ok + 1
         crash = same.get("crash_layers")
         if use_kind and crash and time.time() - same.get("crash_t", 0) < CRASH_TTL:
             # a sibling died at `crash` layers: stay just below that (not at what
@@ -126,7 +133,11 @@ class DeviceLimits:
             kind = self.data.get(dev, {}).get("_kind")
             for key in ([dev] + ([f"kind:{kind}"] if kind else [])):
                 entry = self._entry(key, model)
-                entry["ok_layers"] = max(entry.get("ok_layers", 0), layers)
+                prev = entry.get("ok_layers", 0)
+                if key == dev:      # clean loads at its best size so far
+                    entry["clean"] = entry.get("clean", 0) + 1 if layers == prev else (
+                        1 if layers > prev else entry.get("clean", 0))
+                entry["ok_layers"] = max(prev, layers)
                 entry.get("fails", {}).pop(str(layers), None)
                 if entry.get("crash_layers", 10 ** 9) <= layers:
                     entry.pop("crash_layers", None)     # it just loaded that many

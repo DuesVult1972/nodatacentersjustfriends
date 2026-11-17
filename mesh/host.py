@@ -501,6 +501,7 @@ def make_handler(state: HostState):
                     state.pipeline.reset_all()
                     for st in state.pipeline.stages:
                         st.timeline = [0, 0.0, 0.0]
+                        st.page_split = [0.0, 0.0]
                     result = coordinator.generate(prompt, max_tokens=max_tokens,
                                                   temperature=0.0, on_token=emit)
                     timing = _token_timing(result)
@@ -787,8 +788,12 @@ def word_timeline(pipeline, ms_per_word: float) -> dict:
         n, dev, wall = getattr(st, "timeline", (0, 0.0, 0.0))
         if not n:
             continue
-        stages.append({"name": st.name, "layers": list(st.layers),
-                       "device_ms": round(dev / n, 1), "hop_ms": round((wall - dev) / n, 1)})
+        pq = getattr(st, "page_split", None)
+        entry = {"name": st.name, "layers": list(st.layers),
+                 "device_ms": round(dev / n, 1), "hop_ms": round((wall - dev) / n, 1)}
+        if pq:     # hop = page queue + page unpack/pack + network/host (the rest)
+            entry.update(page_queue_ms=round(pq[0] / n, 1), page_pack_ms=round(pq[1] / n, 1))
+        stages.append(entry)
         inside += wall / n
     return {"ms_per_word": ms_per_word, "stages": stages,
             "outside_ms": round(ms_per_word - inside, 1) if ms_per_word else None}
@@ -1267,6 +1272,9 @@ class WSStage:
             tl[0] += 1
             tl[1] += self.last_ms
             tl[2] += self.last_wall_ms
+            pq = self.__dict__.setdefault("page_split", [0.0, 0.0])
+            pq[0] += float(reply.get("q_ms", 0.0))
+            pq[1] += float(reply.get("page_ms", 0.0))
         out = np.frombuffer(blob, dtype="<f4")
         if out.size != rows * hidden:
             raise RuntimeError(f"{self.name}: expected {rows*hidden} values, got {out.size}")

@@ -1994,6 +1994,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
     let chain = Promise.resolve();
     ws.addEventListener('message', () => { lastHeard = performance.now(); });
     ws.onmessage = (event) => {
+      event.arrived = performance.now();       // per-hop timing: queue wait
       lastWork = performance.now();
       lastHeard = performance.now();
       busy += 1;
@@ -2111,6 +2112,8 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           say('forward #' + header.id + ' n=' + header.n + ' at ' + header.start_pos,
               'muted');
           if (!engine) throw new Error('no engine');
+          const tStart = performance.now();
+          const queued = event.arrived ? tStart - event.arrived : 0;
           const n = header.n;
           const hidden = header.hidden;
           // The blob starts at 8 + jsonLen, which is not 4-byte aligned, so it
@@ -2135,7 +2138,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           }
           try {
             const frame = encodeFrame({ op: 'forward', ok: true, id: header.id,
-                                        ms: +ms.toFixed(2), position: engine.position },
+                                        ms: +ms.toFixed(2), position: engine.position,
+                                        // where the rest of the hop goes on this page
+                                        q_ms: +queued.toFixed(1),
+                                        page_ms: +(performance.now() - tStart - ms).toFixed(1) },
                                       out);
             if (ws.readyState !== 1) {
               reportDiag('ws readyState=' + ws.readyState + ' before forward reply #' + header.id);
