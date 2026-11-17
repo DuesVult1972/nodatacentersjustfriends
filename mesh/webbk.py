@@ -370,6 +370,36 @@ fn swiglu(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 ENGINE_JS = r"""
 const NOSLEEP_MP4 = "data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAXHbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAB9AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAmB0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAB9AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAEAAAABAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAfQAAAAAAABAAAAAAHYbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAgABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABg21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAUNzdGJsAAAAv3N0c2QAAAAAAAAAAQAAAK9hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAEAAQABIAAAASAAAAAAAAAABFUxhdmM2Mi4yOC4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANWF2Y0MBZAAK/+EAGGdkAAqs2UQmwEQAAAMABAAAAwAIPEiWWAEABmjr48TITP34+AAAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAALqAAAAAAAAAAYc3R0cwAAAAAAAAABAAAAAgAAQAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAABxzdHNjAAAAAAAAAAEAAAABAAAAAQAAAAEAAAAcc3RzegAAAAAAAAAAAAAAAgAAAtoAAAAQAAAAGHN0Y28AAAAAAAAAAgAABgwAAAkGAAACkXRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAIAAAAAAAAH0AAAAAAAAAAAAAAAAQEAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAB9AAAAQAAAEAAAAAAgltZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAB9AAABCgFXEAAAAAAAtaGRscgAAAAAAAAAAc291bgAAAAAAAAAAAAAAAFNvdW5kSGFuZGxlcgAAAAG0bWluZgAAABBzbWhkAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAF4c3RibAAAAH5zdHNkAAAAAAAAAAEAAABubXA0YQAAAAAAAAABAAAAAAAAAAAAAQAQAAAAAB9AAAAAAAA2ZXNkcwAAAAADgICAJQACAASAgIAXQBUAAAAAAB9AAAABPwWAgIAFFYhW5QAGgICAAQIAAAAUYnRydAAAAAAAAB9AAAABPwAAACBzdHRzAAAAAAAAAAIAAAAQAAAEAAAAAAEAAAKAAAAAKHN0c2MAAAAAAAAAAgAAAAEAAAABAAAAAQAAAAIAAAAIAAAAAQAAAFhzdHN6AAAAAAAAAAAAAAARAAAAFQAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAcc3RjbwAAAAAAAAADAAAF9wAACOYAAAkWAAAAGnNncGQBAAAAcm9sbAAAAAIAAAAB//8AAAAcc2JncAAAAAByb2xsAAAAAQAAABEAAAABAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2Mi4xMi4xMDIAAAAIZnJlZQAAA0dtZGF03gIATGF2YzYyLjI4LjEwMgACMEAOAAACrwYF//+r3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NSByMzIyMiBiMzU2MDVhIC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyNSAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTEgcmVmPTMgZGVibG9jaz0xOi0zOi0zIGFuYWx5c2U9MHgzOjB4MTEzIG1lPWhleCBzdWJtZT03IHBzeT0xIHBzeV9yZD0yLjAwOjAuNzAgbWl4ZWRfcmVmPTEgbWVfcmFuZ2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0xIDh4OGRjdD0xIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS00IHRocmVhZHM9MiBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTMgYl9weXJhbWlkPTIgYl9hZGFwdD0xIGJfYmlhcz0wIGRpcmVjdD0xIHdlaWdodGI9MSBvcGVuX2dvcD0wIHdlaWdodHA9MiBrZXlpbnQ9MjUwIGtleWludF9taW49MSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMjAAgAAAACNliIQAF85//vfUt8yy7gcitguo96KcjIHuDBlRonyBvXtGzQEYIAcBGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAHAAAADEGaIWxBfOf+2qajQAEYIAcBGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAH";
+// Load a layer range ONE LAYER AT A TIME: every layer is its own saved slice,
+// so a device moved from layers 6-10 to 4-10 reuses 6-9 and downloads only 4-5
+// (11-17: each range change re-downloaded everything; the Mac mini's 1.1 GB
+// took 8 minutes), and a dropped download restarts at its layer, not at zero.
+async function loadLayers(shardUrl, opts = {}) {
+  const u = new URL(shardUrl, typeof location !== 'undefined' && location.href ? location.href : 'http://host/');
+  const start = +u.searchParams.get('start'), end = +u.searchParams.get('end');
+  const base = shardUrl.split('?')[0];
+  const urls = [];
+  for (let l = start; l < end; l++) urls.push(`${base}?start=${l}&end=${l + 1}`);
+  const init = opts.signal ? { signal: opts.signal } : undefined;
+  const metas = await Promise.all(urls.map((x) => fetch(x + '&meta=1', init).then((r) => {
+    if (!r.ok) throw new Error('shard manifest: HTTP ' + r.status);
+    return r.json();
+  })));
+  const total = metas.reduce((a, m) => a + m.bytes, 0);
+  let done = 0, merged = null;
+  for (let i = 0; i < urls.length; i++) {
+    const { manifest } = await loadSlice(urls[i], { ...opts, manifest: metas[i],
+      onProgress: opts.onProgress ? (got) => opts.onProgress(done + got, total) : null });
+    done += manifest.bytes;
+    merged = merged
+      ? { ...merged, end: manifest.end, layers: merged.layers + manifest.layers,
+          tensors: merged.tensors.concat(manifest.tensors), bytes: merged.bytes + manifest.bytes }
+      : { ...manifest };
+  }
+  if (opts.onProgress) opts.onProgress(total, total);
+  return { manifest: merged };
+}
+
 // Download (or take from this device's saved copy) one slice and check it
 // against the manifest's SHA-256. Shared by the GPU and CPU engines.
 // Incremental SHA-256 in plain JS. WebCrypto can only hash a whole buffer and
@@ -494,10 +524,13 @@ async function readBody(body, total, onProgress, regions) {
 async function loadSlice(shardUrl, opts = {}) {
   const tLoad = performance.now();
   const settled = (pr, ms) => Promise.race([pr, new Promise((r) => setTimeout(() => r(false), ms))]);
-  const metaUrl = shardUrl + (shardUrl.includes('?') ? '&' : '?') + 'meta=1';
-  const metaResp = await fetch(metaUrl);
-  if (!metaResp.ok) throw new Error('shard manifest: HTTP ' + metaResp.status);
-  const manifest = await metaResp.json();
+  let manifest = opts.manifest;
+  if (!manifest) {
+    const metaUrl = shardUrl + (shardUrl.includes('?') ? '&' : '?') + 'meta=1';
+    const metaResp = await fetch(metaUrl, opts.signal ? { signal: opts.signal } : undefined);
+    if (!metaResp.ok) throw new Error('shard manifest: HTTP ' + metaResp.status);
+    manifest = await metaResp.json();
+  }
   const total = manifest.bytes;
   const CACHE = 'qwenmesh-shards-v1';
   // Remember when each saved slice was last used; the worker page deletes
@@ -543,15 +576,34 @@ async function loadSlice(shardUrl, opts = {}) {
   // iPad with full storage ("internal error") ended up holding the slice twice
   // and was killed right after its download. So: skip saving when storage looks
   // short, and on a device where a save ever failed.
+  // A failed save pauses saving on this device for 6 hours, not forever.
   let noSave = false;
-  try { noSave = localStorage.getItem('qm_nosave') === '1'; } catch (e) {}
+  try { noSave = Date.now() - (+localStorage.getItem('qm_nosave') || 0) < 6 * 3600e3; } catch (e) {}
   if (cache && !noSave) {
     try {
-      const est = navigator.storage && navigator.storage.estimate
-        ? await settled(navigator.storage.estimate(), 3000) : null;
-      if (est && est.quota && est.quota - (est.usage || 0) < total * 1.3) {
+      // Safari gives a site ~1 GB: make room by deleting the least recently
+      // used saved layers (never ones used since this page opened)
+      const freeNow = async () => {
+        const est = navigator.storage && navigator.storage.estimate
+          ? await settled(navigator.storage.estimate(), 3000) : null;
+        return est && est.quota ? est.quota - (est.usage || 0) : Infinity;
+      };
+      let free = await freeNow();
+      if (free < total * 1.3) {
+        let used = {};
+        try { used = JSON.parse(localStorage.getItem('qm_used') || '{}'); } catch (e) {}
+        const opened = Date.now() - performance.now();
+        const age = (k) => used[new URL(k.url).pathname] || 0;
+        const old = ((await settled(cache.keys(), 5000)) || [])
+          .filter((k) => age(k) < opened).sort((a, b) => age(a) - age(b));
+        while (old.length && free < total * 1.3) {
+          await settled(cache.delete(old.shift()), 5000);
+          free = await freeNow();
+        }
+      }
+      if (free < total * 1.3) {
         noSave = true;
-        reportDiag(`not saving layers: ${(((est.quota - (est.usage || 0)) / 1e6) | 0)} MB of storage free`);
+        reportDiag(`not saving layers: ${((free / 1e6) | 0)} MB of storage free`);
       }
     } catch (e) {}
   }
@@ -559,15 +611,13 @@ async function loadSlice(shardUrl, opts = {}) {
     try {
       // Keep the newest few slices (a device can be handed a different layer
       // range after a restart); drop the oldest so storage stays bounded.
-      const keys = (await settled(cache.keys(), 5000)) || [];
-      for (const key of keys.slice(0, Math.max(0, keys.length - 2))) await settled(cache.delete(key), 5000);
       const [mine, toCache] = body.tee();
       body = mine;
       saving = cache.put(cacheKey, new Response(toCache,
         { headers: { 'Content-Type': 'application/octet-stream' } }))
         .then(() => true, (e) => {
           say('could not save layers on this device: ' + e.message + ' (will not try again)', 'muted');
-          try { localStorage.setItem('qm_nosave', '1'); } catch (e2) {}
+          try { localStorage.setItem('qm_nosave', String(Date.now())); } catch (e2) {}
           return false;
         });
     } catch (e) { saving = null; }
@@ -630,7 +680,7 @@ export async function createEngine(shardUrl, opts = {}) {
     }
     gpu.set(t.key, { w: wbuf, s: sbuf, rows: t.rows, cols: t.cols, quant: t.quant });
   };
-  const { manifest } = await loadSlice(shardUrl, { ...opts,
+  const { manifest } = await loadLayers(shardUrl, { ...opts,
     regionsFor: (m) => m.tensors.map((t) => ({ start: t.weight_offset,
       end: t.weight_offset + t.nbytes, put: (v) => uploadTensor(t, v) })) });
   const say = opts.onStatus || (() => {});
@@ -1524,17 +1574,11 @@ export async function createCpuEngine(shardUrl, opts = {}) {
       W.set(t.key, { w: gl ? w.slice() : w });
     }
   };
-  let manifest;
-  if (gl) {
-    // textures are filled tensor by tensor while the slice streams in
-    ({ manifest } = await loadSlice(shardUrl, { ...opts,
-      regionsFor: (m) => m.tensors.map((t) => ({ start: t.weight_offset,
-        end: t.weight_offset + t.nbytes, put: (v) => addTensor(t, v, t.weight_offset) })) }));
-  } else {
-    const got = await loadSlice(shardUrl, opts);   // the CPU computes from the slice itself
-    manifest = got.manifest;
-    for (const t of manifest.tensors) addTensor(t, got.bytes, 0);
-  }
+  // tensor by tensor while each layer streams in (WebGL fills textures; the CPU
+  // keeps each tensor's own bytes and computes from them)
+  const { manifest } = await loadLayers(shardUrl, { ...opts,
+    regionsFor: (m) => m.tensors.map((t) => ({ start: t.weight_offset,
+      end: t.weight_offset + t.nbytes, put: (v) => addTensor(t, v, t.weight_offset) })) });
   const H = manifest.hidden, HD = manifest.head_dim;
   const NH = manifest.heads, NKV = manifest.kv_heads, G = NH / NKV;
   const QD = NH * HD, KVD = NKV * HD, INTER = manifest.intermediate;
@@ -1809,6 +1853,11 @@ export function startWorkerPage({ say, reload, onState }) {
   let crashed = '';
   try { crashed = localStorage.getItem('qm_loading') || ''; localStorage.removeItem('qm_loading'); } catch (e) {}
   if (crashed) say('this page was closed while loading ' + crashed + ' (probably out of memory); telling the host', 'bad');
+  try {
+    if (navigator.storage && navigator.storage.persist) {
+      navigator.storage.persist().then((ok) => reportDiag('persistent storage: ' + ok)).catch(() => {});
+    }
+  } catch (e) {}
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
   function go() {
     if (running) return;

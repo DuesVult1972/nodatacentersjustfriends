@@ -909,6 +909,8 @@ def mac_int8_count(cfg, layers: int, dtype) -> int:
     """How many of the Mac's `layers` must be int8 so the share fits memory."""
     if not MAC_WEIGHTS["int8"]:
         return 0
+    if MAC_WEIGHTS["format"] == "q4":
+        return layers        # Q4 is faster than float16 on the Mac GPU and ~1/4 the memory
     MAC_WEIGHTS["int8"] = False
     try:
         fp16_fit = mac_layer_budget(cfg, dtype)
