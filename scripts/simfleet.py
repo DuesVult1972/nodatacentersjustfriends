@@ -147,6 +147,10 @@ class Run:
         except subprocess.TimeoutExpired:
             self.host.kill()
         subprocess.run(["pkill", "-f", f"simdevice.mjs {HOST}"], check=False)
+        # simulated devices' saved slices: hundreds of MB per scenario; keep the
+        # logs and the device ids/limits, drop the slices
+        for cache in self.dir.glob("*/cache"):
+            shutil.rmtree(cache, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
