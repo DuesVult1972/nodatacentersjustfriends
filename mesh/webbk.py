@@ -391,20 +391,50 @@ export function sha256Stream() {
   };
 }
 
-// Read a response body into one preallocated buffer, hashing as it arrives.
-async function readHashed(body, total, onProgress) {
+// Read a response body, hashing as it arrives. With `regions` (sorted
+// [{start, end, put}] byte ranges of the slice) each range is handed to its
+// `put` as soon as it has fully arrived and its bytes are then dropped, so the
+// page never holds the whole slice: GPU engines upload tensor by tensor and the
+// peak is one tensor (<= 50 MB for 8B) instead of the slice. Without regions the
+// whole slice comes back in one buffer (the CPU engine computes from it).
+async function readBody(body, total, onProgress, regions) {
   const reader = body.getReader();
-  const bytes = new Uint8Array(total);
   const hash = sha256Stream();
-  let received = 0, sinceYield = 0;
+  const bytes = regions ? null : new Uint8Array(total);
+  const chunks = [];
+  let chunkStart = 0, received = 0, sinceYield = 0, ri = 0;
+  const gather = (s, e) => {
+    const out = new Uint8Array(e - s);
+    let pos = chunkStart;
+    for (const c of chunks) {
+      const cs = pos, ce = pos + c.byteLength;
+      pos = ce;
+      if (ce <= s) continue;
+      if (cs >= e) break;
+      const a = Math.max(s, cs), b = Math.min(e, ce);
+      out.set(c.subarray(a - cs, b - cs), a - s);
+    }
+    return out;
+  };
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     if (received + value.byteLength > total) throw new Error('shard larger than its manifest says');
-    bytes.set(value, received);
     hash.update(value);
+    if (bytes) bytes.set(value, received); else chunks.push(value);
     received += value.byteLength;
     sinceYield += value.byteLength;
+    if (regions) {
+      while (ri < regions.length && regions[ri].end <= received) {
+        const r = regions[ri++];
+        await r.put(gather(r.start, r.end));
+      }
+      const keep = ri < regions.length ? regions[ri].start : received;
+      while (chunks.length && chunkStart + chunks[0].byteLength <= keep) {
+        chunkStart += chunks[0].byteLength;
+        chunks.shift();
+      }
+    }
     if (onProgress) onProgress(received, total);
     // hashing is CPU work: let the page answer pings and send keepalives
     if (sinceYield > 32e6) { sinceYield = 0; await new Promise((r) => setTimeout(r, 0)); }
@@ -444,7 +474,8 @@ async function loadSlice(shardUrl, opts = {}) {
       const hit = await cache.match(cacheKey);
       if (hit) {
         say('checking saved layers…', 'muted');
-        const got = await readHashed(hit.body, total, null);
+        const got = await readBody(hit.body, total, null,
+                                   opts.regionsFor ? opts.regionsFor(manifest) : null);
         if (got.sha === manifest.sha256) {
           markUsed(cacheKey);
           say(`using saved layers (${(total / 1e6).toFixed(0)} MB, checksum ok)`, 'ok');
@@ -477,7 +508,8 @@ async function loadSlice(shardUrl, opts = {}) {
   }
   let got;
   try {
-    got = await readHashed(body, total, opts.onProgress);
+    got = await readBody(body, total, opts.onProgress,
+                         opts.regionsFor ? opts.regionsFor(manifest) : null);
   } catch (e) {
     if (cache) { try { await saving; await cache.delete(cacheKey); } catch (e2) {} }
     throw e;
@@ -507,7 +539,27 @@ export async function createEngine(shardUrl, opts = {}) {
     if (opts.onStatus) opts.onStatus('GPU device lost: ' + info.reason, 'bad');
   });
 
-  const { manifest, bytes } = await loadSlice(shardUrl, opts);
+  // Weights go to the GPU tensor by tensor as the slice streams in (see readBody).
+  const gpu = new Map();
+  const uploadTensor = (t, view) => {           // view = this tensor's bytes
+    const weightBytes = t.quant === 'int8' ? t.rows * t.cols : t.nbytes;
+    const old = gpu.get(t.key);
+    if (old) { old.w.destroy(); if (old.s) old.s.destroy(); }   // a re-download
+    const wbuf = device.createBuffer({ size: Math.max(16, Math.ceil(weightBytes / 16) * 16),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(wbuf, 0, view.subarray(0, weightBytes));
+    let sbuf = null;
+    if (t.quant === 'int8') {
+      const so = t.scale_offset - t.weight_offset;
+      sbuf = device.createBuffer({ size: t.rows * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(sbuf, 0, view.subarray(so, so + t.rows * 4));
+    }
+    gpu.set(t.key, { w: wbuf, s: sbuf, rows: t.rows, cols: t.cols, quant: t.quant });
+  };
+  const { manifest } = await loadSlice(shardUrl, { ...opts,
+    regionsFor: (m) => m.tensors.map((t) => ({ start: t.weight_offset,
+      end: t.weight_offset + t.nbytes, put: (v) => uploadTensor(t, v) })) });
   const say = opts.onStatus || (() => {});
   const module = device.createShaderModule({ code: SHADER_SRC });
   const info = await module.getCompilationInfo();
@@ -546,25 +598,6 @@ export async function createEngine(shardUrl, opts = {}) {
   const INTER = manifest.intermediate;
   const mvGroups = (rows) => Math.ceil(rows / 4);   // MV_ROWS in the shader
   const MAX_CTX = opts.maxCtx || 1024;
-
-  // ---- weights ------------------------------------------------------------
-  const tensors = manifest.tensors;
-  const gpu = new Map();
-  for (const t of tensors) {
-    const weightBytes = t.quant === 'int8' ? t.rows * t.cols : t.nbytes;
-    const wbuf = device.createBuffer({ size: Math.max(16, Math.ceil(weightBytes / 16) * 16),
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(wbuf, 0, bytes.subarray(t.weight_offset,
-                                                      t.weight_offset + weightBytes));
-    let sbuf = null;
-    if (t.quant === 'int8') {
-      sbuf = device.createBuffer({ size: t.rows * 4,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(sbuf, 0,
-        bytes.subarray(t.scale_offset, t.scale_offset + t.rows * 4));
-    }
-    gpu.set(t.key, { w: wbuf, s: sbuf, rows: t.rows, cols: t.cols, quant: t.quant });
-  }
 
   // COPY_DST so the host can seed a buffer (input vector), COPY_SRC so we can
   // read results back.
@@ -953,7 +986,11 @@ export async function probeDevice(d) {
     // buffer, checksum, saved copy, GPU upload). Measured 2026-11-16: a 606 MB
     // slice got the page killed at 605/606 MB, twice; 404 MB slices load fine.
     // Safari on iOS allows a page ~1.5 GB, so ~400 MB of layers is the cap.
-    const budgetMb = d.budget_mb || (ios ? 400 : (d.desktop_budget_mb || 1500));
+    // 2026-11-16: with the whole slice in page memory plus the GPU copy, 386 MB
+    // (8B, 2 layers) loaded and 579 MB (3 layers) killed the page. Weights now
+    // stream to the GPU tensor by tensor (one copy), so ~700 MB fits; a crash
+    // still teaches the host per device (mesh/fleet.py).
+    const budgetMb = d.budget_mb || (ios ? 700 : (d.desktop_budget_mb || 1500));
     return { ms_per_layer: +msPerLayer.toFixed(2), budget_mb: budgetMb,
              kind: ios ? 'ios' : 'desktop', probe_ms: Math.round(performance.now() - t0) };
   } finally {
@@ -1195,45 +1232,52 @@ export async function probeWebGL(d) {
     const ios = /iPhone|iPad/.test(ua) ||
                 (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1);
     // + norms/rope/attention on the CPU, ~15% in the CPU engine's profile
-    // Measured 2026-11-16 on real devices: WebGL holds the slice twice while
-    // it uploads (page copy + graphics copy). iPhones/iPads: 193 MB loaded,
-    // 386 MB killed the page. Intel Mac mini (8 GB, ~1.5 GB graphics memory):
-    // killed at 1.16 GB and above. Start below those; crashes still teach the
-    // host per device (mesh/fleet.py DeviceLimits).
+    // Measured 2026-11-16 while WebGL still held the slice twice (page copy +
+    // graphics copy): iPhones/iPads 193 MB loaded, 386 MB killed the page;
+    // Intel Mac mini (8 GB, ~1.5 GB graphics memory) killed at >= 1.16 GB.
+    // Textures now fill tensor by tensor (one copy): start at 400 / 900 MB;
+    // crashes still teach the host per device (mesh/fleet.py DeviceLimits).
     return { ms_per_layer: +(total * 1.15).toFixed(2),
-             budget_mb: d.budget_mb || (ios ? 250 : (d.desktop_budget_mb || 700)),
+             budget_mb: d.budget_mb || (ios ? 400 : (d.desktop_budget_mb || 900)),
              kind: ios ? 'ios-webgl' : 'desktop-webgl', renderer: gl.renderer,
              probe_ms: Math.round(performance.now() - t0) };
   } finally { gl.dispose(); }
 }
 
 export async function createCpuEngine(shardUrl, opts = {}) {
-  let { manifest, bytes } = await loadSlice(shardUrl, opts);
   const gl = opts.backend === 'webgl' ? createGL() : null;
+  const W = new Map();
+  const f32 = (u8, off, n) => ((u8.byteOffset + off) % 4 === 0
+    ? new Float32Array(u8.buffer, u8.byteOffset + off, n)
+    : new Float32Array(u8.slice(off, off + n * 4).buffer));
+  // u8 holds the slice's bytes from file offset `base` on
+  const addTensor = (t, u8, base) => {
+    const wo = t.weight_offset - base;
+    if (t.quant === 'int8') {
+      const w8 = new Int8Array(u8.buffer, u8.byteOffset + wo, t.rows * t.cols);
+      const sc = f32(u8, t.scale_offset - base, t.rows);
+      if (gl) W.set(t.key, { g: gl.upload(w8, t.rows, t.cols), s: sc.slice(), rows: t.rows, cols: t.cols });
+      else W.set(t.key, { w: w8, s: sc, rows: t.rows, cols: t.cols });
+    } else {
+      const w = f32(u8, wo, t.nbytes / 4);
+      W.set(t.key, { w: gl ? w.slice() : w });
+    }
+  };
+  let manifest;
+  if (gl) {
+    // textures are filled tensor by tensor while the slice streams in
+    ({ manifest } = await loadSlice(shardUrl, { ...opts,
+      regionsFor: (m) => m.tensors.map((t) => ({ start: t.weight_offset,
+        end: t.weight_offset + t.nbytes, put: (v) => addTensor(t, v, t.weight_offset) })) }));
+  } else {
+    const got = await loadSlice(shardUrl, opts);   // the CPU computes from the slice itself
+    manifest = got.manifest;
+    for (const t of manifest.tensors) addTensor(t, got.bytes, 0);
+  }
   const H = manifest.hidden, HD = manifest.head_dim;
   const NH = manifest.heads, NKV = manifest.kv_heads, G = NH / NKV;
   const QD = NH * HD, KVD = NKV * HD, INTER = manifest.intermediate;
   const MAX_CTX = opts.maxCtx || 1024;
-  const f32 = (off, n) => ((bytes.byteOffset + off) % 4 === 0
-    ? new Float32Array(bytes.buffer, bytes.byteOffset + off, n)
-    : new Float32Array(bytes.slice(off, off + n * 4).buffer));
-  const W = new Map();
-  for (const t of manifest.tensors) {
-    if (t.quant === 'int8') {
-      const w8 = new Int8Array(bytes.buffer, bytes.byteOffset + t.weight_offset, t.rows * t.cols);
-      if (gl) {
-        W.set(t.key, { g: gl.upload(w8, t.rows, t.cols), s: f32(t.scale_offset, t.rows).slice(),
-                       rows: t.rows, cols: t.cols });
-        await new Promise((r) => setTimeout(r, 0));   // keep the socket's keepalive going
-      } else {
-        W.set(t.key, { w: w8, s: f32(t.scale_offset, t.rows), rows: t.rows, cols: t.cols });
-      }
-    } else {
-      W.set(t.key, { w: gl ? f32(t.weight_offset, t.nbytes / 4).slice() : f32(t.weight_offset, t.nbytes / 4) });
-    }
-  }
-  // With WebGL the weights now live on the GPU: drop the page's copy of the slice.
-  if (gl) bytes = null;
   const kv = new Map();
   for (let l = manifest.start; l < manifest.end; l++) {
     kv.set(l, { k: new Float32Array(MAX_CTX * KVD), v: new Float32Array(MAX_CTX * KVD) });
