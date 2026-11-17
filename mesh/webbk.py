@@ -535,7 +535,7 @@ async function loadSlice(shardUrl, opts = {}) {
       try { await cache.delete(cacheKey); } catch (e2) {}
     }
   }
-  const resp = await fetch(shardUrl);
+  const resp = await fetch(shardUrl, opts.signal ? { signal: opts.signal } : undefined);
   if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
   let body = resp.body, saving = null;
   // Save only when it can work. The save runs off a tee of the download, and if
@@ -1906,7 +1906,9 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
     };
     ws.onerror = () => { /* close handler reports */ };
     let refused = false;
+    const loadAbort = new AbortController();   // a dead connection stops its download
     ws.onclose = () => {
+      try { loadAbort.abort(); } catch (e) {}
       try { localStorage.removeItem('qm_loading'); } catch (e) {}   // not a crash
       if (engine && engine.dispose) { try { engine.dispose(); } catch (e) {} engine = null; }
       say('coordinator closed the connection'); resolve({ closed: true, refused });
@@ -1931,7 +1933,9 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
     // phones sat on a dead socket forever). Close it and rejoin by ourselves.
     let lastHeard = performance.now(), busy = 0;
     const watchdog = setInterval(() => {
-      if (ws.readyState === 1 && !busy && performance.now() - lastHeard > 45000) {
+      // the host heartbeats every 15 s even while this page loads, so 45 s of
+      // silence means the connection is dead whatever the page is doing
+      if (ws.readyState === 1 && performance.now() - lastHeard > 45000) {
         reportDiag('no word from the host in 45 s; reconnecting');
         say('lost touch with the host; reconnecting', 'bad');
         try { ws.close(); } catch (e) {}
@@ -1939,6 +1943,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
     }, 5000);
     ws.addEventListener('close', () => clearInterval(watchdog));
     let chain = Promise.resolve();
+    ws.addEventListener('message', () => { lastHeard = performance.now(); });
     ws.onmessage = (event) => {
       lastWork = performance.now();
       lastHeard = performance.now();
@@ -2014,14 +2019,16 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
                        : (url, o) => createCpuEngine(url, { ...o, backend: be });
             engine = await make(
               `${shardUrl}?start=${header.start}&end=${header.end}`,
-              { onStatus: say,
+              { onStatus: say, signal: loadAbort.signal,
                 onProgress: (got, total) => {
                   lastGot = got; lastTotal = total;
                   say(`downloading ${(got / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB`);
                 } });
+          } catch (e) {
+            try { localStorage.removeItem('qm_loading'); } catch (e2) {}   // a load error, not a crash
+            throw e;
           } finally {
             clearInterval(keepalive);
-            try { localStorage.removeItem('qm_loading'); } catch (e) {}
           }
           reportDiag(`ready: page open ${(performance.now() / 1000).toFixed(1)} s`);
           if (engine.kind === undefined) try {
@@ -2042,6 +2049,9 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             reportDiag('kernel ms per dispatch: ' + Object.entries(prof)
                        .map(([k, v]) => k + '=' + v).join(' '));
           } catch (e) { reportDiag('kernel profile failed: ' + e.message); }
+          // the crash marker stays until here: the post-load GPU checks above
+          // also use memory (11-17: the Mac mini died right after its load)
+          try { localStorage.removeItem('qm_loading'); } catch (e) {}
           ws.send(encodeFrame({ op: 'hello', ok: true, id: header.id, model: header.model,
                                 start: header.start, end: header.end,
                                 device: engine.kind || 'webgpu', hidden: engine.manifest.hidden,

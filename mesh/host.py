@@ -1106,7 +1106,8 @@ class WSStage:
         self.last_ms = 0.0
         self.spec = _Spec(name)
         self._id = 0
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()        # one request at a time
+        self.send_lock = threading.Lock()    # one frame on the socket at a time
         self._reader = None
         self._closed = False
         self.on_lost = None   # set by the host: frees the seat so the device can rejoin
@@ -1213,7 +1214,8 @@ class WSStage:
             event = threading.Event()
             self._events[request_id] = event
             self.last_seen = _time.time()
-            send_frame(self.conn.sock, dict(header, id=request_id), blob)
+            with self.send_lock:
+                send_frame(self.conn.sock, dict(header, id=request_id), blob)
             deadline = _time.time() + timeout
             answered = False
             while True:

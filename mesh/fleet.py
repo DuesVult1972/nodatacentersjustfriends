@@ -641,9 +641,10 @@ class Fleet:
                                 for s in self.pipeline.stages])
 
     def _heartbeat(self) -> None:
-        """Every 15 s send each idle peer a heartbeat frame (no reply). A page
-        that hears nothing for 45 s reconnects by itself, so a connection that
-        died without the phone noticing heals without anyone touching it."""
+        """Every 15 s send each peer a heartbeat frame (no reply), also while
+        it is loading: a page that hears nothing for 45 s, busy or not,
+        reconnects by itself (11-17: a phone lost its connection mid-download,
+        e.g. moving between mesh Wi-Fi nodes, and sat there until reloaded)."""
         from .protocol import send_frame
 
         while True:
@@ -651,15 +652,15 @@ class Fleet:
             with self.lock:
                 peers = [p for p in self.peers.values() if p.alive]
             for peer in peers:
-                if not peer._lock.acquire(blocking=False):
-                    continue                  # mid-request: it is hearing from us
+                if not peer.send_lock.acquire(timeout=5):
+                    continue                  # a frame is going out right now
                 try:
                     send_frame(peer.conn.sock, {"op": "heartbeat"})
                 except Exception as exc:  # noqa: BLE001 - the socket is gone
                     threading.Thread(target=peer._lost, args=(f"heartbeat: {exc}",),
                                      daemon=True).start()
                 finally:
-                    peer._lock.release()
+                    peer.send_lock.release()
 
     def run(self) -> None:
         threading.Thread(target=self._heartbeat, daemon=True).start()
