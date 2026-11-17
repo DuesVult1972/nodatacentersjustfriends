@@ -953,7 +953,7 @@ def mac_layer_budget(cfg, dtype) -> int:
     # bfloat16 embed + transposed head (one tensor when tied), plus the float32
     # block the logits are computed from (see Coordinator.logits)
     tied = getattr(cfg, "tie_embeddings", False)
-    edges = cfg.vocab * cfg.hidden * 2 * (1 if tied else 2) + cfg.hidden * 16384 * 4
+    edges = cfg.vocab * cfg.hidden * 2 * (1 if tied else 2) + cfg.hidden * 8192 * 4
     per_layer = _layer_params(cfg) * (1 if MAC_WEIGHTS["int8"] else
                                       2 if dtype == torch.float16 else 4)
     room = total * 0.72 - edges - 1024 ** 3

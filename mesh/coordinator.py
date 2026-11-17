@@ -530,10 +530,10 @@ class Coordinator:
         edge_dtype = torch.bfloat16 if dtype == torch.float32 else dtype
         embed, norm, head = load_edges(model_dir, self.cfg, dtype=edge_dtype, device=self.device)
         self.embed, self.norm, self.head = embed, norm, head
-        # [hidden, vocab], contiguous, so a block of vocab columns is one read.
-        self.head_matrix = head.t().contiguous()
-        if head is not embed:
-            self.head = None                  # only the transposed copy is used
+        # bfloat16 heads stay [vocab, hidden]: a block of vocab ROWS is one
+        # contiguous read. (A block of columns of a transposed copy made MPS copy
+        # the whole 1.2 GB head per block: ~6 GB swings per token on 8B, 11-17.)
+        self.head_matrix = head if head.dtype != torch.float32 else head.t().contiguous()
         self.draft = None
         if draft_layers:
             self.draft = DraftModel(model_dir, self.cfg, draft_layers, self.device,
@@ -563,13 +563,15 @@ class Coordinator:
         head = self.head_matrix
         if head.dtype == torch.float32:
             return normed @ head
-        # float32 logits from the bfloat16 head, a block of the vocabulary at a
-        # time (each block widened exactly), so answers match a float32 head
-        vocab = head.shape[1]
+        # float32 logits from the bfloat16 head [vocab, hidden], a block of
+        # vocab rows at a time (each widened exactly), so answers match a
+        # float32 head; F.linear takes the [out, in] layout as it is
+        vocab = head.shape[0]
         out = torch.empty(normed.shape[:-1] + (vocab,), dtype=torch.float32, device=normed.device)
-        step = 16384
+        step = 8192
         for begin in range(0, vocab, step):
-            out[..., begin:begin + step] = normed @ head[:, begin:begin + step].float()
+            out[..., begin:begin + step] = torch.nn.functional.linear(
+                normed, head[begin:begin + step].float())
         return out
 
     # -- generation ---------------------------------------------------------
