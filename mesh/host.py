@@ -623,13 +623,13 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
                       "workers": workers, "worker_page": worker_url, "tls": tls}),
           flush=True)
 
-    if plan == "auto" and chat:
+    if plan in ("auto", "throughput") and chat:
         from .fleet import Fleet
 
         state.fleet = Fleet(state, model_path, cfg, token, min_workers=workers,
                             mac_max_layers=mac_max_layers, desktop_budget_mb=desktop_budget_mb,
                             budgets=budgets, grace=grace, settle=settle, load_idle=load_idle,
-                            bits=bits)
+                            bits=bits, objective=plan)
         print(json.dumps({"event": "waiting_for_workers", "need": workers, "open": worker_url,
                           "note": "at least this many; more may join at any time"}), flush=True)
         try:

@@ -559,9 +559,11 @@ def main(argv=None) -> int:
     host.add_argument("--prompt", default="In two sentences, what is a peer-to-peer "
                                           "inference pod?")
     host.add_argument("--max-tokens", type=int, default=48)
-    host.add_argument("--plan", choices=["even", "auto"], default="even",
+    host.add_argument("--plan", choices=["even", "auto", "throughput"], default="even",
                       help="even: --phone-layers split evenly; auto: measure every "
-                           "device and place layers to minimise time per token")
+                           "device and place layers to minimise time per token; "
+                           "throughput: same, but minimise the slowest stage (several "
+                           "chats at once)")
     host.add_argument("--desktop-budget-mb", type=int, default=0,
                       help="MB of layers a laptop/desktop browser worker may hold "
                            "(default 1500; ~2500 suits an 8 GB Mac)")

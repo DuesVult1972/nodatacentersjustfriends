@@ -299,8 +299,9 @@ class Fleet:
                  mac_max_layers: int = 0, desktop_budget_mb: int = 0,
                  budgets: dict | None = None, grace: float = 30.0, settle: float = 3.0,
                  load_idle: float = 45.0, limits: DeviceLimits | None = None,
-                 bits: int = 8):
+                 bits: int = 8, objective: str = "auto"):
         self.state = state
+        self.objective = objective      # "auto" = latency, "throughput" = slowest stage
         self.model_path = model_path
         self.model_id = Path(model_path).name
         self.cfg = cfg
@@ -485,7 +486,8 @@ class Fleet:
 
     def _plan(self, peers):
         from .host import match_saved_same_size
-        from .planner import Device, PlanError, plan_latency, ranges_from_plan
+        from .planner import (Device, PlanError, plan_latency, plan_throughput,
+                              ranges_from_plan)
 
         mac_ms, mac_cap, _ = self._mac_info()
         def devices_for(use_kind):
@@ -498,7 +500,10 @@ class Fleet:
         # page (11-17). If it does not fit, say so and wait.
         devices = devices_for(True)
         try:
-            plan = plan_latency(devices, self.cfg.layers, mac_ms, mac_cap)
+            if self.objective == "throughput":
+                plan = plan_throughput(devices, self.cfg.layers, mac_ms, mac_cap)
+            else:
+                plan = plan_latency(devices, self.cfg.layers, mac_ms, mac_cap)
         except PlanError as exc:
             held = sum(min(d.max_layers, self.cfg.layers) for d in devices) + mac_cap
             raise PlanWaiting(f"{exc}; short by {self.cfg.layers - held} layer(s): "
@@ -512,6 +517,7 @@ class Fleet:
         names = match_saved_same_size(names, ranges, have, self.model_id)
         log("plan", mac_ms_per_layer=round(mac_ms, 2), mac_max_layers=mac_cap,
             mac_layers=plan["mac_layers"], predicted_ms_per_token=plan["ms_per_token"],
+            objective=self.objective, bottleneck_ms=plan.get("bottleneck_ms"),
             devices={d.name: {"layers": plan["layers"][d.name], "ms_per_layer": d.ms_per_layer,
                               "max_layers": d.max_layers, "round_trip_ms": d.round_trip_ms}
                      for d in devices})
