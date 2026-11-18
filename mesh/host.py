@@ -255,6 +255,37 @@ def make_handler(state: HostState):
                 body = json.dumps(info).encode()
                 self._send(200, body, "application/json")
                 return
+            if route == "/memtest":
+                # How much GPU memory can this browser really hold? Allocates and
+                # fills 64 MB buffers until it fails or the page dies; every step
+                # is reported, so the last report is the answer even after a kill.
+                page = """<!doctype html><meta name=viewport content="width=device-width">
+<title>GPU memory test</title><body style="font:16px system-ui;padding:16px">
+<h3>GPU memory test</h3><button id=go style="font-size:20px">Start</button><pre id=out></pre>
+<script>
+const out=document.getElementById('out');const say=t=>{out.textContent+=t+'\\n';
+ fetch('/diag/report?msg='+encodeURIComponent('memtest '+t)).catch(()=>{});};
+document.getElementById('go').onclick=async()=>{
+ if(!navigator.gpu){say('no WebGPU');return;}
+ const a=await navigator.gpu.requestAdapter();const lim=a.limits;
+ const d=await a.requestDevice({requiredLimits:{maxBufferSize:lim.maxBufferSize,
+   maxStorageBufferBindingSize:lim.maxStorageBufferBindingSize}});
+ say('ua '+navigator.userAgent.slice(0,90));
+ say('maxBufferSize MB '+(lim.maxBufferSize/2**20|0)+' maxStorageBinding MB '+(lim.maxStorageBufferBindingSize/2**20|0));
+ let lost=false;d.lost.then(i=>{lost=true;say('DEVICE LOST: '+i.message);});
+ const MB=64,keep=[],fill=new Uint8Array(MB*2**20).fill(7);
+ for(let i=1;i<=256&&!lost;i++){
+  d.pushErrorScope('out-of-memory');
+  const b=d.createBuffer({size:MB*2**20,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+  d.queue.writeBuffer(b,0,fill);await d.queue.onSubmittedWorkDone();
+  const err=await d.popErrorScope();
+  if(err){say('out of memory at '+(i*MB)+' MB');break;}
+  keep.push(b);if(i%4==0)say('ok '+(i*MB)+' MB');
+ }
+ say('done: held '+(keep.length*MB)+' MB');};
+</script>"""
+                self._send(200, page.encode(), "text/html; charset=utf-8")
+                return
             if route == "/bench/echo":
                 # Pass-through benchmark (ChatGPT/WiCi idea, 11-18): send a
                 # token-sized activation round the chain with NO compute, to
