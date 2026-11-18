@@ -255,6 +255,50 @@ def make_handler(state: HostState):
                 body = json.dumps(info).encode()
                 self._send(200, body, "application/json")
                 return
+            if route == "/bench/echo":
+                # Pass-through benchmark (ChatGPT/WiCi idea, 11-18): send a
+                # token-sized activation round the chain with NO compute, to
+                # measure the protocol's own ceiling in tokens/s.
+                from urllib.parse import parse_qs, urlparse
+
+                q = parse_qs(urlparse(self.path).query)
+                rounds = min(int((q.get("n") or ["100"])[0]), 2000)
+                size = int((q.get("bytes") or [str(state.hidden * 2)])[0])
+                stages = [st for st in (state.pipeline.stages if state.pipeline else [])
+                          if isinstance(st, WSStage)]
+                if not stages:
+                    self._send(503, b'{"error":"no devices in the chain"}', "application/json")
+                    return
+                import time as _t
+
+                blob = bytes(size)
+                per = {st.name: [] for st in stages}
+                page = {st.name: [] for st in stages}
+                with state.chat_slots:
+                    t0 = _t.perf_counter()
+                    for _ in range(rounds):
+                        for st in stages:
+                            a = _t.perf_counter()
+                            reply, _payload = st._call({"op": "echo", "bytes": size}, blob,
+                                                       timeout=10)
+                            per[st.name].append((_t.perf_counter() - a) * 1000)
+                            page[st.name].append(float(reply.get("q_ms", 0)) +
+                                                 float(reply.get("page_ms", 0)))
+                    total = _t.perf_counter() - t0
+
+                def pct(v, k):
+                    v = sorted(v)
+                    return round(v[min(len(v) - 1, int(len(v) * k))], 1)
+                out = {"rounds": rounds, "bytes_each_way": size,
+                       "loop_ms": round(total * 1000 / rounds, 1),
+                       "ceiling_tokens_per_s": round(rounds / total, 1),
+                       "hops": {n: {"median_ms": pct(v, 0.5), "p90_ms": pct(v, 0.9),
+                                    "min_ms": round(min(v), 1),
+                                    "page_median_ms": pct(page[n], 0.5)}
+                                for n, v in per.items()}}
+                print(json.dumps({"event": "echo_bench", **out}), flush=True)
+                self._send(200, json.dumps(out, indent=1).encode(), "application/json")
+                return
             if route == "/diag/report":
                 from urllib.parse import parse_qs, urlparse
 

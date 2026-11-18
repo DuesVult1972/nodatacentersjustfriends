@@ -2630,6 +2630,16 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
                               new Uint8Array(0)));
           return;
         }
+        if (header.op === 'echo') {
+          // pass-through: the activation straight back, no GPU work. Isolates
+          // network + framing + page handling from compute (echo benchmark).
+          const tStart = performance.now();
+          const queued = event.arrived ? tStart - event.arrived : 0;
+          const copy = blob.slice(0, header.bytes || blob.length);
+          ws.send(encodeFrame({ op: 'echo', ok: true, id: header.id, q_ms: +queued.toFixed(1),
+                                page_ms: +(performance.now() - tStart).toFixed(2) }, copy));
+          return;
+        }
         if (header.op === 'stats') {
           ws.send(encodeFrame({ op: 'stats', ok: true, id: header.id,
                                 stats: engine ? engine.stats() : {} },
