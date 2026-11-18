@@ -113,6 +113,7 @@ class DeviceLimits:
         ok = own.get("ok_layers", 0)
         if ok >= layers and own.get("clean", 0) >= 2:
             return ok + 1
+        layers = max(layers, ok)       # never offer less than it has proven it holds
         crash = same.get("crash_layers")
         if use_kind and crash and time.time() - same.get("crash_t", 0) < CRASH_TTL:
             # a sibling died at `crash` layers: stay just below that (not at what
