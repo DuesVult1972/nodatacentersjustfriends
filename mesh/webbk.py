@@ -901,6 +901,85 @@ async function loadSlice(shardUrl, opts = {}) {
   return { manifest, bytes: got.bytes };
 }
 
+// Generated Q4 matvec: R rows per workgroup, WG threads; each thread loads a
+// 32-weight slice of x ONCE and reuses it across all R rows (the current
+// kernel re-reads x for every row: 8x more x traffic than weight traffic).
+function genQ4(R, WG, V = 1) {
+  const L = [];
+  L.push(`struct MatvecParams { rows: u32, cols: u32, _pad0: u32, _pad1: u32 };
+@group(0) @binding(0) var<storage, read> w8: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read> scales: array<f32>;
+@group(0) @binding(2) var<storage, read> xin: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> yout: array<f32>;
+@group(0) @binding(4) var<uniform> mp: MatvecParams;
+var<workgroup> red: array<f32, ${R * WG}>;
+fn q4dot(w: u32, a: vec4<f32>, b: vec4<f32>) -> f32 {
+  let lo = vec4<f32>(f32(w & 15u), f32((w >> 4u) & 15u), f32((w >> 8u) & 15u), f32((w >> 12u) & 15u)) - 8.0;
+  let hi = vec4<f32>(f32((w >> 16u) & 15u), f32((w >> 20u) & 15u), f32((w >> 24u) & 15u), f32((w >> 28u) & 15u)) - 8.0;
+  return dot(lo, a) + dot(hi, b);
+}
+@compute @workgroup_size(${WG})
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  let t = lid.x;
+  let row0 = wg.x * ${R}u;
+  let n32 = mp.cols >> 5u;
+  let ng = mp.cols >> 6u;
+  let last = mp.rows - 1u;`);
+  for (let r = 0; r < R; r++) L.push(`  var a${r} = 0.0; let wb${r} = min(row0 + ${r}u, last) * n32; let sb${r} = min(row0 + ${r}u, last) * ng;`);
+  if (V === 1) {
+  L.push(`  var j = t;
+    loop {
+      if (j >= n32) { break; }
+      let xi = j * 8u;
+      let x0 = xin[xi]; let x1 = xin[xi + 1u]; let x2 = xin[xi + 2u]; let x3 = xin[xi + 3u];
+      let x4 = xin[xi + 4u]; let x5 = xin[xi + 5u]; let x6 = xin[xi + 6u]; let x7 = xin[xi + 7u];
+      let g = j >> 1u;`);
+    for (let r = 0; r < R; r++) L.push(`    { let p = w8[wb${r} + j]; a${r} = a${r} + (q4dot(p.x, x0, x1) + q4dot(p.y, x2, x3) + q4dot(p.z, x4, x5) + q4dot(p.w, x6, x7)) * scales[sb${r} + g]; }`);
+    L.push(`    j = j + ${WG}u;
+    }`);
+  
+  } else {
+  L.push(`  let ngr = n32 >> 1u;
+  var j = t;
+  loop {
+    if (j >= ngr) { break; }
+    let xi = j * 16u;
+    let x0 = xin[xi]; let x1 = xin[xi + 1u]; let x2 = xin[xi + 2u]; let x3 = xin[xi + 3u];
+    let x4 = xin[xi + 4u]; let x5 = xin[xi + 5u]; let x6 = xin[xi + 6u]; let x7 = xin[xi + 7u];
+    let x8 = xin[xi + 8u]; let x9 = xin[xi + 9u]; let xa = xin[xi + 10u]; let xb = xin[xi + 11u];
+    let xc = xin[xi + 12u]; let xd = xin[xi + 13u]; let xe = xin[xi + 14u]; let xf = xin[xi + 15u];`);
+  for (let r = 0; r < R; r++) L.push(`    { let p = w8[wb${r} + 2u * j]; let q = w8[wb${r} + 2u * j + 1u];
+      a${r} = a${r} + (q4dot(p.x, x0, x1) + q4dot(p.y, x2, x3) + q4dot(p.z, x4, x5) + q4dot(p.w, x6, x7)
+                     + q4dot(q.x, x8, x9) + q4dot(q.y, xa, xb) + q4dot(q.z, xc, xd) + q4dot(q.w, xe, xf)) * scales[sb${r} + j]; }`);
+  L.push(`    j = j + ${WG}u;
+  }`);
+  }
+  for (let r = 0; r < R; r++) L.push(`  red[${r * WG}u + t] = a${r};`);
+  L.push(`  workgroupBarrier();
+  var stride = ${WG / 2}u;
+  loop {
+    if (stride == 0u) { break; }
+    if (t < stride) {`);
+  for (let r = 0; r < R; r++) L.push(`      red[${r * WG}u + t] = red[${r * WG}u + t] + red[${r * WG}u + t + stride];`);
+  L.push(`    }
+    workgroupBarrier();
+    stride = stride / 2u;
+  }
+  if (t < ${R}u && row0 + t < mp.rows) { yout[row0 + t] = red[t * ${WG}u]; }
+}`);
+  return L.join('\n');
+}
+
+// Q4 matvec candidates [rows per workgroup, threads, 32-weight blocks per step].
+// M3 Chrome 11-18: current kernel 4.3 ms/layer (14B), r4w32 2.6 ms. Each device
+// times them on its own weights and keeps the fastest (tuneMatvec).
+const Q4_CANDIDATES = [[4, 32, 1], [2, 32, 1], [8, 32, 1], [4, 64, 1], [4, 32, 2], [8, 32, 2]];
+function q4Pipelines(device, layout) {
+  return Q4_CANDIDATES.map(([R, WG, V]) => ({ name: `r${R}w${WG}v${V}`, rows: R,
+    pl: device.createComputePipeline({ layout, compute: {
+      module: device.createShaderModule({ code: genQ4(R, WG, V) }), entryPoint: 'main' } }) }));
+}
+
 export async function createEngine(shardUrl, opts = {}) {
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -978,6 +1057,73 @@ export async function createEngine(shardUrl, opts = {}) {
   const MV_VARIANTS = { r4: { pl: pipe.matvec_i8, rows: 4 },
                         r8: { pl: pipe.matvec_i8_r8, rows: 8 } };
   const mvPick = {};   // matrix key -> variant name, set by tuneMatvec()
+  const q4Pick = {};   // matrix key -> {pl, rows} Q4 variant, set by tuneMatvec()
+  let q4Cands = null;
+  // Q4: time every candidate kernel on this device's real weights (first layer
+  // of the slice), keep the fastest that matches the reference kernel.
+  async function tuneQ4(reps) {
+    const L = manifest.start;
+    if (!q4Cands) q4Cands = q4Pipelines(device, mvLayout);
+    const ref = { name: 'base', rows: 4, pl: pipe.matvec_q4 };
+    const mats = { q: [h, q, QD], k: [h, k, KVD], o: [attn, proj, H],
+                   gate: [h, gate, INTER], down: [act, proj, H] };
+    const outBuf = device.createBuffer({ size: Math.max(QD, KVD, H, INTER) * 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    for (const [buf, n] of [[h, H], [attn, QD], [act, INTER]]) {
+      const v = new Float32Array(n);
+      for (let i = 0; i < n; i++) v[i] = Math.sin(i * 0.37) * 0.5;
+      device.queue.writeBuffer(buf, 0, v);
+    }
+    const runOnce = async (v, key, src, dst, rows, times, readOut) => {
+      const t = performance.now();
+      const e = device.createCommandEncoder();
+      const p = e.beginComputePass();
+      p.setPipeline(v.pl);
+      p.setBindGroup(0, matvec(L, key, src, dst));
+      for (let i = 0; i < times; i++) p.dispatchWorkgroups(Math.ceil(rows / v.rows));
+      p.end();
+      if (readOut) e.copyBufferToBuffer(dst, 0, outBuf, 0, rows * 4);
+      device.queue.submit([e.finish()]);
+      if (readOut) {
+        await outBuf.mapAsync(GPUMapMode.READ);
+        const out = new Float32Array(outBuf.getMappedRange().slice(0, rows * 4));
+        outBuf.unmap();
+        return out;
+      }
+      await device.queue.onSubmittedWorkDone();
+      return performance.now() - t;
+    };
+    const result = {};
+    for (const [key, [src, dst, rows]] of Object.entries(mats)) {
+      const want = await runOnce(ref, key, src, dst, rows, 1, true);
+      let maxRef = 1e-6;
+      for (let i = 0; i < rows; i++) maxRef = Math.max(maxRef, Math.abs(want[i]));
+      await runOnce(ref, key, src, dst, rows, reps, false);
+      let n = reps;
+      let tBase = (await runOnce(ref, key, src, dst, rows, n, false)) / n;
+      // small matrices: repeat until a measurement lasts ~20 ms, or noise picks
+      n = Math.min(400, Math.max(reps, Math.ceil(20 / Math.max(tBase, 0.01))));
+      tBase = (await runOnce(ref, key, src, dst, rows, n, false)) / n;
+      let best = null, tBest = tBase, worstDiff = 0;
+      for (const v of q4Cands) {
+        const got = await runOnce(v, key, src, dst, rows, 1, true);
+        let d = 0;
+        for (let i = 0; i < rows; i++) d = Math.max(d, Math.abs(got[i] - want[i]));
+        if (d / maxRef > 1e-3) continue;            // disagrees: never used
+        worstDiff = Math.max(worstDiff, d / maxRef);
+        await runOnce(v, key, src, dst, rows, reps, false);
+        const tv = (await runOnce(v, key, src, dst, rows, n, false)) / n;
+        if (tv < tBest * 0.97) { best = v; tBest = tv; }
+      }
+      if (best) q4Pick[key] = best; else delete q4Pick[key];
+      result[key] = { pick: best ? best.name : 'base', base: +tBase.toFixed(2),
+                      best: +tBest.toFixed(2), rel_diff: +worstDiff.toExponential(1), q4: true };
+    }
+    if (q4Pick.k) q4Pick.v = q4Pick.k; else delete q4Pick.v;
+    if (q4Pick.gate) q4Pick.up = q4Pick.gate; else delete q4Pick.up;
+    outBuf.destroy();
+    return result;
+  }
 
   const H = manifest.hidden, HD = manifest.head_dim;
   const QD = manifest.heads * HD, KVD = manifest.kv_heads * HD;
@@ -1107,9 +1253,10 @@ export async function createEngine(shardUrl, opts = {}) {
       return;
     }
     if (gpu.get(`${layer}.${key}`).quant === 'int4') {
-      pass.setPipeline(pipe.matvec_q4);
+      const qv = q4Pick[key];
+      pass.setPipeline(qv ? qv.pl : pipe.matvec_q4);
       pass.setBindGroup(0, matvec(layer, key, src, dst));
-      pass.dispatchWorkgroups(Math.ceil(rows / 4));
+      pass.dispatchWorkgroups(Math.ceil(rows / (qv ? qv.rows : 4)));
       return;
     }
     const v = MV_VARIANTS[mvPick[key] || 'r4'];
@@ -1315,7 +1462,7 @@ export async function createEngine(shardUrl, opts = {}) {
     // check they agree, keep the faster. Returns {key: {pick, r4, r8, diff}}.
     async tuneMatvec(reps = 8) {
       const L = manifest.start;
-      if (gpu.get(`${L}.q`).quant === 'int4') return {};   // one Q4 kernel, nothing to pick
+      if (gpu.get(`${L}.q`).quant === 'int4') return await tuneQ4(reps);
       const mats = { q: [h, q, QD], k: [h, k, KVD], o: [attn, proj, H],
                      gate: [h, gate, INTER], down: [act, proj, H] };
       const outBuf = device.createBuffer({ size: Math.max(QD, KVD, H, INTER) * 4,
@@ -1465,6 +1612,7 @@ export async function probeDevice(d) {
     const kinds = d.bits === 4 ? [['matvec_q4', 4]] : [['matvec_i8', 4], ['matvec_i8_r8', 8]];
     const variants = kinds.map(([entryPoint, rows]) =>
       ({ rows, pl: device.createComputePipeline({ layout, compute: { module, entryPoint } }) }));
+    if (d.bits === 4) variants.push(...q4Pipelines(device, layout));   // speed = best kernel
     const H = d.hidden, QD = d.heads * d.head_dim, KVD = d.kv_heads * d.head_dim, I = d.intermediate;
     const shapes = [[QD, H], [KVD, H], [KVD, H], [H, QD], [I, H], [I, H], [H, I]];
     const maxW = Math.max(...shapes.map(([r, c]) => r * c));
@@ -2519,8 +2667,9 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           } catch (e) { reportDiag('gpu probe failed: ' + e.message); }
           if (engine.kind === undefined) try {
             const tune = await engine.tuneMatvec();
-            reportDiag('matvec tune: ' + Object.entries(tune).map(([k, v]) =>
-              `${k}=${v.pick} (r4 ${v.r4} ms, r8 ${v.r8 ?? 'DISAGREES'} ms, diff ${v.rel_diff})`).join('; '));
+            reportDiag('matvec tune: ' + Object.entries(tune).map(([k, v]) => v.q4
+              ? `${k}=${v.pick} (base ${v.base} ms -> ${v.best} ms, diff ${v.rel_diff})`
+              : `${k}=${v.pick} (r4 ${v.r4} ms, r8 ${v.r8 ?? 'DISAGREES'} ms, diff ${v.rel_diff})`).join('; '));
           } catch (e) { reportDiag('matvec tune failed: ' + e.message); }
           if (engine.kind === undefined && engine.forwardBatch) try {
             // batched vs per-row: same numbers? and what n rows cost vs 1
