@@ -14,6 +14,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from .qwen3 import GPU_LOCK
+
 from .protocol import Connection, RemoteError, connect, hello
 from .qwen3 import (BlockRunner, Qwen3Config, load_blocks, load_config, load_edges,
                     resolve_device)
@@ -555,6 +557,12 @@ class Coordinator:
         return self.tokenizer.encode(text, add_special_tokens=False)
 
     def logits(self, hidden: torch.Tensor) -> torch.Tensor:
+        from .qwen3 import GPU_LOCK
+
+        with GPU_LOCK:
+            return self._logits(hidden)
+
+    def _logits(self, hidden: torch.Tensor) -> torch.Tensor:
         # Hidden states come back from the pipeline on the CPU; the LM head may
         # live on the GPU, which is where this 1024x151936 matmul should run.
         x = hidden.to(self.device).float()
@@ -667,7 +675,8 @@ class Coordinator:
             if produced >= max_tokens:
                 break
             begin = time.perf_counter()
-            x = self.embed[token].reshape(1, -1).to(self.dtype)
+            with GPU_LOCK:
+                x = self.embed[token].reshape(1, -1).to(self.dtype)
             hidden = self._forward(session, position, x, tokens[:-1], recovered)
             logits = self.logits(hidden[-1])
             position += 1
@@ -782,8 +791,9 @@ class Coordinator:
     def _forward(self, session, start, x, tokens_before, recovered, chunk=64):
         """Pipeline call with standby failover + KV rebuild on worker loss."""
         if isinstance(x, list):
-            index = torch.tensor(x, device=self.device)
-            hidden = self.embed.index_select(0, index).to(self.dtype)
+            with GPU_LOCK:
+                index = torch.tensor(x, device=self.device)
+                hidden = self.embed.index_select(0, index).to(self.dtype)
         else:
             hidden = x
         try:
@@ -813,5 +823,7 @@ class Coordinator:
         self.pipeline.reset(session)
         for offset in range(0, len(prefix), chunk):
             piece = prefix[offset:offset + chunk]
-            index = torch.tensor(piece, device=self.device)
-            self.pipeline.forward(session, offset, self.embed.index_select(0, index).to(self.dtype))
+            with GPU_LOCK:
+                index = torch.tensor(piece, device=self.device)
+                rows = self.embed.index_select(0, index).to(self.dtype)
+            self.pipeline.forward(session, offset, rows)

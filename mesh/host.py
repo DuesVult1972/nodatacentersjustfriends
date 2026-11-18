@@ -179,6 +179,9 @@ class HostState:
         self.coordinator = None
         self.model_id = "model"
         self.chat_lock = threading.Lock()
+        # throughput mode: up to this many chats in the chain at once, each with
+        # its own session (KV) on every device; pages keep 4 sessions
+        self.chat_slots = threading.BoundedSemaphore(int(__import__("os").environ.get("QWENMESH_CHATS", "4")))
         self.lock = threading.Event()
         self.done = threading.Event()
         self.max_workers = 1
@@ -494,17 +497,21 @@ def make_handler(state: HostState):
                     raise KeyboardInterrupt
 
             try:
-                with state.chat_lock:
+                with state.chat_slots:
                     state.pipeline.check_alive(timeout=5.0)
-                    # Every stage starts each prompt from position 0: the browser
-                    # keeps one KV cache and ignores session ids.
-                    state.pipeline.reset_all()
-                    for st in state.pipeline.stages:
-                        st.timeline = [0, 0.0, 0.0]
-                        st.page_split = [0.0, 0.0]
+                    # Each chat has its own session id (coordinator), so its KV
+                    # lives apart on every device and is freed when it ends.
+                    if state.chat_slots._value == state.chat_slots._initial_value - 1:
+                        for st in state.pipeline.stages:   # alone: fresh per-word stats
+                            st.timeline = [0, 0.0, 0.0]
+                            st.page_split = [0.0, 0.0]
+                    t_chat = __import__("time").perf_counter()
                     result = coordinator.generate(prompt, max_tokens=max_tokens,
                                                   temperature=0.0, on_token=emit)
                     timing = _token_timing(result)
+                    produced["wall_s"] = round(__import__("time").perf_counter() - t_chat, 2)
+                    produced["in_flight"] = (state.chat_slots._initial_value
+                                             - state.chat_slots._value)
                     print(json.dumps({"event": "chat_done", **produced,
                                       "prompt_tokens": result.prompt_tokens,
                                       "generated": len(result.tokens) - result.prompt_tokens,
@@ -1309,24 +1316,34 @@ class LocalStage:
     def forward(self, session: str, start: int, x):
         import time
 
-        begin = time.perf_counter()
-        out = self.runner.forward(session, start, x)
-        if out.device.type == "mps":      # GPU work is async: time it for real
-            __import__("torch").mps.synchronize()
-        self.last_ms = (time.perf_counter() - begin) * 1000.0
+        from .qwen3 import GPU_LOCK
+
+        with GPU_LOCK:
+            begin = time.perf_counter()
+            out = self.runner.forward(session, start, x)
+            if out.device.type == "mps":      # GPU work is async: time it for real
+                __import__("torch").mps.synchronize()
+            self.last_ms = (time.perf_counter() - begin) * 1000.0
+            out = out.float() if out.dtype != __import__("torch").float32 else out.clone()
         if x.shape[0] == 1:
             tl = self.__dict__.setdefault("timeline", [0, 0.0, 0.0])
             tl[0] += 1
             tl[1] += self.last_ms
             tl[2] += self.last_ms
         # The Mac's layers may run in fp16; everything after them is fp32.
-        return out.float() if out.dtype != __import__("torch").float32 else out
+        return out
 
     def reset(self, session: str) -> None:
-        self.runner.reset(session)
+        from .qwen3 import GPU_LOCK
+
+        with GPU_LOCK:
+            self.runner.reset(session)
 
     def truncate(self, session: str, keep: int) -> None:
-        self.runner.truncate(session, keep)
+        from .qwen3 import GPU_LOCK
+
+        with GPU_LOCK:
+            self.runner.truncate(session, keep)
 
     def stats(self) -> dict:
         return dict(self.runner.stats(), name=self.name, transport="in-process",

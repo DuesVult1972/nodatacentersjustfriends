@@ -360,6 +360,37 @@ def s_silent_connection(ref):
         r.stop()
 
 
+def s_concurrent(ref):
+    """Throughput mode: 1, 2 and 4 chats in the chain at once. Every answer must
+    match the one-at-a-time reference; total words/s should rise with chats."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    # balanced chain (a chain runs no faster than its slowest station): 3
+    # devices of ~6 layers each, the Mac 10
+    r = Run("concurrent", workers=3, mac_max=10, budgets=("ios=110",))
+    try:
+        for n in ("a", "b", "c"):
+            r.sim(n, probe={"ms_per_layer": 12, "kind": "ios"}, slow_ms=8)
+        r.wait("chat_ready")
+        prompts = (PROMPTS * 4)
+        rates = {}
+        for k in (1, 2, 4):
+            batch = prompts[:k]
+            t0 = time.time()
+            with ThreadPoolExecutor(k) as pool:
+                got = list(pool.map(r.ask, batch))
+            wall = time.time() - t0
+            for p, g in zip(batch, got):
+                if g != ref[p]:
+                    raise AssertionError(f"{k} at once: answer differs for {p!r}:\n  got {g!r}\n  ref {ref[p]!r}")
+            rates[k] = len(batch) * MAX_TOKENS / wall
+            print(f"    {k} at once: {wall:.1f} s, ~{rates[k]:.1f} tokens/s total")
+        if rates[4] < rates[1] * 1.5:
+            raise AssertionError(f"no throughput gain: {rates}")
+    finally:
+        r.stop()
+
+
 SCENARIOS = {name[2:]: fn for name, fn in list(globals().items()) if name.startswith("s_")}
 
 

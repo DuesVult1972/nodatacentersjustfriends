@@ -93,11 +93,22 @@ class ShardReader:
                 raise LoadError(f"unsafe shard path {name!r}")
 
     def has(self, name: str) -> bool:
-        return name in self.mapping
+        return name in self.mapping or self._awq_base(name) is not None
+
+    def _awq_base(self, name: str):
+        """AWQ checkpoints store `X.qweight/qzeros/scales` instead of `X.weight`."""
+        if name.endswith(".weight") and name not in self.mapping:
+            base = name[: -len(".weight")]
+            if base + ".qweight" in self.mapping:
+                return base
+        return None
 
     def get(self, name: str, dtype=torch.float32, device="cpu") -> torch.Tensor:
         from safetensors import safe_open
 
+        awq = self._awq_base(name)
+        if awq is not None:
+            return self._dequant_awq(awq).to(device=device, dtype=dtype).contiguous()
         if name not in self.mapping:
             raise LoadError(f"missing tensor {name}")
         with safe_open(str(self.root / self.mapping[name]), framework="pt", device="cpu") as f:
@@ -135,6 +146,38 @@ class ShardReader:
         block_r, block_c = self._fp8_block()
         full = scale.repeat_interleave(block_r, 0)[:rows].repeat_interleave(block_c, 1)[:, :cols]
         return tensor.float() * full
+
+
+    def _dequant_awq(self, base: str) -> torch.Tensor:
+        """AWQ GEMM 4-bit (e.g. Qwen3-32B-AWQ): qweight [in, out/8] int32,
+        qzeros [in/g, out/8] int32, scales [in/g, out]. Returns float32
+        [out, in], like a plain checkpoint's weight."""
+        from safetensors import safe_open
+
+        parts = {}
+        for key in ("qweight", "qzeros", "scales"):
+            with safe_open(str(self.root / self.mapping[f"{base}.{key}"]), framework="pt",
+                           device="cpu") as f:
+                parts[key] = f.get_tensor(f"{base}.{key}")
+        shifts = torch.arange(0, 32, 4, dtype=torch.int32)
+        order = torch.tensor([0, 4, 1, 5, 2, 6, 3, 7])   # AWQ packs columns 0,2,4,6,1,3,5,7
+
+        def unpack(t):
+            v = (t.unsqueeze(-1) >> shifts) & 0xF          # [r, c/8, 8] in packed order
+            return v[..., order].reshape(t.shape[0], -1)
+        w = unpack(parts["qweight"]).float()
+        z = unpack(parts["qzeros"]).float()
+        scales = parts["scales"].float()
+        group = w.shape[0] // scales.shape[0]
+        w = (w - z.repeat_interleave(group, 0)) * scales.repeat_interleave(group, 0)
+        return w.t()
+
+
+import threading as _threading
+
+# One thread at a time on the Mac's GPU: several chats run at once (throughput
+# mode) and PyTorch's MPS backend is not safe to drive from many threads.
+GPU_LOCK = _threading.RLock()
 
 
 def resolve_device(requested: str) -> torch.device:

@@ -1001,14 +1001,43 @@ export async function createEngine(shardUrl, opts = {}) {
   // One KV cache PER LAYER. A single shared cache is subtly wrong: each layer
   // overwrites the previous layer's keys, which only happens to be harmless
   // when the whole cache is one position long (batch of one, first token).
-  const kv = new Map();
-  for (let layer = manifest.start; layer < manifest.end; layer++) {
-    kv.set(layer, {
-      k: device.createBuffer({ size: MAX_CTX * KVD * 4,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
-      v: device.createBuffer({ size: MAX_CTX * KVD * 4,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
-    });
+  // ...and one set of those per conversation, so several questions can be in
+  // the chain at once (throughput mode). Made on first use, oldest dropped
+  // past MAX_SESSIONS.
+  const MAX_SESSIONS = opts.maxSessions || 4;
+  const kvSets = new Map();
+  const makeKv = () => {
+    const m = new Map();
+    for (let layer = manifest.start; layer < manifest.end; layer++) {
+      m.set(layer, {
+        k: device.createBuffer({ size: MAX_CTX * KVD * 4,
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+        v: device.createBuffer({ size: MAX_CTX * KVD * 4,
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+      });
+    }
+    return m;
+  };
+  const dropKv = (m) => { for (const c of m.values()) { c.k.destroy(); c.v.destroy(); } };
+  let kv = makeKv();
+  kvSets.set('chat', kv);
+  function useSession(id) {
+    id = id || 'chat';
+    let m = kvSets.get(id);
+    if (m) { kvSets.delete(id); kvSets.set(id, m); }      // most recent last
+    else {
+      while (kvSets.size >= MAX_SESSIONS) {
+        const [oldId, oldKv] = kvSets.entries().next().value;
+        kvSets.delete(oldId); if (oldKv !== kv) dropKv(oldKv);
+      }
+      m = makeKv(); kvSets.set(id, m);
+    }
+    kv = m;
+  }
+  function endSession(id) {
+    id = id || 'chat';
+    const m = kvSets.get(id);
+    if (m && kvSets.size > 1) { kvSets.delete(id); dropKv(m); if (kv === m) kv = kvSets.values().next().value; }
   }
 
   const unif = (n = 16) => device.createBuffer({ size: Math.max(16, n),
@@ -1214,10 +1243,11 @@ export async function createEngine(shardUrl, opts = {}) {
     manifest,
     dispose() { try { device.destroy(); } catch (e) {} },
     get position() { return position; },
-    reset() { position = 0; },
+    useSession,
+    reset(session) { position = 0; if (session && session !== 'chat') endSession(session); },
     truncate(keep) { position = keep; },
     stats() { return { position, layers: manifest.layers, start: manifest.start,
-                       end: manifest.end, hidden: H }; },
+                       end: manifest.end, hidden: H, sessions: kvSets.size }; },
     // n rows (input = n*H floats) from startPos; chunks of up to 8 rows, each
     // chunk one command encoder, one submit, one read-back.
     async forwardBatch(input, n, startPos) {
@@ -1942,9 +1972,30 @@ export async function createCpuEngine(shardUrl, opts = {}) {
   const NH = manifest.heads, NKV = manifest.kv_heads, G = NH / NKV;
   const QD = NH * HD, KVD = NKV * HD, INTER = manifest.intermediate;
   const MAX_CTX = opts.maxCtx || 1024;
-  const kv = new Map();
-  for (let l = manifest.start; l < manifest.end; l++) {
-    kv.set(l, { k: new Float32Array(MAX_CTX * KVD), v: new Float32Array(MAX_CTX * KVD) });
+  const MAX_SESSIONS = opts.maxSessions || 4;
+  const kvSets = new Map();
+  const makeKv = () => {
+    const m = new Map();
+    for (let l = manifest.start; l < manifest.end; l++) {
+      m.set(l, { k: new Float32Array(MAX_CTX * KVD), v: new Float32Array(MAX_CTX * KVD) });
+    }
+    return m;
+  };
+  let kv = makeKv();
+  kvSets.set('chat', kv);
+  function useSession(id) {
+    id = id || 'chat';
+    let m = kvSets.get(id);
+    if (m) { kvSets.delete(id); kvSets.set(id, m); }
+    else {
+      while (kvSets.size >= MAX_SESSIONS) kvSets.delete(kvSets.keys().next().value);
+      m = makeKv(); kvSets.set(id, m);
+    }
+    kv = m;
+  }
+  function endSession(id) {
+    const m = kvSets.get(id);
+    if (m && kvSets.size > 1) { kvSets.delete(id); if (kv === m) kv = kvSets.values().next().value; }
   }
   const x = new Float32Array(H), h = new Float32Array(H), tmp = new Float32Array(H);
   // q, k, v (and gate, up) are views into one buffer so a fused matrix fills
@@ -2007,9 +2058,10 @@ export async function createCpuEngine(shardUrl, opts = {}) {
   return {
     kind: gl ? 'webgl' : 'cpu',
     manifest,
-    dispose() { if (gl) gl.dispose(); W.clear(); kv.clear(); },
+    dispose() { if (gl) gl.dispose(); W.clear(); kvSets.clear(); },
     get position() { return position; },
-    reset() { position = 0; },
+    useSession,
+    reset(session) { position = 0; if (session && session !== 'chat') endSession(session); },
     truncate(keep) { position = keep; },
     stats() { return { position, layers: manifest.layers, start: manifest.start,
                        end: manifest.end, hidden: H }; },
@@ -2523,6 +2575,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             new Uint8Array(input.buffer).set(blob.subarray(0, n * hidden * 4));
           }
           let out = new Float32Array(n * hidden);
+          if (engine.useSession) engine.useSession(header.session);
           const t0 = performance.now();
           if (engine.forwardBatch) {
             out = await engine.forwardBatch(input, n, header.start_pos);
@@ -2567,12 +2620,12 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           return;
         }
         if (header.op === 'reset') {
-          if (engine) engine.reset();
+          if (engine) engine.reset(header.session);
           ws.send(encodeFrame({ op: 'reset', ok: true, id: header.id }, new Uint8Array(0)));
           return;
         }
         if (header.op === 'truncate') {
-          if (engine) engine.truncate(header.keep);
+          if (engine) { if (engine.useSession) engine.useSession(header.session); engine.truncate(header.keep); }
           ws.send(encodeFrame({ op: 'truncate', ok: true, id: header.id, positions: header.keep },
                               new Uint8Array(0)));
           return;
