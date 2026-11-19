@@ -25,6 +25,8 @@ QWENMESH_MAC_MS=3.3 PYTHONPATH=. nohup ./.venv/bin/python -u -m mesh.cli host \
 echo "host log: $LOG"
 sleep 8
 grep -o '"worker_page": "[^"]*"' "$LOG"
-PYTHONPATH=. ./.venv/bin/python -u scripts/motherboard_test.py https://localhost:8780 "$LOG" \
+TESTSCRIPT=scripts/motherboard_test.py
+[ "$TEST" = "spare" ] && TESTSCRIPT=scripts/spare_test.py
+PYTHONPATH=. ./.venv/bin/python -u $TESTSCRIPT https://localhost:8780 "$LOG" \
   | tee "logs/device_test_$STAMP.txt"
 mv motherboard_report_*.json logs/ 2>/dev/null

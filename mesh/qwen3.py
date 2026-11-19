@@ -30,6 +30,11 @@ class Qwen3Config:
     rope_theta: float
     eps: float
     tie_embeddings: bool
+    # mixture of experts (Qwen3-MoE, e.g. 30B-A3B); 0 = dense
+    experts: int = 0
+    experts_per_tok: int = 0
+    moe_intermediate: int = 0
+    norm_topk: bool = True
 
     @property
     def group(self) -> int:
@@ -42,6 +47,9 @@ class Qwen3Config:
         k = self.hidden * self.kv_heads * self.head_dim
         v = k
         o = self.heads * self.head_dim * self.hidden
+        if self.experts:
+            mlp = self.experts * 3 * self.hidden * self.moe_intermediate + self.hidden * self.experts
+            return (q + k + v + o + mlp) * itemsize
         gate = self.hidden * self.intermediate
         up = gate
         down = self.intermediate * self.hidden
@@ -51,7 +59,7 @@ class Qwen3Config:
 def load_config(directory: str | Path) -> tuple[Qwen3Config, dict]:
     directory = Path(directory)
     raw = json.loads((directory / "config.json").read_text())
-    if raw.get("model_type") != "qwen3":
+    if raw.get("model_type") not in ("qwen3", "qwen3_moe"):
         raise LoadError(f"unsupported model_type {raw.get('model_type')!r}")
     if raw.get("rope_scaling"):
         raise LoadError("rope_scaling is not implemented")
@@ -68,7 +76,13 @@ def load_config(directory: str | Path) -> tuple[Qwen3Config, dict]:
         rope_theta=float(raw.get("rope_theta", 1_000_000.0)),
         eps=float(raw.get("rms_norm_eps", 1e-6)),
         tie_embeddings=bool(raw.get("tie_word_embeddings", False)),
+        experts=int(raw.get("num_experts") or raw.get("num_local_experts") or 0) if raw.get("model_type") == "qwen3_moe" else 0,
+        experts_per_tok=int(raw.get("num_experts_per_tok") or 0),
+        moe_intermediate=int(raw.get("moe_intermediate_size") or 0),
+        norm_topk=bool(raw.get("norm_topk_prob", True)),
     )
+    if cfg.experts and (int(raw.get("decoder_sparse_step", 1)) != 1 or raw.get("mlp_only_layers")):
+        raise LoadError("only all-MoE layers are supported")
     return cfg, raw
 
 
@@ -93,7 +107,40 @@ class ShardReader:
                 raise LoadError(f"unsafe shard path {name!r}")
 
     def has(self, name: str) -> bool:
-        return name in self.mapping or self._awq_base(name) is not None
+        return (name in self.mapping or self._awq_base(name) is not None
+                or self._ct_base(name) is not None)
+
+    def _ct_base(self, name: str):
+        """compressed-tensors pack-quantized: `X.weight_packed/weight_scale/weight_shape`."""
+        if name.endswith(".weight") and name not in self.mapping:
+            base = name[: -len(".weight")]
+            if base + ".weight_packed" in self.mapping:
+                return base
+        return None
+
+    def _dequant_ct(self, base: str) -> torch.Tensor:
+        """compressed-tensors int4, symmetric, per-group scales (e.g. the 30B-A3B
+        2507 AWQ export): weight_packed [out, in/8] int32, 8 values per int32,
+        lowest nibble first, stored as code+8; weight_scale [out, in/group].
+        Returns float32 [out, in]."""
+        from safetensors import safe_open
+
+        parts = {}
+        for key in ("weight_packed", "weight_scale", "weight_shape"):
+            nm = f"{base}.{key}"
+            if nm not in self.mapping:
+                continue
+            with safe_open(str(self.root / self.mapping[nm]), framework="pt", device="cpu") as f:
+                parts[key] = f.get_tensor(nm)
+        packed = parts["weight_packed"]
+        shifts = torch.arange(0, 32, 4, dtype=torch.int32)
+        codes = ((packed.unsqueeze(-1) >> shifts) & 0xF).reshape(packed.shape[0], -1).float() - 8.0
+        if "weight_shape" in parts:
+            rows, cols = (int(v) for v in parts["weight_shape"].tolist())
+            codes = codes[:rows, :cols]
+        scale = parts["weight_scale"].float()
+        group = codes.shape[1] // scale.shape[1]
+        return codes * scale.repeat_interleave(group, 1)
 
     def _awq_base(self, name: str):
         """AWQ checkpoints store `X.qweight/qzeros/scales` instead of `X.weight`."""
@@ -109,6 +156,9 @@ class ShardReader:
         awq = self._awq_base(name)
         if awq is not None:
             return self._dequant_awq(awq).to(device=device, dtype=dtype).contiguous()
+        ct = self._ct_base(name)
+        if ct is not None:
+            return self._dequant_ct(ct).to(device=device, dtype=dtype).contiguous()
         if name not in self.mapping:
             raise LoadError(f"missing tensor {name}")
         with safe_open(str(self.root / self.mapping[name]), framework="pt", device="cpu") as f:
@@ -231,14 +281,40 @@ def load_blocks(directory, cfg: Qwen3Config, start: int, end: int,
             "q_norm": a + "q_norm.weight",
             "k_norm": a + "k_norm.weight",
         }
+        if cfg.experts:
+            for key in ("gate", "up", "down"):
+                names.pop(key)
         block = {}
         for key, name in names.items():
             tensor = reader.get(name, dtype=dtype, device=device)
             if key in PROJ_KEYS:
                 tensor = tensor.t().contiguous()
             block[key] = tensor
+        if cfg.experts:
+            block["router"] = reader.get(m + "gate.weight", dtype=dtype, device=device).t().contiguous()
+            block["experts"] = [
+                tuple(reader.get(f"{m}experts.{e}.{nm}_proj.weight", dtype=dtype,
+                                 device=device).t().contiguous() for nm in ("gate", "up", "down"))
+                for e in range(cfg.experts)]
         blocks.append(block)
     return blocks
+
+
+def moe_mlp(cfg: Qwen3Config, w: dict, y: torch.Tensor) -> torch.Tensor:
+    """Qwen3-MoE feed-forward: softmax router, top-k experts per row, (renormalised)
+    weighted sum of the chosen experts' SwiGLU outputs. y: [n, hidden]."""
+    probs = torch.softmax(_mm(y, w["router"]).float(), dim=-1)
+    top_p, top_i = torch.topk(probs, cfg.experts_per_tok, dim=-1)
+    if cfg.norm_topk:
+        top_p = top_p / top_p.sum(-1, keepdim=True)
+    out = torch.zeros_like(y, dtype=torch.float32)
+    for e in torch.unique(top_i).tolist():
+        rows, slot = (top_i == e).nonzero(as_tuple=True)
+        g, u, d = w["experts"][e]
+        ye = y[rows]
+        h = _mm(F.silu(_mm(ye, g)) * _mm(ye, u), d)
+        out.index_add_(0, rows, h.float() * top_p[rows, slot].unsqueeze(1))
+    return out.to(y.dtype)
 
 
 def load_edges(directory, cfg: Qwen3Config, dtype=torch.float32, device="cpu"):
@@ -340,9 +416,11 @@ class BlockRunner:
         self.end = start + len(blocks)
         self.device = resolve_device(device) if isinstance(device, str) else device
         self.dtype = dtype
-        self.blocks = [
-            {k: v.to(device=self.device, dtype=dtype) for k, v in b.items()} for b in blocks
-        ]
+        def mv(v):
+            if isinstance(v, list):
+                return [tuple(mv(t) for t in e) for e in v]
+            return v.to(device=self.device, dtype=dtype)
+        self.blocks = [{k: mv(v) for k, v in b.items()} for b in blocks]
         self.max_sessions = max_sessions
         self.max_context = max_context
         self.kv: dict[str, list[tuple[torch.Tensor, torch.Tensor]]] = {}
@@ -444,9 +522,12 @@ class BlockRunner:
             x = x + _mm(att, w["o"])
 
             y = rms_norm(x, w["post_norm"], cfg.eps)
-            gate = _mm(y, w["gate"])
-            up = _mm(y, w["up"])
-            x = x + _mm(F.silu(gate) * up, w["down"])
+            if "experts" in w:
+                x = x + moe_mlp(cfg, w, y)
+            else:
+                gate = _mm(y, w["gate"])
+                up = _mm(y, w["up"])
+                x = x + _mm(F.silu(gate) * up, w["down"])
 
         self.layers_executed += len(self.blocks)
         self.layer_tokens += len(self.blocks) * n
