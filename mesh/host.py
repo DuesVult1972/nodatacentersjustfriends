@@ -902,9 +902,7 @@ def mac_dtype(cfg, layers: int, device: str):
     whose fp32 weights would pass ~6 GB runs in fp16 on the Mac GPU instead."""
     import torch
 
-    per_layer = (cfg.hidden * (cfg.heads * cfg.head_dim) * 2
-                 + cfg.hidden * (cfg.kv_heads * cfg.head_dim) * 2
-                 + cfg.hidden * cfg.intermediate * 3)
+    per_layer = _layer_params(cfg)
     if device == "mps" and per_layer * layers * 4 > 6 * 1024 ** 3:
         return torch.float16
     return torch.float32
@@ -954,9 +952,11 @@ def _token_timing(result) -> dict:
 
 
 def _layer_params(cfg) -> int:
-    return (cfg.hidden * (cfg.heads * cfg.head_dim) * 2
-            + cfg.hidden * (cfg.kv_heads * cfg.head_dim) * 2
-            + cfg.hidden * cfg.intermediate * 3)
+    attn = (cfg.hidden * (cfg.heads * cfg.head_dim) * 2
+            + cfg.hidden * (cfg.kv_heads * cfg.head_dim) * 2)
+    if getattr(cfg, "experts", 0):       # every expert is held, even if 8 run per word
+        return attn + cfg.experts * 3 * cfg.hidden * cfg.moe_intermediate + cfg.hidden * cfg.experts
+    return attn + cfg.hidden * cfg.intermediate * 3
 
 
 def probe_workers(state, names, cfg, token, desktop_budget_mb=0, budgets=None):

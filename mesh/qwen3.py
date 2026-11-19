@@ -323,6 +323,40 @@ def load_blocks(directory, cfg: Qwen3Config, start: int, end: int,
     return blocks
 
 
+def _deq_stack(packed: torch.Tensor, scale: torch.Tensor, dtype) -> torch.Tensor:
+    """Our Q4 layout for a stack of matrices: packed uint8 [m, R, C/2] (weight 2i in
+    the low nibble), scale [m, R, C/64] -> [m, R, C] in dtype, all on the GPU."""
+    m, rows, half = packed.shape
+    lo = (packed & 15).to(dtype) - 8
+    hi = (packed >> 4).to(dtype) - 8
+    wt = torch.stack([lo, hi], -1).reshape(m, rows, half * 2 // 64, 64)
+    return (wt * scale.to(dtype).unsqueeze(-1)).reshape(m, rows, half * 2)
+
+
+def _moe_stacked(cfg: Qwen3Config, w: dict, y: torch.Tensor, top_p, top_i) -> torch.Tensor:
+    """Experts kept as one packed 4-bit stack per layer: gather the chosen experts,
+    unpack them on the GPU, one batched multiply -- no GPU->CPU wait per layer."""
+    n, k = top_i.shape
+    MI, H = cfg.moe_intermediate, cfg.hidden
+    st = w["experts_q4"]
+    out = torch.zeros(n, H, dtype=torch.float32, device=y.device)
+    flat_i = top_i.reshape(-1)
+    flat_p = top_p.reshape(-1)
+    rows = torch.arange(n, device=y.device).repeat_interleave(k)
+    for c in range(0, flat_i.numel(), 16):           # 16 expert-rows at a time (memory)
+        idx = flat_i[c:c + 16]
+        gu = _deq_stack(st["gu_p"][idx], st["gu_s"][idx], y.dtype)        # [m, 2MI, H]
+        yr = y[rows[c:c + 16]]
+        hgu = torch.bmm(gu, yr.unsqueeze(-1)).squeeze(-1)                 # [m, 2MI]
+        del gu
+        act = F.silu(hgu[:, :MI]) * hgu[:, MI:]
+        dn = _deq_stack(st["dn_p"][idx], st["dn_s"][idx], y.dtype)        # [m, H, MI]
+        o = torch.bmm(dn, act.unsqueeze(-1)).squeeze(-1)                  # [m, H]
+        del dn
+        out.index_add_(0, rows[c:c + 16], o.float() * flat_p[c:c + 16].unsqueeze(1))
+    return out.to(y.dtype)
+
+
 def moe_mlp(cfg: Qwen3Config, w: dict, y: torch.Tensor) -> torch.Tensor:
     """Qwen3-MoE feed-forward: softmax router, top-k experts per row, (renormalised)
     weighted sum of the chosen experts' SwiGLU outputs. y: [n, hidden]."""
@@ -330,6 +364,30 @@ def moe_mlp(cfg: Qwen3Config, w: dict, y: torch.Tensor) -> torch.Tensor:
     top_p, top_i = torch.topk(probs, cfg.experts_per_tok, dim=-1)
     if cfg.norm_topk:
         top_p = top_p / top_p.sum(-1, keepdim=True)
+    if "experts_q4" in w:
+        return _moe_stacked(cfg, w, y, top_p, top_i)
+    if "experts_fused" in w:                 # Mac: packed 4-bit, gate+up fused
+        MI = cfg.moe_intermediate
+        ids = top_i.tolist()                 # one small read per layer
+        out = torch.zeros(y.shape[0], y.shape[1], dtype=torch.float32, device=y.device)
+        if y.shape[0] == 1:
+            for j, e in enumerate(ids[0]):
+                gu_w, dn_w = w["experts_fused"][e]
+                hgu = gu_w.mm(y)
+                out += dn_w.mm(F.silu(hgu[:, :MI]) * hgu[:, MI:]).float() * top_p[0, j]
+            return out.to(y.dtype)
+        by_e: dict[int, list] = {}
+        for r, row in enumerate(ids):
+            for j, e in enumerate(row):
+                by_e.setdefault(e, []).append((r, j))
+        for e, uses in by_e.items():
+            rr = torch.tensor([u[0] for u in uses], device=y.device)
+            jj = torch.tensor([u[1] for u in uses], device=y.device)
+            gu_w, dn_w = w["experts_fused"][e]
+            hgu = gu_w.mm(y[rr])
+            h = dn_w.mm(F.silu(hgu[:, :MI]) * hgu[:, MI:]).float()
+            out.index_add_(0, rr, h * top_p[rr, jj].unsqueeze(1))
+        return out.to(y.dtype)
     out = torch.zeros_like(y, dtype=torch.float32)
     for e in torch.unique(top_i).tolist():
         rows, slot = (top_i == e).nonzero(as_tuple=True)
@@ -442,6 +500,8 @@ class BlockRunner:
         def mv(v):
             if isinstance(v, list):
                 return [tuple(mv(t) for t in e) for e in v]
+            if isinstance(v, dict):                   # packed expert stack: keep as is
+                return {kk: t.to(device=self.device) for kk, t in v.items()}
             return v.to(device=self.device, dtype=dtype)
         self.blocks = [{k: mv(v) for k, v in b.items()} for b in blocks]
         self.max_sessions = max_sessions
@@ -545,7 +605,7 @@ class BlockRunner:
             x = x + _mm(att, w["o"])
 
             y = rms_norm(x, w["post_norm"], cfg.eps)
-            if "experts" in w:
+            if "experts" in w or "experts_q4" in w or "experts_fused" in w:
                 x = x + moe_mlp(cfg, w, y)
             else:
                 gate = _mm(y, w["gate"])

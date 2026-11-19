@@ -123,8 +123,19 @@ def _moe_blocks(reader, cfg, start, end, dtype, device, bits, q4mac) -> list[dic
                           ("q_norm", "self_attn.q_norm"), ("k_norm", "self_attn.k_norm")):
             block[key] = reader.get(p + name + ".weight").to(device=device, dtype=dtype)
         block["router"] = reader.get(p + "mlp.gate.weight").t().contiguous().to(device=device, dtype=dtype)
-        block["experts"] = [tuple(proj(f"{p}mlp.experts.{e}.{nm}_proj.weight")
-                                  for nm in ("gate", "up", "down")) for e in range(cfg.experts)]
+        if q4mac:      # packed 4-bit per expert, gate+up fused into one matrix
+            ex = []
+            for e in range(cfg.experts):
+                pg, sg = q4_of(reader, f"{p}mlp.experts.{e}.gate_proj.weight")
+                pu, su = q4_of(reader, f"{p}mlp.experts.{e}.up_proj.weight")
+                pd, sd = q4_of(reader, f"{p}mlp.experts.{e}.down_proj.weight")
+                ex.append((Int4Weight(torch.from_numpy(np.concatenate([pg, pu])),
+                                      torch.from_numpy(np.concatenate([sg, su])), device),
+                           Int4Weight(torch.from_numpy(pd), torch.from_numpy(sd), device)))
+            block["experts_fused"] = ex
+        else:
+            block["experts"] = [tuple(proj(f"{p}mlp.experts.{e}.{nm}_proj.weight")
+                                      for nm in ("gate", "up", "down")) for e in range(cfg.experts)]
         blocks.append(block)
     return blocks
 
