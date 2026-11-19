@@ -53,7 +53,10 @@ class Drafter:
         cfg, _ = load_config(model_dir)
         dtype = torch.float16 if device == "mps" else torch.float32
         with GPU_LOCK:
-            blocks = dequantized_blocks(model_dir, 0, cfg.layers, dtype=dtype, device=device)
+            # 4-bit on the Mac (~0.4 GB instead of 1.2 GB): the drafter sits beside
+            # the big model's 30 layers, and memory ran out at fp16 (11-18 night)
+            blocks = dequantized_blocks(model_dir, 0, cfg.layers, dtype=dtype, device=device,
+                                        q4mac=(device == "mps"))
             self.runner = BlockRunner(cfg, blocks, 0, device=device, dtype=dtype,
                                       max_sessions=4)
             self.embed, self.norm, self.head = load_edges(model_dir, cfg, dtype=dtype,

@@ -34,13 +34,16 @@ TOKENS = 128
 
 
 def main(big: str, small: str) -> None:
+    import gc
+
     from mesh import host as H
     from mesh.coordinator import Coordinator
     from mesh.gpucheck import dequantized_blocks
-    from mesh.qwen3 import BlockRunner, load_config
+    from mesh.qwen3 import GPU_LOCK, BlockRunner, load_config
     from mesh.stream import Drafter
 
     dev = "mps" if torch.backends.mps.is_available() else "cpu"
+    # ---- phase 1: the big model alone writes the answers ------------------
     cfg, _ = load_config(big)
     H.MAC_WEIGHTS["format"] = "q4"
     t0 = time.time()
@@ -49,13 +52,8 @@ def main(big: str, small: str) -> None:
     del blocks
     coord = Coordinator(big, H.HostPipeline([H.LocalStage(runner, (0, cfg.layers))], cfg),
                         device=dev, dtype=torch.float32)
-    drafter = Drafter(small, dev)
-    print(f"loaded in {time.time() - t0:.0f} s", flush=True)
-
-    tot = {"n": 0, "exact": 0, "top2": 0, "top4": 0, "lookup_fired": 0, "lookup_right": 0,
-           "close": 0}
-    runs = []                                  # exact-acceptance run lengths
-    per_prompt = []
+    print(f"big model loaded in {time.time() - t0:.0f} s", flush=True)
+    answers = []
     for prompt in PROMPTS:
         ids = coord.chat_ids(prompt)
         t1 = time.time()
@@ -63,21 +61,35 @@ def main(big: str, small: str) -> None:
         gen_s = time.time() - t1
         seq = res.tokens
         n0 = len(ids)
-        # big model's probabilities at every position (one pass, fresh session)
         with torch.no_grad():
             hid = coord.pipeline.forward("acc", 0, coord.embed.index_select(
                 0, torch.tensor(seq, device=dev)).to(coord.dtype))
             coord.pipeline.reset("acc")
-            big_logits = torch.stack([coord.logits(hid[i]) for i in range(n0 - 1, len(seq) - 1)])
-            big_probs = torch.softmax(big_logits.float(), -1).cpu()
-        # drafter's guesses at every position (teacher-forced on the big model's text)
-        with torch.no_grad():
-            from mesh.qwen3 import GPU_LOCK
-            with GPU_LOCK:
-                drafter.runner.reset("acc")
-                index = torch.tensor(seq, device=dev)
-                out = drafter.runner.forward("acc", 0, drafter.embed.index_select(0, index).to(drafter.dtype))
-                drafter.runner.reset("acc")
+            top = []
+            for i in range(n0 - 1, len(seq) - 1):
+                pr = torch.softmax(coord.logits(hid[i]).float(), -1)
+                v, ix = torch.topk(pr, 5)
+                top.append((ix.tolist(), v.tolist()))
+        answers.append({"prompt": prompt, "n0": n0, "seq": seq, "top": top, "gen_s": gen_s})
+        print(json.dumps({"prompt": prompt[:40], "tokens": len(seq) - n0,
+                          "big_tok_s": round((len(seq) - n0) / gen_s, 2)}), "|", repr(res.text[:80]), flush=True)
+    del coord, runner
+    gc.collect()
+    if dev == "mps":
+        torch.mps.empty_cache()
+    # ---- phase 2: the drafter reads the same text ---------------------------
+    drafter = Drafter(small, dev)
+    tot = {"n": 0, "exact": 0, "top2": 0, "top4": 0, "lookup_fired": 0, "lookup_right": 0,
+           "close": 0}
+    runs = []
+    per_prompt = []
+    for ans in answers:
+        seq, n0 = ans["seq"], ans["n0"]
+        with torch.no_grad(), GPU_LOCK:
+            drafter.runner.reset("acc")
+            index = torch.tensor(seq, device=dev)
+            out = drafter.runner.forward("acc", 0, drafter.embed.index_select(0, index).to(drafter.dtype))
+            drafter.runner.reset("acc")
             small_logits = drafter._logits(out[n0 - 1:len(seq) - 1]).float().cpu()
         p = {"n": 0, "exact": 0, "top2": 0, "top4": 0, "lookup_right": 0, "lookup_fired": 0, "close": 0}
         run = 0
@@ -94,7 +106,6 @@ def main(big: str, small: str) -> None:
             else:
                 runs.append(run)
                 run = 0
-            # copy-guess from the text so far
             prev = seq[:pos]
             key = prev[-3:]
             guess = None
@@ -105,17 +116,16 @@ def main(big: str, small: str) -> None:
             if guess is not None:
                 p["lookup_fired"] += 1
                 p["lookup_right"] += guess == want
-            probs = big_probs[j]
-            bt = torch.topk(probs, 3)
+            bix, bval = ans["top"][j]
             d = top4[0]
-            p["close"] += int(bool(hit or (d in bt.indices.tolist() and float(probs[d]) >= 0.5 * float(bt.values[0]))))
+            p["close"] += int(bool(hit or (d in bix[:3] and bval[bix.index(d)] >= 0.5 * bval[0])))
         runs.append(run)
         for k in tot:
             tot[k] += p[k]
-        per_prompt.append({"prompt": prompt[:40], "tokens": p["n"], "gen_tok_s": round(p["n"] / gen_s, 2),
+        per_prompt.append({"prompt": ans["prompt"][:40], "tokens": p["n"],
                            "exact": round(p["exact"] / p["n"], 3), "top2": round(p["top2"] / p["n"], 3),
                            "top4": round(p["top4"] / p["n"], 3), "close": round(p["close"] / p["n"], 3)})
-        print(json.dumps(per_prompt[-1]), "|", repr(res.text[:90]), flush=True)
+        print(json.dumps(per_prompt[-1]), flush=True)
 
     n = tot["n"]
     rate = {k: round(tot[k] / n, 3) for k in ("exact", "top2", "top4", "close")}
