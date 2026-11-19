@@ -1125,7 +1125,9 @@ export async function createEngine(shardUrl, opts = {}) {
   device.addEventListener('uncapturederror', (e) => {
     console.error('GPU error:', e.error.message);
   });
+  const lostInfo = { why: null };
   device.lost.then((info) => {
+    lostInfo.why = (info.reason || '') + ' ' + (info.message || '');
     console.error('GPU device lost:', info.reason, info.message);
     if (opts.onStatus) opts.onStatus('GPU device lost: ' + info.reason, 'bad');
   });
@@ -1593,6 +1595,8 @@ export async function createEngine(shardUrl, opts = {}) {
     manifest,
     dispose() { warm.on = false; try { device.destroy(); } catch (e) {} },
     get position() { return position; },
+    get lostWhy() { return lostInfo.why; },
+    isMoe: !!MOE,
     useSession,
     fork,
     // Keep the GPU clocked up between this device's turns: while `active()` and
@@ -1638,7 +1642,9 @@ export async function createEngine(shardUrl, opts = {}) {
     // n rows (input = n*H floats) from startPos; chunks of up to 8 rows, each
     // chunk one command encoder, one submit, one read-back.
     async forwardBatch(input, n, startPos) {
-      if (n === 1) {
+      // mixture of experts: one row per submit -- a batched MoE pass is long
+      // enough on an Intel iGPU to trip the Windows GPU watchdog (device lost)
+      if (n === 1 || MOE) {
         const out = new Float32Array(n * H);
         for (let r = 0; r < n; r++) {
           out.set(await this.forward(input.subarray(r * H, (r + 1) * H), startPos + r), r * H);
@@ -2959,7 +2965,17 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
               ? `${k}=${v.pick} (base ${v.base} ms -> ${v.best} ms, diff ${v.rel_diff})`
               : `${k}=${v.pick} (r4 ${v.r4} ms, r8 ${v.r8 ?? 'DISAGREES'} ms, diff ${v.rel_diff})`).join('; '));
           } catch (e) { reportDiag('matvec tune failed: ' + e.message); }
-          if (engine.kind === undefined && engine.forwardBatch) try {
+          if (engine.isMoe) try {
+            const Hh = engine.manifest.hidden, inp = new Float32Array(Hh);
+            for (let i = 0; i < Hh; i++) inp[i] = Math.sin(i * 0.013) * 0.7;
+            const ts = [];
+            for (let r = 0; r < 4; r++) { engine.reset(); const t = performance.now();
+              await engine.forward(inp, 0); ts.push(performance.now() - t); }
+            engine.reset();
+            reportDiag('moe forward 1 row through ' + engine.manifest.layers + ' layers: ' +
+                       ts.map((t) => t.toFixed(1)).join(', ') + ' ms');
+          } catch (e) { reportDiag('moe forward failed: ' + e.message + ' | lost: ' + engine.lostWhy); engine.reset(); }
+          if (engine.kind === undefined && engine.forwardBatch && !engine.isMoe) try {
             // batched vs per-row: same numbers? and what n rows cost vs 1
             const Hh = engine.manifest.hidden, inp = new Float32Array(8 * Hh);
             for (let i = 0; i < inp.length; i++) inp[i] = Math.sin(i * 0.013) * 0.7;
@@ -2978,7 +2994,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             engine.reset();
             reportDiag('batch bench ms: ' + [1, 2, 4, 8].map((n) => n + ' rows=' + ms[n].toFixed(1)).join(' ') +
                        `; batched vs per-row rel diff ${(d / m).toExponential(1)}`);
-          } catch (e) { reportDiag('batch bench failed: ' + e.message); engine.reset(); }
+          } catch (e) { reportDiag('batch bench failed: ' + e.message + ' | lost: ' + (engine.lostWhy || '')); engine.reset(); }
           if (engine.kind === undefined) try {
             const prof = await engine.profileKernels();
             reportDiag('kernel ms per dispatch: ' + Object.entries(prof)
