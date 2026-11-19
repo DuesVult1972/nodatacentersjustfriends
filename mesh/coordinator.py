@@ -560,7 +560,9 @@ class Coordinator:
         from .qwen3 import GPU_LOCK
 
         with GPU_LOCK:
-            return self._logits(hidden)
+            # back on the CPU before the lock is released: argmax/softmax on an
+            # MPS tensor from another thread crashed Metal (11-18, 4 chats at once)
+            return self._logits(hidden).cpu()
 
     def _logits(self, hidden: torch.Tensor) -> torch.Tensor:
         # Hidden states come back from the pipeline on the CPU; the LM head may

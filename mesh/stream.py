@@ -139,7 +139,7 @@ class _StageWorker:
                     out = runner.forward(self.session, item["pos"], item["x"])
                     if out.device.type == "mps":
                         torch.mps.synchronize()
-                    out = out.float()
+                    out = out.float().cpu()
                     self.busy_ms += (time.perf_counter() - t0) * 1000.0
                 self.ran += 1
                 self.out_q.put(dict(item, x=out))

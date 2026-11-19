@@ -1496,7 +1496,7 @@ class LocalStage:
             if out.device.type == "mps":      # GPU work is async: time it for real
                 __import__("torch").mps.synchronize()
             self.last_ms = (time.perf_counter() - begin) * 1000.0
-            out = out.float() if out.dtype != __import__("torch").float32 else out.clone()
+            out = out.float().cpu()      # off the GPU inside the lock (see Coordinator.logits)
         if x.shape[0] == 1:
             tl = self.__dict__.setdefault("timeline", [0, 0.0, 0.0])
             tl[0] += 1

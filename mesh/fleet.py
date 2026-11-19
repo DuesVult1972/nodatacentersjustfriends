@@ -478,6 +478,10 @@ class Fleet:
             device = "mps" if torch.backends.mps.is_available() else "cpu"
             dtype = mac_dtype(self.cfg, self.cfg.layers, device)
             ms = mac_ms_per_layer(self.model_path, self.cfg, device, dtype)
+            # the speed check times float16 layers; with --bits 4 the Mac runs Q4
+            # layers ~2.7x faster (11-18: check 8.9 ms, real 3.25 ms per 14B layer)
+            if os.environ.get("QWENMESH_MAC_MS"):
+                ms = float(os.environ["QWENMESH_MAC_MS"])
             cap = self.mac_max_layers or mac_layer_budget(self.cfg, dtype)
             self._mac_cache = (ms, min(cap, self.cfg.layers), dtype)
         return self._mac_cache
@@ -501,7 +505,8 @@ class Fleet:
         devices = devices_for(True)
         try:
             if self.objective == "throughput":
-                plan = plan_throughput(devices, self.cfg.layers, mac_ms, mac_cap)
+                plan = plan_throughput(devices, self.cfg.layers, mac_ms, mac_cap,
+                                       head_ms=float(os.environ.get("QWENMESH_HEAD_MS", "5")))
             else:
                 plan = plan_latency(devices, self.cfg.layers, mac_ms, mac_cap)
         except PlanError as exc:
