@@ -622,6 +622,136 @@ fn swiglu(@builtin(global_invocation_id) gid: vec3<u32>) {
   let u = e_b[gid.x];
   e_y[gid.x] = (g / (1.0 + exp(-g))) * u;
 }
+
+// ---- mixture of experts (Qwen3-MoE) ----------------------------------------
+// One token row at a time, all on the GPU (no read-back mid-slice):
+//   moe_route   router logits for every expert, softmax, top-k, (renormalise)
+//               -> sel_ids[k], sel_w[k]
+//   moe_q4      the 4-bit matvec of ONE chosen expert per workgroup row-block;
+//               workgroup y = slot, the expert id comes from sel_ids[slot]
+//   moe_swiglu  act[s] = silu(gate[s]) * up[s] for every slot
+//   moe_combine x = resid + sum_s sel_w[s] * down[s]
+struct MoeP { experts: u32, topk: u32, inter: u32, hidden: u32,
+              rows_per_e: u32, cols: u32, xstride: u32, norm: u32 };
+@group(0) @binding(0) var<storage, read> rt_w: array<f32>;
+@group(0) @binding(1) var<storage, read> rt_x: array<f32>;
+@group(0) @binding(2) var<storage, read_write> rt_sel: array<u32>;
+@group(0) @binding(3) var<uniform> mpr: MoeP;
+var<workgroup> rlog: array<f32, 256>;
+@compute @workgroup_size(256)
+fn moe_route(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let e = lid.x;
+  if (e < mpr.experts) {
+    var acc = 0.0;
+    let base = e * mpr.hidden;
+    for (var i = 0u; i < mpr.hidden; i = i + 1u) { acc = acc + rt_w[base + i] * rt_x[i]; }
+    rlog[e] = acc;
+  }
+  workgroupBarrier();
+  if (e == 0u) {
+    var mx = -3.0e38;
+    for (var j = 0u; j < mpr.experts; j = j + 1u) { mx = max(mx, rlog[j]); }
+    var tot = 0.0;
+    for (var j = 0u; j < mpr.experts; j = j + 1u) { rlog[j] = exp(rlog[j] - mx); tot = tot + rlog[j]; }
+    var picked = 0.0;
+    for (var s = 0u; s < mpr.topk; s = s + 1u) {
+      var best = 0u;
+      var bv = -1.0;
+      for (var j = 0u; j < mpr.experts; j = j + 1u) {
+        if (rlog[j] > bv) { bv = rlog[j]; best = j; }
+      }
+      rt_sel[s] = best;
+      rt_sel[mpr.topk + s] = bitcast<u32>(bv / tot);
+      picked = picked + bv / tot;
+      rlog[best] = -2.0;                  // taken
+    }
+    if (mpr.norm == 1u) {
+      for (var s = 0u; s < mpr.topk; s = s + 1u) {
+        rt_sel[mpr.topk + s] = bitcast<u32>(bitcast<f32>(rt_sel[mpr.topk + s]) / picked);
+      }
+    }
+  }
+}
+
+@group(0) @binding(0) var<storage, read> me_w: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read> me_s: array<f32>;
+@group(0) @binding(2) var<storage, read> me_x: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> me_y: array<f32>;
+@group(0) @binding(4) var<uniform> mpe: MoeP;
+@group(0) @binding(5) var<storage, read> me_sel: array<u32>;
+var<workgroup> mred: array<f32, 128>;
+fn q4dot_m(p: u32, a: vec4<f32>, b: vec4<f32>) -> f32 {
+  let lo = vec4<f32>(f32(p & 15u), f32((p >> 4u) & 15u), f32((p >> 8u) & 15u), f32((p >> 12u) & 15u)) - 8.0;
+  let hi = vec4<f32>(f32((p >> 16u) & 15u), f32((p >> 20u) & 15u), f32((p >> 24u) & 15u), f32((p >> 28u) & 15u)) - 8.0;
+  return dot(lo, a) + dot(hi, b);
+}
+@compute @workgroup_size(128)
+fn moe_q4(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  let r = lid.x / 32u;
+  let t = lid.x % 32u;
+  let slot = wg.y;
+  let row = wg.x * 4u + r;                // row within the expert
+  let e = me_sel[slot];
+  var acc = 0.0;
+  if (row < mpe.rows_per_e) {
+    let grow = e * mpe.rows_per_e + row;  // row in the layer's big matrix
+    let n32 = mpe.cols >> 5u;
+    let ngroups = mpe.cols >> 6u;
+    let wbase = grow * n32;
+    let sbase = grow * ngroups;
+    let xb = slot * (mpe.xstride >> 2u);  // this slot's input (0 = shared)
+    var j = t;
+    loop {
+      if (j >= n32) { break; }
+      let p = me_w[wbase + j];
+      let xi = xb + j * 8u;
+      let part = q4dot_m(p.x, me_x[xi], me_x[xi + 1u]) + q4dot_m(p.y, me_x[xi + 2u], me_x[xi + 3u])
+               + q4dot_m(p.z, me_x[xi + 4u], me_x[xi + 5u]) + q4dot_m(p.w, me_x[xi + 6u], me_x[xi + 7u]);
+      acc = acc + part * me_s[sbase + (j >> 1u)];
+      j = j + 32u;
+    }
+  }
+  mred[lid.x] = acc;
+  workgroupBarrier();
+  var stride = 16u;
+  loop {
+    if (stride == 0u) { break; }
+    if (t < stride) { mred[lid.x] = mred[lid.x] + mred[lid.x + stride]; }
+    workgroupBarrier();
+    stride = stride / 2u;
+  }
+  if (t == 0u && row < mpe.rows_per_e) { me_y[slot * mpe.rows_per_e + row] = mred[lid.x]; }
+}
+
+@group(0) @binding(0) var<storage, read> ms_gu: array<f32>;
+@group(0) @binding(1) var<storage, read_write> ms_act: array<f32>;
+@group(0) @binding(2) var<uniform> mps: MoeP;
+@compute @workgroup_size(128)
+fn moe_swiglu(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= mps.topk * mps.inter) { return; }
+  let s = i / mps.inter;
+  let j = i % mps.inter;
+  let g = ms_gu[s * 2u * mps.inter + j];
+  let u = ms_gu[s * 2u * mps.inter + mps.inter + j];
+  ms_act[i] = (g / (1.0 + exp(-g))) * u;
+}
+
+@group(0) @binding(0) var<storage, read> mc_res: array<f32>;
+@group(0) @binding(1) var<storage, read> mc_d: array<f32>;
+@group(0) @binding(2) var<storage, read> mc_sel: array<u32>;
+@group(0) @binding(3) var<storage, read_write> mc_out: array<f32>;
+@group(0) @binding(4) var<uniform> mpc: MoeP;
+@compute @workgroup_size(128)
+fn moe_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= mpc.hidden) { return; }
+  var acc = mc_res[i];
+  for (var s = 0u; s < mpc.topk; s = s + 1u) {
+    acc = acc + bitcast<f32>(mc_sel[mpc.topk + s]) * mc_d[s * mpc.hidden + i];
+  }
+  mc_out[i] = acc;
+}
 """
 
 ENGINE_JS = r"""
@@ -986,7 +1116,12 @@ export async function createEngine(shardUrl, opts = {}) {
   if (!adapter) throw new Error('no WebGPU adapter');
   const adapterInfo = adapter.info || {};
   const features = Array.from(adapter.features || []).sort();
-  const device = await adapter.requestDevice();
+  // ask for this GPU's real buffer limits: a mixture-of-experts layer keeps all
+  // its experts in one ~200 MB matrix (the default binding limit is 128 MB)
+  const lim = adapter.limits || {};
+  const device = await adapter.requestDevice({ requiredLimits: {
+    maxStorageBufferBindingSize: lim.maxStorageBufferBindingSize,
+    maxBufferSize: lim.maxBufferSize } });
   device.addEventListener('uncapturederror', (e) => {
     console.error('GPU error:', e.error.message);
   });
@@ -1048,6 +1183,10 @@ export async function createEngine(shardUrl, opts = {}) {
     pipe[name] = device.createComputePipeline({ layout: mvLayout,
                                                 compute: { module, entryPoint: name } });
   }
+  for (const name of ['moe_route', 'moe_q4', 'moe_swiglu', 'moe_combine']) {
+    pipe[name] = device.createComputePipeline({ layout: 'auto',
+                                                compute: { module, entryPoint: name } });
+  }
   // Batched kernels: one pipeline per row count (NR is a constant so the
   // per-row accumulators stay in registers), built on first use.
   const nrPipes = {};
@@ -1096,6 +1235,7 @@ export async function createEngine(shardUrl, opts = {}) {
     };
     const result = {};
     for (const [key, [src, dst, rows]] of Object.entries(mats)) {
+      if (!gpu.get(`${L}.${key}`)) continue;     // e.g. no dense gate/down in an MoE slice
       const want = await runOnce(ref, key, src, dst, rows, 1, true);
       let maxRef = 1e-6;
       for (let i = 0; i < rows; i++) maxRef = Math.max(maxRef, Math.abs(want[i]));
@@ -1144,6 +1284,10 @@ export async function createEngine(shardUrl, opts = {}) {
   const q = storage(QD * MAXB), k = storage(KVD * MAXB), v = storage(KVD * MAXB);
   const attn = storage(QD * MAXB), proj = storage(H * MAXB);
   const gate = storage(INTER * MAXB), up = storage(INTER * MAXB), act = storage(INTER * MAXB);
+  const MOE = manifest.moe || null;
+  const MI = MOE ? MOE.inter : 0, TOPK = MOE ? MOE.top_k : 0;
+  const moeGu = MOE ? storage(TOPK * 2 * MI) : null, moeAct = MOE ? storage(TOPK * MI) : null;
+  const moeD = MOE ? storage(TOPK * H) : null, moeSel = MOE ? storage(2 * TOPK) : null;
 
   // One KV cache PER LAYER. A single shared cache is subtly wrong: each layer
   // overwrites the previous layer's keys, which only happens to be harmless
@@ -1212,6 +1356,44 @@ export async function createEngine(shardUrl, opts = {}) {
     u[l].qRope = unif(); u[l].kRope = unif();
     u[l].kvk = unif(); u[l].kvv = unif();
     u[l].attn = unif(32);
+    if (MOE) for (const key of ['moeR', 'moeGU', 'moeDn', 'moeSw', 'moeC']) u[l][key] = unif(32);
+  }
+
+  // one token row of a mixture-of-experts feed-forward; *Off are byte offsets
+  // (a row of a batch); the router/top-k/experts/combine never leave the GPU
+  function moeMlp(pass, layer, hOff, resBuf, resOff, outBuf, outOff) {
+    const W = (k) => gpu.get(`${layer}.${k}`);
+    const P = (ub, rowsPerE, cols, xstride) => {
+      device.queue.writeBuffer(ub, 0, new Uint32Array([MOE.experts, TOPK, MI, H,
+        rowsPerE, cols, xstride, MOE.norm_topk ? 1 : 0]));
+      return ub;
+    };
+    const B = (pl, list) => device.createBindGroup({ layout: pl.getBindGroupLayout(0),
+      entries: list.map((r, i) => ({ binding: i, resource: r })) });
+    const U = u[layer];
+    const hv = { buffer: h, offset: hOff, size: H * 4 };
+    pass.setPipeline(pipe.moe_route);
+    pass.setBindGroup(0, B(pipe.moe_route, [{ buffer: W('router').w }, hv, { buffer: moeSel },
+                                             { buffer: P(U.moeR, 0, H, 0) }]));
+    pass.dispatchWorkgroups(1);
+    const egu = W('egu'), edn = W('edown');
+    pass.setPipeline(pipe.moe_q4);
+    pass.setBindGroup(0, B(pipe.moe_q4, [{ buffer: egu.w }, { buffer: egu.s }, hv,
+      { buffer: moeGu }, { buffer: P(U.moeGU, 2 * MI, H, 0) }, { buffer: moeSel }]));
+    pass.dispatchWorkgroups(Math.ceil(2 * MI / 4), TOPK);
+    pass.setPipeline(pipe.moe_swiglu);
+    pass.setBindGroup(0, B(pipe.moe_swiglu, [{ buffer: moeGu }, { buffer: moeAct },
+                                              { buffer: P(U.moeSw, 0, 0, 0) }]));
+    pass.dispatchWorkgroups(Math.ceil(TOPK * MI / 128));
+    pass.setPipeline(pipe.moe_q4);
+    pass.setBindGroup(0, B(pipe.moe_q4, [{ buffer: edn.w }, { buffer: edn.s }, { buffer: moeAct },
+      { buffer: moeD }, { buffer: P(U.moeDn, H, MI, MI) }, { buffer: moeSel }]));
+    pass.dispatchWorkgroups(Math.ceil(H / 4), TOPK);
+    pass.setPipeline(pipe.moe_combine);
+    pass.setBindGroup(0, B(pipe.moe_combine, [{ buffer: resBuf, offset: resOff, size: H * 4 },
+      { buffer: moeD }, { buffer: moeSel }, { buffer: outBuf, offset: outOff, size: H * 4 },
+      { buffer: P(U.moeC, 0, 0, 0) }]));
+    pass.dispatchWorkgroups(Math.ceil(H / 128));
   }
 
   function matvec(layer, key, src, dst, nr = 0) {
@@ -1309,6 +1491,7 @@ export async function createEngine(shardUrl, opts = {}) {
     pass.setPipeline(pipe.rmsnorm);
     pass.setBindGroup(0, bindRms(layer, 'post_norm', tmp, h));
     pass.dispatchWorkgroups(1);
+    if (MOE) { moeMlp(pass, layer, 0, tmp, 0, x, 0); pass.end(); return; }
     mvDispatch(pass, layer, 'gate', h, gate, INTER);
     mvDispatch(pass, layer, 'up', h, up, INTER);
     pass.setPipeline(pipe.swiglu);
@@ -1357,6 +1540,10 @@ export async function createEngine(shardUrl, opts = {}) {
     pass.setPipeline(pipe.rmsnorm_nr);
     pass.setBindGroup(0, bindNorm('post_norm', tmp, h));
     pass.dispatchWorkgroups(n);
+    if (MOE) {                              // experts differ per row: one row at a time
+      for (let r = 0; r < n; r++) moeMlp(pass, layer, r * H * 4, tmp, r * H * 4, x, r * H * 4);
+      pass.end(); return;
+    }
     mvDispatch(pass, layer, 'gate', h, gate, INTER, n);
     mvDispatch(pass, layer, 'up', h, up, INTER, n);
     pass.setPipeline(pipe.swiglu);
@@ -2157,6 +2344,7 @@ export async function createCpuEngine(shardUrl, opts = {}) {
     } else if (t.quant === 'int4') {
       const p4 = new Uint8Array(u8.buffer, u8.byteOffset + wo, t.rows * t.cols / 2);
       const sc = f32(u8, t.scale_offset - base, t.rows * t.cols / 64);
+      if (name === 'egu' || name === 'edown') { W.set(t.key, { p4, s: sc, rows: t.rows, cols: t.cols }); return; }
       if (gl) W.set(t.key, { g: gl.upload4(p4, sc, t.rows, t.cols), rows: t.rows, cols: t.cols });
       else W.set(t.key, { p4, s: sc, rows: t.rows, cols: t.cols });
     } else {
@@ -2256,11 +2444,48 @@ export async function createCpuEngine(shardUrl, opts = {}) {
     mv(l, 'o', attn, proj);
     for (let i = 0; i < H; i++) tmp[i] = x[i] + proj[i];
     cpuRms(tmp, W.get(`${l}.post_norm`).w, H, manifest.eps, h);
+    if (manifest.moe) { cpuMoe(l); return; }
     if (W.has(`${l}.gu`)) mv(l, 'gu', h, gu);
     else { mv(l, 'gate', h, gate); mv(l, 'up', h, up); }
     for (let i = 0; i < INTER; i++) { const g = gate[i]; gate[i] = (g / (1 + Math.exp(-g))) * up[i]; }
     mv(l, 'down', gate, proj);
     for (let i = 0; i < H; i++) x[i] = tmp[i] + proj[i];
+  }
+  // mixture of experts: router -> top-k -> the chosen experts' SwiGLU, weighted
+  const MOE = manifest.moe;
+  const mGu = MOE ? new Float32Array(2 * MOE.inter) : null;
+  const mAct = MOE ? new Float32Array(MOE.inter) : null;
+  const mD = new Float32Array(H), logits = MOE ? new Float32Array(MOE.experts) : null;
+  function cpuMoe(l) {
+    const E = MOE.experts, MI = MOE.inter, R = W.get(`${l}.router`).w;
+    const egu = W.get(`${l}.egu`), edn = W.get(`${l}.edown`);
+    let mx = -3.4e38;
+    for (let e = 0; e < E; e++) {
+      let a = 0; const b = e * H;
+      for (let i = 0; i < H; i++) a += R[b + i] * h[i];
+      logits[e] = a; if (a > mx) mx = a;
+    }
+    let tot = 0;
+    for (let e = 0; e < E; e++) { logits[e] = Math.exp(logits[e] - mx); tot += logits[e]; }
+    const ids = [], ws = [];
+    for (let s2 = 0; s2 < MOE.top_k; s2++) {
+      let best = 0, bv = -1;
+      for (let e = 0; e < E; e++) if (logits[e] > bv) { bv = logits[e]; best = e; }
+      ids.push(best); ws.push(bv / tot); logits[best] = -2;
+    }
+    if (MOE.norm_topk) { const sw = ws.reduce((a, b) => a + b, 0); for (let i = 0; i < ws.length; i++) ws[i] /= sw; }
+    for (let i = 0; i < H; i++) x[i] = tmp[i];
+    for (let s2 = 0; s2 < ids.length; s2++) {
+      const e = ids[s2];
+      const r0 = e * 2 * MI;
+      cpuMatvecQ4(egu.p4.subarray(r0 * H / 2, (r0 + 2 * MI) * H / 2),
+                  egu.s.subarray(r0 * H / 64, (r0 + 2 * MI) * H / 64), 2 * MI, H, h, mGu);
+      for (let i = 0; i < MI; i++) { const g = mGu[i]; mAct[i] = (g / (1 + Math.exp(-g))) * mGu[MI + i]; }
+      const d0 = e * H;
+      cpuMatvecQ4(edn.p4.subarray(d0 * MI / 2, (d0 + H) * MI / 2),
+                  edn.s.subarray(d0 * MI / 64, (d0 + H) * MI / 64), H, MI, mAct, mD);
+      for (let i = 0; i < H; i++) x[i] += ws[s2] * mD[i];
+    }
   }
   const timing = { n: 0, encode: 0, wait: 0 };
   return {

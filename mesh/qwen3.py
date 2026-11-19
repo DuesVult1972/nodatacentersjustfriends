@@ -118,6 +118,29 @@ class ShardReader:
                 return base
         return None
 
+    def q4_codes(self, name: str):
+        """(codes int8 [rows, cols] in -8..7, scale float32 [rows, cols/group], group)
+        straight from a compressed-tensors int4 checkpoint, or None."""
+        from safetensors import safe_open
+
+        base = self._ct_base(name)
+        if base is None:
+            return None
+        parts = {}
+        for key in ("weight_packed", "weight_scale", "weight_shape"):
+            nm = f"{base}.{key}"
+            if nm in self.mapping:
+                with safe_open(str(self.root / self.mapping[nm]), framework="pt", device="cpu") as f:
+                    parts[key] = f.get_tensor(nm)
+        packed = parts["weight_packed"]
+        shifts = torch.arange(0, 32, 4, dtype=torch.int32)
+        codes = (((packed.unsqueeze(-1) >> shifts) & 0xF).reshape(packed.shape[0], -1) - 8).to(torch.int8)
+        if "weight_shape" in parts:
+            rows, cols = (int(v) for v in parts["weight_shape"].tolist())
+            codes = codes[:rows, :cols]
+        scale = parts["weight_scale"].float()
+        return codes, scale, codes.shape[1] // scale.shape[1]
+
     def _dequant_ct(self, base: str) -> torch.Tensor:
         """compressed-tensors int4, symmetric, per-group scales (e.g. the 30B-A3B
         2507 AWQ export): weight_packed [out, in/8] int32, 8 values per int32,

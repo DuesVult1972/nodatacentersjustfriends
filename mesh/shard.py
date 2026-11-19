@@ -31,6 +31,33 @@ LAYER_TENSORS = ("q", "k", "v", "o", "gate", "up", "down",
                  "in_norm", "post_norm", "q_norm", "k_norm")
 
 
+# mixture-of-experts layers: the 128 experts of a layer travel as two big int4
+# matrices -- "egu" = every expert's gate rows then up rows ([E*2*I, H]) and
+# "edown" = every expert's down rows ([E*H, I]) -- plus the router as f32 [E, H].
+MOE_LAYER_TENSORS = ("q", "k", "v", "o", "router", "egu", "edown",
+                     "in_norm", "post_norm", "q_norm", "k_norm")
+
+
+def pack_q4_codes(codes: np.ndarray, scale: np.ndarray, group: int) -> tuple[np.ndarray, np.ndarray]:
+    """Checkpoint int4 codes (-8..7) + scales per `group` -> our Q4 layout (group 64)
+    with no re-rounding: a scale per 128 becomes the same scale for both halves."""
+    if group % Q4_GROUP:
+        raise ValueError(f"group {group} is not a multiple of {Q4_GROUP}")
+    u = (codes.astype(np.int16) + 8).astype(np.uint8)
+    packed = (u[:, 0::2] | (u[:, 1::2] << 4)).astype(np.uint8)
+    return packed, np.repeat(scale.astype(np.float32), group // Q4_GROUP, axis=1)
+
+
+def q4_of(reader, name: str):
+    """(packed, scales) for one projection: exact copy when the checkpoint is int4
+    already, else quantised here."""
+    direct = reader.q4_codes(name) if hasattr(reader, "q4_codes") else None
+    if direct is not None:
+        codes, scale, group = direct
+        return pack_q4_codes(codes.numpy(), scale.numpy(), group)
+    return quantize_q4(reader.get(name).numpy())
+
+
 def tensor_names(layer: int) -> dict[str, str]:
     p = f"model.layers.{layer}."
     a = p + "self_attn."
@@ -127,12 +154,43 @@ def build_shard(model_dir: str | Path, start: int, end: int,
         blobs.append(data)
         offset += len(data)
 
+    def add_q4(key: str, packed: np.ndarray, scales: np.ndarray, rows: int, cols: int) -> None:
+        nonlocal offset
+        data = packed.tobytes() + scales.tobytes()
+        tensors.append({"key": key, "rows": rows, "cols": cols, "quant": "int4",
+                        "group": Q4_GROUP, "weight_offset": offset,
+                        "scale_offset": offset + packed.nbytes, "nbytes": len(data),
+                        "scale_bytes": scales.nbytes})
+        blobs.append(data)
+        offset += len(data)
+
     for layer in range(start, end):
         names = tensor_names(layer)
+        if cfg.experts and bits == 4:
+            m = f"model.layers.{layer}.mlp."
+            for key in MOE_LAYER_TENSORS:
+                if key in ("q", "k", "v", "o"):
+                    pk, sc = q4_of(reader, names[key])
+                    add_q4(f"{layer}.{key}", pk, sc, pk.shape[0], pk.shape[1] * 2)
+                elif key == "router":
+                    add(f"{layer}.router", reader.get(m + "gate.weight").numpy(), quant=False)
+                elif key in ("egu", "edown"):
+                    parts = ("gate", "up") if key == "egu" else ("down",)
+                    pks, scs = [], []
+                    for e in range(cfg.experts):
+                        for nm in parts:
+                            pk, sc = q4_of(reader, f"{m}experts.{e}.{nm}_proj.weight")
+                            pks.append(pk)
+                            scs.append(sc)
+                    pk, sc = np.concatenate(pks), np.concatenate(scs)
+                    add_q4(f"{layer}.{key}", pk, sc, pk.shape[0], pk.shape[1] * 2)
+                    del pks, scs, pk, sc
+                else:
+                    add(f"{layer}.{key}", reader.get(names[key]).numpy(), quant=False)
+            continue
         for key in LAYER_TENSORS:
             value = reader.get(names[key]).numpy()
             add(f"{layer}.{key}", value, quant=key in PROJ_KEYS)
-        tensors[-len(LAYER_TENSORS):][0]  # no-op, keeps ordering explicit
 
     if include_edges:
         embed = reader.get("model.embed_tokens.weight").numpy()
@@ -152,6 +210,9 @@ def build_shard(model_dir: str | Path, start: int, end: int,
         "kv_heads": cfg.kv_heads,
         "head_dim": cfg.head_dim,
         "intermediate": cfg.intermediate,
+        "moe": ({"experts": cfg.experts, "top_k": cfg.experts_per_tok,
+                 "inter": cfg.moe_intermediate, "norm_topk": cfg.norm_topk}
+                if cfg.experts else None),
         "vocab": cfg.vocab,
         "eps": cfg.eps,
         "rope_theta": cfg.rope_theta,
@@ -201,11 +262,20 @@ def _save_bounded(cache_dir: Path, meta: Path, blob_path: Path, manifest: dict,
     cap = float(os.environ.get("QWENMESH_SHARD_CACHE_GB", "3")) * 1e9
     if len(blob) > cap or shutil.disk_usage(cache_dir).free - len(blob) < 2e9:
         return
-    bins = sorted(cache_dir.glob("*.bin"), key=lambda p: p.stat().st_mtime)
-    total = sum(p.stat().st_size for p in bins)
+    # several layer requests run at once and evict side by side: a file another
+    # request already removed is simply gone (it used to crash the request)
+    bins = []
+    for p in cache_dir.glob("*.bin"):
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        bins.append((st.st_mtime, st.st_size, p))
+    bins.sort()
+    total = sum(size for _, size, _ in bins)
     while bins and total + len(blob) > cap:
-        old = bins.pop(0)
-        total -= old.stat().st_size
+        _, size, old = bins.pop(0)
+        total -= size
         for path in (old, old.with_name(old.name[:-4] + ".json")):
             try:
                 path.unlink()

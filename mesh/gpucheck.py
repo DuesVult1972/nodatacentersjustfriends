@@ -40,6 +40,10 @@ def dequantized_blocks(model_dir: str, start: int, end: int,
     from .qwen3 import ShardReader
 
     reader = ShardReader(model_dir)
+    from .qwen3 import load_config
+    cfg, _ = load_config(model_dir)
+    if cfg.experts:
+        return _moe_blocks(reader, cfg, start, end, dtype, device, bits, q4mac)
     blocks = []
     for offset, layer in enumerate(range(start, end)):
         block = {}
@@ -92,6 +96,35 @@ def dequantized_blocks(model_dir: str, start: int, end: int,
             else:
                 block[key] = torch.from_numpy(original.astype(np.float32).copy()).to(
                     device=device, dtype=dtype)
+        blocks.append(block)
+    return blocks
+
+
+def _moe_blocks(reader, cfg, start, end, dtype, device, bits, q4mac) -> list[dict]:
+    """Mixture-of-experts layers with exactly the 4-bit values the devices get
+    (shard.q4_of: copied from an int4 checkpoint, else quantised the same way).
+    q4mac: each expert matrix stays packed (Int4Weight) -- 128 experts per layer
+    would not fit in float16."""
+    from .qwen3 import Int4Weight
+    from .shard import dequantize_q4, q4_of
+
+    def proj(name):
+        packed, scale = q4_of(reader, name)
+        if q4mac:
+            return Int4Weight(torch.from_numpy(packed), torch.from_numpy(scale), device)
+        deq = dequantize_q4(packed, scale)
+        return torch.from_numpy(np.ascontiguousarray(deq.T)).to(device=device, dtype=dtype)
+
+    blocks = []
+    for layer in range(start, end):
+        p = f"model.layers.{layer}."
+        block = {k: proj(p + f"self_attn.{k}_proj.weight") for k in ("q", "k", "v", "o")}
+        for key, name in (("in_norm", "input_layernorm"), ("post_norm", "post_attention_layernorm"),
+                          ("q_norm", "self_attn.q_norm"), ("k_norm", "self_attn.k_norm")):
+            block[key] = reader.get(p + name + ".weight").to(device=device, dtype=dtype)
+        block["router"] = reader.get(p + "mlp.gate.weight").t().contiguous().to(device=device, dtype=dtype)
+        block["experts"] = [tuple(proj(f"{p}mlp.experts.{e}.{nm}_proj.weight")
+                                  for nm in ("gate", "up", "down")) for e in range(cfg.experts)]
         blocks.append(block)
     return blocks
 
