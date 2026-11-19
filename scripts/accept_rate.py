@@ -115,7 +115,7 @@ def main(big: str, small: str) -> None:
         per_prompt.append({"prompt": prompt[:40], "tokens": p["n"], "gen_tok_s": round(p["n"] / gen_s, 2),
                            "exact": round(p["exact"] / p["n"], 3), "top2": round(p["top2"] / p["n"], 3),
                            "top4": round(p["top4"] / p["n"], 3), "close": round(p["close"] / p["n"], 3)})
-        print(json.dumps(per_prompt[-1]), flush=True)
+        print(json.dumps(per_prompt[-1]), "|", repr(res.text[:90]), flush=True)
 
     n = tot["n"]
     rate = {k: round(tot[k] / n, 3) for k in ("exact", "top2", "top4", "close")}
