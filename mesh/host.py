@@ -547,6 +547,13 @@ document.getElementById('go').onclick=async()=>{
                 if not isinstance(prompt, str) or not prompt.strip():
                     raise ValueError("prompt required")
                 max_tokens = min(int(payload.get("max_tokens", 96)), 512)
+                mode = payload.get("mode", "plain")
+                opts = {"window": int(payload.get("window", 6)),
+                        "lookup": bool(payload.get("lookup", True)),
+                        "close_enough": bool(payload.get("close_enough", False)),
+                        "wan_ms": float(payload.get("wan_ms", 0) or 0),
+                        "depth": int(payload.get("depth", 2)),
+                        "draft_noise": float(payload.get("draft_noise", 0) or 0)}
             except (ValueError, json.JSONDecodeError) as exc:
                 self._send(400, json.dumps({"error": str(exc)}).encode(),
                            "application/json")
@@ -581,13 +588,23 @@ document.getElementById('go').onclick=async()=>{
                             st.timeline = [0, 0.0, 0.0]
                             st.page_split = [0.0, 0.0]
                     t_chat = __import__("time").perf_counter()
+                    WAN["ms"] = opts["wan_ms"]
+                    if mode == "stream":
+                        out = _run_stream(state, coordinator, prompt, max_tokens, opts, emit)
+                        print(json.dumps({"event": "stream_done", "prompt": prompt[:60],
+                                          **{k: v for k, v in out.items() if k != "tokens"},
+                                          "token_ids": out["tokens"][out["prompt_tokens"]:]}),
+                              flush=True)
+                        WAN["ms"] = 0.0
+                        return
                     result = coordinator.generate(prompt, max_tokens=max_tokens,
                                                   temperature=0.0, on_token=emit)
+                    WAN["ms"] = 0.0
                     timing = _token_timing(result)
                     produced["wall_s"] = round(__import__("time").perf_counter() - t_chat, 2)
                     produced["in_flight"] = (state.chat_slots._initial_value
                                              - state.chat_slots._value)
-                    print(json.dumps({"event": "chat_done", **produced,
+                    print(json.dumps({"event": "chat_done", **produced, "token_ids": result.tokens[result.prompt_tokens:],
                                       "prompt_tokens": result.prompt_tokens,
                                       "generated": len(result.tokens) - result.prompt_tokens,
                                       "text": result.text[:80],
@@ -613,6 +630,25 @@ document.getElementById('go').onclick=async()=>{
             return
 
     return Handler
+
+
+_DRAFT_LOCK = threading.Lock()
+
+
+def _run_stream(state, coordinator, prompt, max_tokens, opts, emit):
+    """Assembly-line generation (mesh/stream.py) with the Mac's small drafter."""
+    import os
+
+    from .stream import Drafter, generate_stream
+
+    with _DRAFT_LOCK:
+        if getattr(state, "drafter", None) is None and os.environ.get("QWENMESH_DRAFT"):
+            state.drafter = Drafter(os.environ["QWENMESH_DRAFT"])
+            print(json.dumps({"event": "drafter_ready", "model": os.environ["QWENMESH_DRAFT"]}),
+                  flush=True)
+    ids = coordinator.chat_ids(prompt)
+    return generate_stream(coordinator, getattr(state, "drafter", None), ids,
+                           max_tokens=max_tokens, on_token=emit, **opts)
 
 
 def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
@@ -1178,6 +1214,9 @@ def load_workers(state, names, ranges, token, model_id) -> list[str]:
     return failed
 
 
+WAN = {"ms": 0.0}      # added one-way delay per network leg (internet emulation)
+
+
 class WSStage:
     """One remote browser worker, driven over its WebSocket connection.
 
@@ -1281,6 +1320,7 @@ class WSStage:
                               "id": reply.get("id"), "op": reply.get("op"),
                               "bytes": len(payload)}), flush=True)
             self._pending[reply.get("id")] = (reply, payload)
+            self.__dict__.setdefault("_arrived", {})[reply.get("id")] = __import__("time").perf_counter()
             event = self._events.get(reply.get("id"))
             if event is not None:
                 event.set()
@@ -1331,9 +1371,64 @@ class WSStage:
                 raise RuntimeError(f"{self.name}: {reply.get('error')}")
             return reply, payload
 
+    # -- pipelined use (mesh/stream.py): send now, collect the reply later ----
+    def submit(self, session: str, start: int, x) -> int:
+        """Sends one forward request without waiting; returns its id."""
+        import time as _t
+
+        from .protocol import send_frame
+
+        if self._closed:
+            raise ConnectionError(f"{self.name} is reconnecting")
+        self._ensure_reader()
+        rows, hidden = x.shape
+        frame = {"op": "forward", "session": session, "start_pos": int(start),
+                 "n": int(rows), "hidden": int(hidden), "wire": "f16"}
+        payload = x.detach().cpu().numpy().astype("<f2").tobytes()
+        with self._lock:                  # ids and frames in order
+            self._id += 1
+            rid = self._id
+            self._events[rid] = threading.Event()
+            self.last_seen = _t.time()
+            with self.send_lock:
+                send_frame(self.conn.sock, dict(frame, id=rid), payload)
+        self.__dict__.setdefault("_shape", {})[rid] = (rows, hidden)
+        return rid
+
+    def collect(self, rid: int, timeout: float = 60.0):
+        """Waits for a submitted request: (output tensor, device ms, arrival time)."""
+        import time as _t
+
+        import numpy as np
+
+        event = self._events.get(rid)
+        deadline = _t.time() + timeout
+        while event is not None and not event.wait(0.5):
+            if self._closed or _t.time() > deadline:
+                self._events.pop(rid, None)
+                if not self._closed:
+                    threading.Thread(target=self._lost, args=("no answer",), daemon=True).start()
+                raise ConnectionError(f"{self.name} did not answer request {rid}")
+        self._events.pop(rid, None)
+        if rid not in self._pending:
+            raise ConnectionError(f"{self.name} disconnected mid-request")
+        reply, blob = self._pending.pop(rid)
+        arrived = self.__dict__.get("_arrived", {}).pop(rid, _t.perf_counter())
+        rows, hidden = self._shape.pop(rid)
+        if not reply.get("ok", True):
+            raise RuntimeError(f"{self.name}: {reply.get('error')}")
+        out = np.frombuffer(blob, dtype="<f2" if reply.get("wire") == "f16" else "<f4").astype("<f4")
+        if out.size != rows * hidden:
+            raise RuntimeError(f"{self.name}: expected {rows*hidden} values, got {out.size}")
+        self.last_ms = float(reply.get("ms", 0.0))
+        return (__import__("torch").from_numpy(out.reshape(rows, hidden).copy()),
+                self.last_ms, arrived)
+
     def forward(self, session: str, start: int, x):
         import numpy as np
 
+        if WAN["ms"]:                     # internet emulation: request leg
+            __import__("time").sleep(WAN["ms"] / 1000.0)
         rows, hidden = x.shape
         # float16 on the wire: half the bytes per hop (devices answer in kind)
         frame = {"op": "forward", "session": session, "start_pos": int(start),
@@ -1361,6 +1456,8 @@ class WSStage:
         out = np.frombuffer(blob, dtype="<f2" if reply.get("wire") == "f16" else "<f4").astype("<f4")
         if out.size != rows * hidden:
             raise RuntimeError(f"{self.name}: expected {rows*hidden} values, got {out.size}")
+        if WAN["ms"]:                     # reply leg
+            __import__("time").sleep(WAN["ms"] / 1000.0)
         return __import__("torch").from_numpy(out.reshape(rows, hidden).copy())
 
     def reset(self, session: str) -> None:

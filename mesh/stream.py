@@ -1,0 +1,382 @@
+"""Streaming speculative decoding ("assembly line"), 2026-11-18.
+
+One prompt keeps every stage of the chain working at once: the Mac drafts the
+next words with a small model of the same family and feeds them into the chain
+without waiting for answers. Each stage passes its output straight to the next
+stage's queue; device stages keep up to `depth` requests in flight, so a device
+already holds its next input when it finishes (no idle hop). At the end of the
+chain the big model's choice for each position is compared with what was fed:
+
+  * match            -> the word is committed; nothing is sent back
+  * miss             -> the big model's word is committed, every in-flight item
+                        is dropped (epoch bump) and the chain refills from it
+
+Correctness (greedy, exact mode): every committed word is the big model's own
+argmax given the committed prefix, so the text is identical to plain decoding.
+KV caches: browser stages write KV by position, so a dropped word's entries are
+overwritten by the corrected word before anything later reads them (each stage
+runs items in order). The Mac's BlockRunner appends, so the first item of a new
+epoch carries `truncate_to` and the Mac stage rewinds before running it.
+
+Options (all off = exact):
+  window       words in flight ahead of the last verified one
+  lookup       copy-guessing: when the last 3 words appeared before (prompt or
+               answer), propose what followed them (free, no model)
+  close_enough lossy: accept a fed word if the big model ranks it in its top
+               `close_k` and its probability is >= `close_ratio` x the top one
+  wan_ms       added one-way delay per network leg (internet emulation)
+"""
+from __future__ import annotations
+
+import collections
+import queue
+import threading
+import time
+
+import torch
+
+from .qwen3 import GPU_LOCK
+
+_STOP = object()
+
+
+class Drafter:
+    """A small model of the same family on the Mac (e.g. Qwen3-0.6B)."""
+
+    def __init__(self, model_dir: str, device: str | None = None):
+        from .qwen3 import load_edges
+        from .gpucheck import dequantized_blocks
+        from .qwen3 import BlockRunner, load_config
+
+        if device is None:
+            device = "mps" if torch.backends.mps.is_available() else "cpu"
+        cfg, _ = load_config(model_dir)
+        dtype = torch.float16 if device == "mps" else torch.float32
+        with GPU_LOCK:
+            blocks = dequantized_blocks(model_dir, 0, cfg.layers, dtype=dtype, device=device)
+            self.runner = BlockRunner(cfg, blocks, 0, device=device, dtype=dtype,
+                                      max_sessions=4)
+            self.embed, self.norm, self.head = load_edges(model_dir, cfg, dtype=dtype,
+                                                          device=device)
+        self.cfg = cfg
+        self.device = device
+        self.dtype = dtype
+        self.steps = 0
+
+    def _logits(self, hidden):
+        x = hidden.float()
+        normed = (x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.cfg.eps)) \
+            * self.norm.float()
+        return torch.nn.functional.linear(normed, self.head.float())
+
+    def feed(self, session: str, start: int, tokens: list[int]) -> torch.Tensor:
+        """Runs `tokens` at positions start.. and returns the last row's logits."""
+        with GPU_LOCK:
+            have = self.runner.session_positions(session)
+            if have > start:
+                self.runner.truncate(session, start)
+            index = torch.tensor(tokens, device=self.device)
+            hidden = self.embed.index_select(0, index).to(self.dtype)
+            out = self.runner.forward(session, start, hidden)
+            self.steps += len(tokens)
+            return self._logits(out[-1]).cpu()
+
+    def reset(self, session: str) -> None:
+        with GPU_LOCK:
+            self.runner.reset(session)
+
+
+class _StageWorker:
+    """Runs one stage: items in order, output to the next worker's queue."""
+
+    def __init__(self, stage, session: str, out_q: queue.Queue, state: dict,
+                 depth: int = 2, wan_ms: float = 0.0):
+        self.stage = stage
+        self.session = session
+        self.in_q: queue.Queue = queue.Queue()
+        self.out_q = out_q
+        self.state = state                    # shared: {"epoch": int}
+        self.depth = max(1, depth)
+        self.wan = wan_ms / 1000.0
+        self.busy_ms = 0.0
+        self.ran = 0
+        self.skipped = 0
+        self.remote = hasattr(stage, "submit")
+        self.threads = []
+        if self.remote:
+            self.slots = threading.Semaphore(self.depth)
+            self.outstanding: queue.Queue = queue.Queue()
+            self.threads = [threading.Thread(target=self._send_loop, daemon=True),
+                            threading.Thread(target=self._recv_loop, daemon=True)]
+        else:
+            self.threads = [threading.Thread(target=self._local_loop, daemon=True)]
+        for t in self.threads:
+            t.start()
+
+    def stop(self) -> None:
+        self.in_q.put(_STOP)
+
+    def _stale(self, item) -> bool:
+        return item["epoch"] != self.state["epoch"]
+
+    # -- the Mac's own layers (in-process) -----------------------------------
+    def _local_loop(self) -> None:
+        runner = self.stage.runner
+        while True:
+            item = self.in_q.get()
+            if item is _STOP:
+                self.out_q.put(_STOP)
+                return
+            if self._stale(item):
+                self.skipped += 1
+                continue
+            try:
+                with GPU_LOCK:
+                    keep = item.get("truncate_to")
+                    if keep is not None and runner.session_positions(self.session) > keep:
+                        runner.truncate(self.session, keep)
+                    t0 = time.perf_counter()
+                    out = runner.forward(self.session, item["pos"], item["x"])
+                    if out.device.type == "mps":
+                        torch.mps.synchronize()
+                    out = out.float()
+                    self.busy_ms += (time.perf_counter() - t0) * 1000.0
+                self.ran += 1
+                self.out_q.put(dict(item, x=out))
+            except Exception as exc:  # noqa: BLE001 - surface to the coordinator
+                self.out_q.put({"error": f"{self.stage.name}: {exc}", "epoch": item["epoch"]})
+
+    # -- a browser device: up to `depth` requests in flight ------------------
+    def _send_loop(self) -> None:
+        while True:
+            item = self.in_q.get()
+            if item is _STOP:
+                self.outstanding.put(_STOP)
+                return
+            if self._stale(item):
+                self.skipped += 1
+                continue
+            self.slots.acquire()
+            if self.wan:                       # request leg of an internet hop
+                due = item["t_in"] + self.wan
+                wait = due - time.perf_counter()
+                if wait > 0:
+                    time.sleep(wait)
+            try:
+                rid = self.stage.submit(self.session, item["pos"], item["x"])
+                self.outstanding.put((rid, item))
+            except Exception as exc:  # noqa: BLE001
+                self.slots.release()
+                self.out_q.put({"error": f"{self.stage.name}: {exc}", "epoch": item["epoch"]})
+
+    def _recv_loop(self) -> None:
+        while True:
+            entry = self.outstanding.get()
+            if entry is _STOP:
+                self.out_q.put(_STOP)
+                return
+            rid, item = entry
+            try:
+                out, ms, arrived = self.stage.collect(rid)
+                self.busy_ms += ms
+                self.ran += 1
+                if self.wan:                   # reply leg: due one delay after it arrived
+                    wait = arrived + self.wan - time.perf_counter()
+                    if wait > 0:
+                        time.sleep(wait)
+                self.out_q.put(dict(item, x=out, t_in=time.perf_counter()))
+            except Exception as exc:  # noqa: BLE001
+                self.out_q.put({"error": f"{self.stage.name}: {exc}", "epoch": item["epoch"]})
+            finally:
+                self.slots.release()
+
+
+def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: int = 96,
+                    window: int = 6, lookup: bool = True, close_enough: bool = False,
+                    close_k: int = 3, close_ratio: float = 0.5, wan_ms: float = 0.0,
+                    depth: int = 2, on_token=None, draft_noise: float = 0.0) -> dict:
+    """Greedy generation with the assembly line. Returns text + statistics."""
+    from .coordinator import StreamText, session_id
+
+    pipeline = coord.pipeline
+    stages = pipeline.stages
+    session = session_id()
+    dsession = session + "-d"
+    tokens = list(ids)
+    n_prompt = len(ids)
+    eos = coord.eos_ids
+
+    # ---- prompt: the existing path (chunked through the chain) -------------
+    t0 = time.perf_counter()
+    hidden = coord._forward(session, 0, list(ids), [], [])
+    first = int(torch.argmax(coord.logits(hidden[-1])).item())
+    prefill_ms = (time.perf_counter() - t0) * 1000.0
+    if drafter is not None:
+        dlogits = drafter.feed(dsession, 0, list(ids))
+
+    state = {"epoch": 0}
+    results: queue.Queue = queue.Queue()
+    workers: list[_StageWorker] = []
+    nxt = results
+    for st in reversed(stages):
+        w = _StageWorker(st, session, nxt, state, depth=depth, wan_ms=wan_ms)
+        workers.insert(0, w)
+        nxt = w.in_q
+    head = workers[0]
+
+    stream = StreamText(coord.tokenizer)
+    stats = collections.Counter()
+    fed: dict[int, int] = {}                  # position -> token fed this epoch
+    pos_next = n_prompt                       # next position to feed
+
+    def commit(tok: int) -> bool:
+        tokens.append(tok)
+        stats["committed"] += 1
+        if on_token is not None:
+            on_token(tok, stream.push(tok))
+        return tok in eos or stats["committed"] >= max_tokens
+
+    def embed(tok: int):
+        with GPU_LOCK:
+            return coord.embed[tok].reshape(1, -1).to(coord.dtype).float().cpu()
+
+    def feed(tok: int, truncate_to=None) -> None:
+        nonlocal pos_next
+        item = {"epoch": state["epoch"], "pos": pos_next, "x": embed(tok),
+                "t_in": time.perf_counter(), "token": tok}
+        if truncate_to is not None:
+            item["truncate_to"] = truncate_to
+        fed[pos_next] = tok
+        pos_next += 1
+        stats["fed"] += 1
+        head.in_q.put(item)
+
+    def lookup_guess() -> int | None:
+        """Copy-guessing: last 3 words seen before -> the word that followed."""
+        seq = tokens + [fed[p] for p in range(len(tokens), pos_next)]
+        if len(seq) < 4:
+            return None
+        key = seq[-3:]
+        for i in range(len(seq) - 4, -1, -1):
+            if seq[i:i + 3] == key:
+                return seq[i + 3]
+        return None
+
+    dlast = dlogits if drafter is not None else None
+    import random as _random
+    rng = _random.Random(1234)
+
+    def draft_next() -> int | None:
+        nonlocal dlast
+        guess = lookup_guess() if lookup else None
+        if guess is not None:
+            stats["lookup"] += 1
+        elif dlast is not None:
+            guess = int(torch.argmax(dlast).item())
+            stats["model_draft"] += 1
+        else:
+            return None
+        if draft_noise and rng.random() < draft_noise:   # testing: force misses
+            guess = rng.randrange(1000, 20000)
+        return guess
+
+    def advance_drafter(tok: int, at: int) -> None:
+        nonlocal dlast
+        if drafter is not None:
+            dlast = drafter.feed(dsession, at, [tok])
+
+    def accept(logits, tok_fed: int) -> tuple[bool, int]:
+        top = int(torch.argmax(logits).item())
+        if tok_fed == top:
+            return True, top
+        if close_enough:
+            probs = torch.softmax(logits.float(), dim=-1)
+            vals, idx = torch.topk(probs, close_k)
+            if tok_fed in idx.tolist() and probs[tok_fed] >= close_ratio * vals[0]:
+                stats["close_enough"] += 1
+                return True, tok_fed
+        return False, top
+
+    decode_t0 = time.perf_counter()
+    done = commit(first)
+    error = None
+    try:
+        if not done:
+            feed(first)
+            advance_drafter(first, n_prompt)
+            while not done:
+                # top up: keep `window` words in flight past the last verified one
+                while pos_next - len(tokens) < window and pos_next < n_prompt + max_tokens:
+                    guess = draft_next()
+                    if guess is None:
+                        break
+                    feed(guess)
+                    advance_drafter(guess, pos_next - 1)
+                res = results.get(timeout=120)
+                if res is _STOP:
+                    break
+                if "error" in res:
+                    if res["epoch"] == state["epoch"]:
+                        raise RuntimeError(res["error"])
+                    continue
+                if res["epoch"] != state["epoch"]:
+                    stats["stale"] += 1
+                    continue
+                p = res["pos"]                 # output of the word at p -> word p+1
+                logits = coord.logits(res["x"][-1])
+                if (p + 1) in fed:
+                    ok, word = accept(logits, fed[p + 1])
+                    if ok:
+                        stats["accepted"] += 1
+                        done = commit(word)
+                        continue
+                    # miss: commit the big model's word, drop everything in flight
+                    stats["miss"] += 1
+                    state["epoch"] += 1
+                    for q in list(fed):
+                        if q > p:
+                            del fed[q]
+                    pos_next = p + 1
+                    done = commit(word)
+                    if not done:
+                        feed(word, truncate_to=p + 1)
+                        advance_drafter(word, p + 1)
+                else:                          # nothing was in flight: plain step
+                    stats["plain"] += 1
+                    word = int(torch.argmax(logits).item())
+                    done = commit(word)
+                    if not done:
+                        feed(word, truncate_to=p + 1)
+                        advance_drafter(word, p + 1)
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    finally:
+        state["epoch"] += 1                    # drop whatever is still in flight
+        for w in workers:
+            w.stop()
+        try:
+            pipeline.reset(session)
+        except Exception:  # noqa: BLE001
+            pass
+        if drafter is not None:
+            drafter.reset(dsession)
+    decode_ms = (time.perf_counter() - decode_t0) * 1000.0
+    gen = tokens[n_prompt:]
+    if gen and gen[-1] in eos:
+        gen = gen[:-1]
+    out = {
+        "text": coord.tokenizer.decode(gen, skip_special_tokens=True),
+        "tokens": tokens, "prompt_tokens": n_prompt, "generated": len(tokens) - n_prompt,
+        "prefill_ms": round(prefill_ms, 1), "decode_ms": round(decode_ms, 1),
+        "tok_per_s": round((len(tokens) - n_prompt) / (decode_ms / 1000.0), 2) if decode_ms else 0,
+        "stats": dict(stats),
+        "accept_rate": round(stats["accepted"] / max(1, stats["accepted"] + stats["miss"]), 3),
+        "stages": [{"name": w.stage.name, "ran": w.ran, "skipped": w.skipped,
+                    "busy_ms": round(w.busy_ms, 1),
+                    "busy_pct": round(100 * w.busy_ms / decode_ms, 1) if decode_ms else 0}
+                   for w in workers],
+        "window": window, "lookup": lookup, "close_enough": close_enough, "wan_ms": wan_ms,
+    }
+    if error:
+        out["error"] = error
+    return out

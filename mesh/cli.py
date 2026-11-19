@@ -581,6 +581,9 @@ def main(argv=None) -> int:
     host.add_argument("--mac-int8", action="store_true",
                       help="layers beyond what fits in float16 are kept as int8 (half the "
                            "memory, ~2x slower each); the rest stay float16")
+    host.add_argument("--draft-model", default="",
+                      help="small model of the same family for streaming speculation "
+                           "(e.g. models/Qwen3-0.6B); chats with mode=stream use it")
     host.add_argument("--bits", type=int, choices=[8, 4], default=8,
                       help="device slices: 8 = int8 (default), 4 = Q4 (64-weight groups), "
                            "half the memory; needed for models like Qwen3-14B")
@@ -646,6 +649,9 @@ def main(argv=None) -> int:
         from .host import serve_host
 
         start, end = (int(v) for v in args.layers.split(":"))
+        if args.draft_model:
+            import os as _os
+            _os.environ["QWENMESH_DRAFT"] = args.draft_model
         return serve_host(args.model, (start, end), args.token or _secrets.token_urlsafe(16),
                           args.host, args.port, args.tls, args.check,
                           workers=args.workers, phone_layers=args.phone_layers,
