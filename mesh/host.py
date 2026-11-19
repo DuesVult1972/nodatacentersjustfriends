@@ -553,7 +553,8 @@ document.getElementById('go').onclick=async()=>{
                         "close_enough": bool(payload.get("close_enough", False)),
                         "wan_ms": float(payload.get("wan_ms", 0) or 0),
                         "depth": int(payload.get("depth", 2)),
-                        "draft_noise": float(payload.get("draft_noise", 0) or 0)}
+                        "draft_noise": float(payload.get("draft_noise", 0) or 0),
+                        "draft": payload.get("draft") or None}
             except (ValueError, json.JSONDecodeError) as exc:
                 self._send(400, json.dumps({"error": str(exc)}).encode(),
                            "application/json")
@@ -641,14 +642,24 @@ def _run_stream(state, coordinator, prompt, max_tokens, opts, emit):
 
     from .stream import Drafter, generate_stream
 
-    with _DRAFT_LOCK:
-        if getattr(state, "drafter", None) is None and os.environ.get("QWENMESH_DRAFT"):
-            state.drafter = Drafter(os.environ["QWENMESH_DRAFT"])
-            print(json.dumps({"event": "drafter_ready", "model": os.environ["QWENMESH_DRAFT"]}),
-                  flush=True)
+    # QWENMESH_DRAFT may list several drafters ("models/Qwen3-1.7B,models/Qwen3-0.6B");
+    # the first is the default, a request picks another with "draft": "<path>"
+    paths = [p for p in os.environ.get("QWENMESH_DRAFT", "").split(",") if p]
+    opts = dict(opts)
+    want = opts.pop("draft", None) or (paths[0] if paths else None)
+    drafter = None
+    if want:
+        with _DRAFT_LOCK:
+            pool = state.__dict__.setdefault("drafters", {})
+            if want not in pool:
+                pool[want] = Drafter(want)
+                print(json.dumps({"event": "drafter_ready", "model": want}), flush=True)
+            drafter = pool[want]
     ids = coordinator.chat_ids(prompt)
-    return generate_stream(coordinator, getattr(state, "drafter", None), ids,
-                           max_tokens=max_tokens, on_token=emit, **opts)
+    res = generate_stream(coordinator, drafter, ids, max_tokens=max_tokens, on_token=emit, **opts)
+    if isinstance(res, dict):
+        res["drafter"] = want
+    return res
 
 
 def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,

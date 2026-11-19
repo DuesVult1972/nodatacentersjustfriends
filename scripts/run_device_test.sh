@@ -8,13 +8,20 @@ STAMP=$(date +%Y%m%d_%H%M)
 LOG="logs/device_test_$STAMP.log"
 mkdir -p logs
 pkill -f "mesh.cli host" 2>/dev/null; sleep 1
+# drafters: first = default (bigger 1.7B guesses the 14B better), second = comparison
+if [ -d models/Qwen3-1.7B ] && python3 scripts/model_complete.py models/Qwen3-1.7B; then
+  export QWENMESH_DRAFT="models/Qwen3-1.7B,models/Qwen3-0.6B"
+else
+  export QWENMESH_DRAFT="models/Qwen3-0.6B"
+fi
+echo "drafters: $QWENMESH_DRAFT"
 # MacBook Q4 layers really take ~3.3 ms (its speed check times float16); the
 # laptop may hold far more than the old 1.5 GB budget (memtest: no limit hit),
 # so start it at 3 GB and let crash-learning correct it.
 QWENMESH_MAC_MS=3.3 PYTHONPATH=. nohup ./.venv/bin/python -u -m mesh.cli host \
   --model models/Qwen3-14B-AWQ --bits 4 --workers "$MIN" --plan throughput \
   --mac-int8 --mac-max-layers 30 --desktop-budget-mb 3000 --budget desktop-webgl=800 \
-  --draft-model models/Qwen3-0.6B --port 8780 --tls --chat --token=qwenmesh > "$LOG" 2>&1 &
+  --draft-model "$QWENMESH_DRAFT" --port 8780 --tls --chat --token=qwenmesh > "$LOG" 2>&1 &
 echo "host log: $LOG"
 sleep 8
 grep -o '"worker_page": "[^"]*"' "$LOG"

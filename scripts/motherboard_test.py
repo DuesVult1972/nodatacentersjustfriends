@@ -27,6 +27,9 @@ PROMPTS = [
     "Tell a short story about a lighthouse keeper and a storm.",
 ]
 MAX_TOKENS = 96
+import os  # noqa: E402
+_D = [p for p in os.environ.get("QWENMESH_DRAFT", "").split(",") if p]
+SMALL = _D[1] if len(_D) > 1 else None  # second drafter listed = the comparison one
 CTX = ssl._create_unverified_context()
 
 
@@ -122,7 +125,7 @@ def main(host: str, log_path: str) -> None:
                 "mean_tok_s": round(sum(r["tok_s"] for r in rows) / len(rows), 2)}
 
     def stream_windows():
-        res = {w: stream_run(window=w) for w in (2, 4, 6, 8)}
+        res = {w: stream_run(window=w) for w in (4, 6, 8)}
         best = max(res, key=lambda w: res[w]["mean_tok_s"] if res[w]["all_match"] else -1)
         report["best_window"] = best
         return res
@@ -133,6 +136,10 @@ def main(host: str, log_path: str) -> None:
         plain = events(log_path, "chat_done", n0)[-1]["timing"].get("tok_per_s")
         s = stream_run(window=max(8, report.get("best_window", 6)), wan_ms=40)
         return {"wan_ms_per_leg": 40, "plain_tok_s": plain, "stream": s}
+
+    def small_drafter():
+        # same chain, old 0.6B drafter, best window: is the bigger drafter worth it?
+        return stream_run(window=report.get("best_window", 6), draft=SMALL)
 
     def close_enough():
         return stream_run(window=report.get("best_window", 6), close_enough=True)
@@ -166,6 +173,8 @@ def main(host: str, log_path: str) -> None:
     step("1 baseline", baseline)
     step("2 echo", echo)
     step("3 stream exact", stream_windows)
+    if SMALL:
+        step("3b old drafter 0.6B", small_drafter)
     step("4 internet 40ms", internet)
     step("5 close-enough (lossy)", close_enough)
     step("6 throughput 4 chats", throughput)
@@ -174,7 +183,9 @@ def main(host: str, log_path: str) -> None:
     b = report["steps"].get("1 baseline", {}).get("mean_tok_s")
     w = report.get("best_window")
     s = report["steps"].get("3 stream exact", {}).get(w, {}) if w else {}
+    s06 = report["steps"].get("3b old drafter 0.6B", {})
     report["headline"] = {"baseline_tok_s": b, "stream_tok_s": s.get("mean_tok_s"),
+                          "stream_0p6b_tok_s": s06.get("mean_tok_s"),
                           "stream_matches_baseline": s.get("all_match"), "best_window": w}
     save()
     print("\nHEADLINE:", json.dumps(report["headline"]), "\nreport:", out_path, flush=True)
