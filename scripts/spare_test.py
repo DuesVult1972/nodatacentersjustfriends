@@ -8,7 +8,12 @@ from motherboard_test import PROMPTS, chat, events, get
 
 def main(host, log):
     drafts = [p for p in os.environ.get("QWENMESH_DRAFT", "models/Qwen3-0.6B").split(",") if p]
-    while not json.loads(get(host, "/status", 10)).get("peers"):
+    while True:                              # host may still be starting
+        try:
+            if json.loads(get(host, "/status", 10)).get("peers"):
+                break
+        except Exception as e:  # noqa: BLE001
+            print("host not ready:", e, flush=True)
         time.sleep(10)
     for _ in range(60):
         try:
