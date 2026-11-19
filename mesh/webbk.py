@@ -1158,9 +1158,9 @@ export async function createEngine(shardUrl, opts = {}) {
     for (let layer = manifest.start; layer < manifest.end; layer++) {
       m.set(layer, {
         k: device.createBuffer({ size: MAX_CTX * KVD * 4,
-          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }),
         v: device.createBuffer({ size: MAX_CTX * KVD * 4,
-          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }),
       });
     }
     return m;
@@ -1185,6 +1185,21 @@ export async function createEngine(shardUrl, opts = {}) {
     id = id || 'chat';
     const m = kvSets.get(id);
     if (m && kvSets.size > 1) { kvSets.delete(id); dropKv(m); if (kv === m) kv = kvSets.values().next().value; }
+  }
+  // spare lane for a second guess: dst := first `keep` positions of src (GPU copy,
+  // queued in order before any later forward)
+  function fork(src, dst, keep) {
+    const s0 = kvSets.get(src || 'chat');
+    if (!s0 || !keep) return;
+    const cur = kv; useSession(dst); const d0 = kv; kv = cur;
+    const bytes = Math.min(keep, MAX_CTX) * KVD * 4;
+    const enc = device.createCommandEncoder();
+    for (const [layer, c] of s0) {
+      const d = d0.get(layer);
+      enc.copyBufferToBuffer(c.k, 0, d.k, 0, bytes);
+      enc.copyBufferToBuffer(c.v, 0, d.v, 0, bytes);
+    }
+    device.queue.submit([enc.finish()]);
   }
 
   const unif = (n = 16) => device.createBuffer({ size: Math.max(16, n),
@@ -1392,6 +1407,7 @@ export async function createEngine(shardUrl, opts = {}) {
     dispose() { warm.on = false; try { device.destroy(); } catch (e) {} },
     get position() { return position; },
     useSession,
+    fork,
     // Keep the GPU clocked up between this device's turns: while `active()` and
     // not `busy()`, run one throwaway matvec (first layer's q) back to back.
     // Waiting phones showed ~30 ms of fixed GPU time per pass (11-18), likely
@@ -2182,6 +2198,13 @@ export async function createCpuEngine(shardUrl, opts = {}) {
     const m = kvSets.get(id);
     if (m && kvSets.size > 1) { kvSets.delete(id); if (kv === m) kv = kvSets.values().next().value; }
   }
+  function fork(src, dst, keep) {
+    const s0 = kvSets.get(src || 'chat');
+    if (!s0 || !keep) return;
+    const cur = kv; useSession(dst); const d0 = kv; kv = cur;
+    const n = Math.min(keep, MAX_CTX) * KVD;
+    for (const [layer, c] of s0) { const d = d0.get(layer); d.k.set(c.k.subarray(0, n)); d.v.set(c.v.subarray(0, n)); }
+  }
   const x = new Float32Array(H), h = new Float32Array(H), tmp = new Float32Array(H);
   // q, k, v (and gate, up) are views into one buffer so a fused matrix fills
   // them with a single write
@@ -2246,6 +2269,7 @@ export async function createCpuEngine(shardUrl, opts = {}) {
     dispose() { if (gl) gl.dispose(); W.clear(); kvSets.clear(); },
     get position() { return position; },
     useSession,
+    fork,
     reset(session) { position = 0; if (session && session !== 'chat') endSession(session); },
     truncate(keep) { position = keep; },
     stats() { return { position, layers: manifest.layers, start: manifest.start,
@@ -2815,6 +2839,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
         if (header.op === 'reset') {
           if (engine) engine.reset(header.session);
           ws.send(encodeFrame({ op: 'reset', ok: true, id: header.id }, new Uint8Array(0)));
+          return;
+        }
+        if (header.op === 'fork') {             // silent: no reply
+          if (engine && engine.fork) engine.fork(header.src, header.dst, header.keep);
           return;
         }
         if (header.op === 'truncate') {

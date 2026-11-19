@@ -554,7 +554,10 @@ document.getElementById('go').onclick=async()=>{
                         "wan_ms": float(payload.get("wan_ms", 0) or 0),
                         "depth": int(payload.get("depth", 2)),
                         "draft_noise": float(payload.get("draft_noise", 0) or 0),
-                        "draft": payload.get("draft") or None}
+                        "draft": payload.get("draft") or None,
+                        "spare": bool(payload.get("spare", False)),
+                        "spare_window": int(payload.get("spare_window", 3)),
+                        "fork_conf": float(payload.get("fork_conf", 0.8))}
             except (ValueError, json.JSONDecodeError) as exc:
                 self._send(400, json.dumps({"error": str(exc)}).encode(),
                            "application/json")
@@ -1477,6 +1480,19 @@ class WSStage:
     def truncate(self, session: str, keep: int) -> None:
         self._call({"op": "truncate", "session": session, "keep": int(keep)})
 
+    def fork(self, src: str, dst: str, keep: int) -> None:
+        """Spare lane: device copies src's first `keep` positions into dst. Silent
+        (no reply); it sits in line behind earlier forwards on the socket."""
+        from .protocol import send_frame
+
+        if self._closed:
+            raise ConnectionError(f"{self.name} is reconnecting")
+        with self._lock:
+            self._id += 1
+            with self.send_lock:
+                send_frame(self.conn.sock, {"op": "fork", "src": src, "dst": dst,
+                                            "keep": int(keep), "id": self._id}, b"")
+
     def stats(self) -> dict:
         return {"name": self.name, "layers": list(self.layers), "transport": "websocket",
                 "last_ms": self.last_ms,
@@ -1527,6 +1543,12 @@ class LocalStage:
 
         with GPU_LOCK:
             self.runner.truncate(session, keep)
+
+    def fork(self, src: str, dst: str, keep: int) -> None:
+        from .qwen3 import GPU_LOCK
+
+        with GPU_LOCK:
+            self.runner.fork(src, dst, keep)
 
     def stats(self) -> dict:
         return dict(self.runner.stats(), name=self.name, transport="in-process",

@@ -88,7 +88,13 @@ def main(host: str, log_path: str) -> None:
         print("    " + json.dumps(report["steps"][name])[:600], flush=True)
         save()
 
-    chat(host, "Say hello.", max_tokens=8)                      # warm up
+    for _ in range(60):                                         # warm up (503 until ready)
+        try:
+            chat(host, "Say hello.", max_tokens=8)
+            break
+        except Exception as exc:  # noqa: BLE001
+            print("  not ready:", exc, flush=True)
+            time.sleep(10)
     chat(host, "Say hello.", max_tokens=8, mode="stream")       # loads the drafter
 
     ref = {}

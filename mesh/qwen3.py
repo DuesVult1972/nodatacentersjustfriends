@@ -374,6 +374,15 @@ class BlockRunner:
             state[index] = (keys[:, :keep, :].contiguous(), values[:, :keep, :].contiguous())
         return keep
 
+    def fork(self, src: str, dst: str, keep: int) -> None:
+        """dst := the first `keep` positions of src (a spare lane for a second guess)."""
+        state = self.kv.get(src)
+        if not state:
+            self.kv.pop(dst, None)
+            return
+        keep = min(keep, state[0][0].shape[1])
+        self.kv[dst] = [(k[:, :keep, :].clone(), v[:, :keep, :].clone()) for k, v in state]
+
     def session_positions(self, session: str) -> int:
         state = self.kv.get(session)
         return 0 if not state else state[0][0].shape[1]

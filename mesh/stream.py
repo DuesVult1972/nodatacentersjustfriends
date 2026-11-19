@@ -29,6 +29,7 @@ Options (all off = exact):
 from __future__ import annotations
 
 import collections
+import itertools
 import queue
 import threading
 import time
@@ -88,6 +89,10 @@ class Drafter:
         with GPU_LOCK:
             self.runner.reset(session)
 
+    def fork(self, src: str, dst: str, keep: int) -> None:
+        with GPU_LOCK:
+            self.runner.fork(src, dst, keep)
+
 
 class _StageWorker:
     """Runs one stage: items in order, output to the next worker's queue."""
@@ -120,6 +125,9 @@ class _StageWorker:
         self.in_q.put(_STOP)
 
     def _stale(self, item) -> bool:
+        live = self.state.get("live")
+        if live is not None:
+            return item["epoch"] not in live
         return item["epoch"] != self.state["epoch"]
 
     # -- the Mac's own layers (in-process) -----------------------------------
@@ -133,13 +141,19 @@ class _StageWorker:
             if self._stale(item):
                 self.skipped += 1
                 continue
+            sess = item.get("session", self.session)
+            if item.get("op") == "fork":
+                with GPU_LOCK:
+                    runner.fork(item["src"], item["dst"], item["keep"])
+                self.out_q.put(item)
+                continue
             try:
                 with GPU_LOCK:
                     keep = item.get("truncate_to")
-                    if keep is not None and runner.session_positions(self.session) > keep:
-                        runner.truncate(self.session, keep)
+                    if keep is not None and runner.session_positions(sess) > keep:
+                        runner.truncate(sess, keep)
                     t0 = time.perf_counter()
-                    out = runner.forward(self.session, item["pos"], item["x"])
+                    out = runner.forward(sess, item["pos"], item["x"])
                     if out.device.type == "mps":
                         torch.mps.synchronize()
                     out = out.float().cpu()
@@ -159,6 +173,14 @@ class _StageWorker:
             if self._stale(item):
                 self.skipped += 1
                 continue
+            if item.get("op") == "fork":        # in line behind earlier forwards
+                try:
+                    self.stage.fork(item["src"], item["dst"], item["keep"])
+                except Exception as exc:  # noqa: BLE001
+                    self.out_q.put({"error": f"{self.stage.name}: {exc}", "epoch": item["epoch"]})
+                    continue
+                self.outstanding.put(("fork", item))
+                continue
             self.slots.acquire()
             if self.wan:                       # request leg of an internet hop
                 due = item["t_in"] + self.wan
@@ -166,7 +188,7 @@ class _StageWorker:
                 if wait > 0:
                     time.sleep(wait)
             try:
-                rid = self.stage.submit(self.session, item["pos"], item["x"])
+                rid = self.stage.submit(item.get("session", self.session), item["pos"], item["x"])
                 self.outstanding.put((rid, item))
             except Exception as exc:  # noqa: BLE001
                 self.slots.release()
@@ -179,6 +201,9 @@ class _StageWorker:
                 self.out_q.put(_STOP)
                 return
             rid, item = entry
+            if rid == "fork":                  # keeps its place in the order
+                self.out_q.put(item)
+                continue
             try:
                 out, ms, arrived = self.stage.collect(rid)
                 self.busy_ms += ms
@@ -198,7 +223,8 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
                     window: int = 6, lookup: bool = True, close_enough: bool = False,
                     close_k: int = 3, close_ratio: float = 0.5, wan_ms: float = 0.0,
                     depth: int = 2, on_token=None, draft_noise: float = 0.0,
-                    prefill_chunk: int = 0) -> dict:
+                    prefill_chunk: int = 0, spare: bool = False, spare_window: int = 3,
+                    fork_conf: float = 0.8) -> dict:
     """Greedy generation with the assembly line. Returns text + statistics."""
     from .coordinator import StreamText, session_id
 
@@ -210,7 +236,7 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
     n_prompt = len(ids)
     eos = coord.eos_ids
 
-    state = {"epoch": 0}
+    state = {"epoch": 0, "live": {0}}         # lane ids whose items are still wanted
     results: queue.Queue = queue.Queue()
     workers: list[_StageWorker] = []
     nxt = results
@@ -245,8 +271,34 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
 
     stream = StreamText(coord.tokenizer)
     stats = collections.Counter()
-    fed: dict[int, int] = {}                  # position -> token fed this epoch
-    pos_next = n_prompt                       # next position to feed
+    # Two guesses in flight ("spare lane"): where the drafter is unsure, the chain
+    # forks -- every stage copies the conversation so far into a second session and
+    # the drafter's 2nd choice runs down it (plus a few words after it). Main guess
+    # right: the spare is dropped silently. Main guess wrong but the 2nd choice
+    # right: switch lanes instead of restarting the whole chain.
+    use_spare = bool(spare) and drafter is not None and all(hasattr(st, "fork") for st in stages)
+    sessions = [session, session + "-b"]
+    dsessions = [dsession, dsession + "-b"]
+    lane_ids = itertools.count(1)
+
+    class Lane:
+        def __init__(self, sid, dsid, dlast, pos_next, lid=0):
+            self.id, self.session, self.dsession = lid, sid, dsid
+            self.fed: dict[int, int] = {}
+            self.pos_next, self.dlast = pos_next, dlast
+            self.fork_pos = None              # spare only: the position it differs at
+
+    main = Lane(session, dsession, dlogits if drafter is not None else None, n_prompt, 0)
+    spare_lane = None
+    held: list = []                           # spare results that beat the main verdict
+
+    def kill(lane):
+        state["live"].discard(lane.id)
+
+    def renew(lane):                          # same session, new id: drops its in-flight items
+        kill(lane)
+        lane.id = next(lane_ids)
+        state["live"].add(lane.id)
 
     def commit(tok: int) -> bool:
         tokens.append(tok)
@@ -259,20 +311,20 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
         with GPU_LOCK:
             return coord.embed[tok].reshape(1, -1).to(coord.dtype).float().cpu()
 
-    def feed(tok: int, truncate_to=None) -> None:
-        nonlocal pos_next
-        item = {"epoch": state["epoch"], "pos": pos_next, "x": embed(tok),
+    def feed(lane, tok: int, truncate_to=None) -> None:
+        item = {"epoch": lane.id, "pos": lane.pos_next, "x": embed(tok), "session": lane.session,
                 "t_in": time.perf_counter(), "token": tok}
         if truncate_to is not None:
             item["truncate_to"] = truncate_to
-        fed[pos_next] = tok
-        pos_next += 1
+        lane.fed[lane.pos_next] = tok
+        lane.pos_next += 1
         stats["fed"] += 1
         head.in_q.put(item)
 
-    def lookup_guess() -> int | None:
+    def lookup_guess(lane) -> int | None:
         """Copy-guessing: last 3 words seen before -> the word that followed."""
-        seq = tokens + [fed[p] for p in range(len(tokens), pos_next)]
+        seq = tokens + [lane.fed[p] if p in lane.fed else main.fed[p]
+                        for p in range(len(tokens), lane.pos_next)]
         if len(seq) < 4:
             return None
         key = seq[-3:]
@@ -281,28 +333,29 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
                 return seq[i + 3]
         return None
 
-    dlast = dlogits if drafter is not None else None
     import random as _random
     rng = _random.Random(1234)
 
-    def draft_next() -> int | None:
-        nonlocal dlast
-        guess = lookup_guess() if lookup else None
+    def draft_next(lane):
+        """(guess, confidence, second choice) -- confidence/second None for copy-guesses."""
+        guess = lookup_guess(lane) if lookup else None
+        conf = alt = None
         if guess is not None:
             stats["lookup"] += 1
-        elif dlast is not None:
-            guess = int(torch.argmax(dlast).item())
+        elif lane.dlast is not None:
+            pr = torch.softmax(lane.dlast.float(), -1)
+            v, ix = torch.topk(pr, 2)
+            guess, alt, conf = int(ix[0]), int(ix[1]), float(v[0])
             stats["model_draft"] += 1
         else:
-            return None
+            return None, None, None
         if draft_noise and rng.random() < draft_noise:   # testing: force misses
             guess = rng.randrange(1000, 20000)
-        return guess
+        return guess, conf, alt
 
-    def advance_drafter(tok: int, at: int) -> None:
-        nonlocal dlast
+    def advance_drafter(lane, tok: int, at: int) -> None:
         if drafter is not None:
-            dlast = drafter.feed(dsession, at, [tok])
+            lane.dlast = drafter.feed(lane.dsession, at, [tok])
 
     def accept(logits, tok_fed: int) -> tuple[bool, int]:
         top = int(torch.argmax(logits).item())
@@ -316,70 +369,128 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
                 return True, tok_fed
         return False, top
 
+    def open_spare(q: int, alt: int):
+        """Fork at position q: spare = main's first q positions + `alt` at q."""
+        nonlocal spare_lane
+        other = 1 - sessions.index(main.session)
+        sp = Lane(sessions[other], dsessions[other], None, q, next(lane_ids))
+        state["live"].add(sp.id)
+        sp.fork_pos = q
+        head.in_q.put({"epoch": sp.id, "op": "fork", "src": main.session, "dst": sp.session,
+                       "keep": q, "pos": -1})
+        drafter.fork(main.dsession, sp.dsession, q)
+        feed(sp, alt, truncate_to=q)
+        advance_drafter(sp, alt, q)
+        stats["forks"] += 1
+        spare_lane = sp
+
+    def drop_spare():
+        nonlocal spare_lane
+        if spare_lane is not None:
+            kill(spare_lane)
+            spare_lane = None
+        held.clear()
+
     decode_t0 = time.perf_counter()
     busy0 = [w.busy_ms for w in workers]     # busy % counts the answer only
     done = commit(first)
     error = None
     try:
         if not done:
-            feed(first)
-            advance_drafter(first, n_prompt)
+            feed(main, first)
+            advance_drafter(main, first, n_prompt)
             while not done:
                 # top up: keep `window` words in flight past the last verified one
-                while pos_next - len(tokens) < window and pos_next < n_prompt + max_tokens:
-                    guess = draft_next()
+                while main.pos_next - len(tokens) < window and main.pos_next < n_prompt + max_tokens:
+                    guess, conf, alt = draft_next(main)
                     if guess is None:
                         break
-                    feed(guess)
-                    advance_drafter(guess, pos_next - 1)
+                    q = main.pos_next
+                    feed(main, guess)
+                    advance_drafter(main, guess, q)
+                    if (use_spare and spare_lane is None and conf is not None
+                            and conf < fork_conf and alt != guess):
+                        open_spare(q, alt)
+                if spare_lane is not None:    # a few words after the 2nd choice
+                    while (spare_lane.pos_next - spare_lane.fork_pos < spare_window
+                           and spare_lane.pos_next < n_prompt + max_tokens):
+                        guess, _, _ = draft_next(spare_lane)
+                        if guess is None:
+                            break
+                        at = spare_lane.pos_next
+                        feed(spare_lane, guess)
+                        advance_drafter(spare_lane, guess, at)
                 res = results.get(timeout=120)
                 if res is _STOP:
                     break
+                if res.get("op") == "fork":
+                    continue
                 if "error" in res:
-                    if res["epoch"] == state["epoch"]:
+                    if res["epoch"] in state["live"]:
                         raise RuntimeError(res["error"])
                     continue
-                if res["epoch"] != state["epoch"]:
+                if res["epoch"] not in state["live"]:
                     stats["stale"] += 1
                     continue
-                p = res["pos"]                 # output of the word at p -> word p+1
-                logits = coord.logits(res["x"][-1])
-                if (p + 1) in fed:
-                    ok, word = accept(logits, fed[p + 1])
-                    if ok:
-                        stats["accepted"] += 1
+                if spare_lane is not None and res["epoch"] == spare_lane.id:
+                    held.append(res)          # judged once the main lane reaches it
+                    continue
+                pending = [res]
+                while pending and not done:
+                    res = pending.pop(0)
+                    p = res["pos"]             # output of the word at p -> word p+1
+                    logits = coord.logits(res["x"][-1])
+                    if (p + 1) in main.fed:
+                        ok, word = accept(logits, main.fed[p + 1])
+                        if ok:
+                            stats["accepted"] += 1
+                            if spare_lane is not None and spare_lane.fork_pos == p + 1:
+                                drop_spare()   # main guess was right: spare dropped, silent
+                            done = commit(word)
+                            continue
+                        stats["miss"] += 1
+                        sp = spare_lane
+                        if sp is not None and sp.fork_pos == p + 1 and sp.fed.get(p + 1) == word:
+                            # the 2nd choice was right: its lane becomes the main lane
+                            stats["spare_hit"] += 1
+                            kill(main)
+                            main, spare_lane = sp, None
+                            done = commit(word)
+                            pending.extend(sorted(held, key=lambda r: r["pos"]))
+                            held.clear()
+                            continue
+                        drop_spare()
+                        renew(main)
+                        for q in list(main.fed):
+                            if q > p:
+                                del main.fed[q]
+                        main.pos_next = p + 1
                         done = commit(word)
-                        continue
-                    # miss: commit the big model's word, drop everything in flight
-                    stats["miss"] += 1
-                    state["epoch"] += 1
-                    for q in list(fed):
-                        if q > p:
-                            del fed[q]
-                    pos_next = p + 1
-                    done = commit(word)
-                    if not done:
-                        feed(word, truncate_to=p + 1)
-                        advance_drafter(word, p + 1)
-                else:                          # nothing was in flight: plain step
-                    stats["plain"] += 1
-                    word = int(torch.argmax(logits).item())
-                    done = commit(word)
-                    if not done:
-                        feed(word, truncate_to=p + 1)
-                        advance_drafter(word, p + 1)
+                        if not done:
+                            feed(main, word, truncate_to=p + 1)
+                            advance_drafter(main, word, p + 1)
+                    else:                      # nothing was in flight: plain step
+                        stats["plain"] += 1
+                        word = int(torch.argmax(logits).item())
+                        done = commit(word)
+                        if not done:
+                            feed(main, word, truncate_to=p + 1)
+                            advance_drafter(main, word, p + 1)
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
     finally:
         state["epoch"] += 1                    # drop whatever is still in flight
+        state["live"].clear()
         for w in workers:
             w.stop()
-        try:
-            pipeline.reset(session)
-        except Exception:  # noqa: BLE001
-            pass
+        for sid in sessions:
+            try:
+                pipeline.reset(sid)
+            except Exception:  # noqa: BLE001
+                pass
         if drafter is not None:
-            drafter.reset(dsession)
+            for sid in dsessions:
+                drafter.reset(sid)
     decode_ms = (time.perf_counter() - decode_t0) * 1000.0
     gen = tokens[n_prompt:]
     if gen and gen[-1] in eos:
@@ -396,6 +507,7 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
                     "busy_pct": round(100 * (w.busy_ms - b0) / decode_ms, 1) if decode_ms else 0}
                    for w, b0 in zip(workers, busy0)],
         "window": window, "lookup": lookup, "close_enough": close_enough, "wan_ms": wan_ms,
+        "spare": use_spare, "spare_window": spare_window if use_spare else 0,
     }
     if error:
         out["error"] = error
