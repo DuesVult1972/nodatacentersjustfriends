@@ -531,7 +531,9 @@ class Fleet:
             return
         reply, _ = peer._call({"op": "hello", "proto": 1, "token": self.token,
                                "name": peer.name, "model": self.model_id,
-                               "start": start, "end": end, "session": "probe"},
+                               "start": start, "end": end, "session": "probe",
+                               # GPU kept busy between turns (QWENMESH_WARM=0: off)
+                               "warm": os.environ.get("QWENMESH_WARM", "1") != "0"},
                               timeout=3600, idle=self.load_idle)
         peer.loaded = (self.model_id, start, end)
         peer.have.add(f"{self.model_id}:{start}-{end}")

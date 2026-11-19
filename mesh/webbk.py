@@ -1058,6 +1058,7 @@ export async function createEngine(shardUrl, opts = {}) {
                         r8: { pl: pipe.matvec_i8_r8, rows: 8 } };
   const mvPick = {};   // matrix key -> variant name, set by tuneMatvec()
   const q4Pick = {};   // matrix key -> {pl, rows} Q4 variant, set by tuneMatvec()
+  const warm = { on: false, passes: 0 };
   let q4Cands = null;
   // Q4: time every candidate kernel on this device's real weights (first layer
   // of the slice), keep the fastest that matches the reference kernel.
@@ -1388,9 +1389,45 @@ export async function createEngine(shardUrl, opts = {}) {
   const timing = { n: 0, encode: 0, wait: 0 };
   return {
     manifest,
-    dispose() { try { device.destroy(); } catch (e) {} },
+    dispose() { warm.on = false; try { device.destroy(); } catch (e) {} },
     get position() { return position; },
     useSession,
+    // Keep the GPU clocked up between this device's turns: while `active()` and
+    // not `busy()`, run one throwaway matvec (first layer's q) back to back.
+    // Waiting phones showed ~30 ms of fixed GPU time per pass (11-18), likely
+    // clocks dropping while the rest of the chain works. Devices are plugged in.
+    startWarm(busy, active) {
+      if (warm.on) return;
+      warm.on = true;
+      const L = manifest.start, t = gpu.get(`${L}.q`);
+      const dst = device.createBuffer({ size: t.rows * 4, usage: GPUBufferUsage.STORAGE });
+      const un = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(un, 0, new Uint32Array([t.rows, t.cols, 0, 0]));
+      const bg = device.createBindGroup({ layout: mvBGL, entries: [
+        {binding:0,resource:{buffer:t.w}}, {binding:1,resource:{buffer:t.s}},
+        {binding:2,resource:{buffer:h}}, {binding:3,resource:{buffer:dst}},
+        {binding:4,resource:{buffer:un}}] });
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      (async () => {
+        try {
+          while (warm.on) {
+            if (busy() || !active()) { await sleep(busy() ? 1 : 50); continue; }
+            const v = t.quant === 'int4' ? (q4Pick.q || { pl: pipe.matvec_q4, rows: 4 })
+                                         : MV_VARIANTS[mvPick.q || 'r4'];
+            const e = device.createCommandEncoder();
+            const p = e.beginComputePass();
+            p.setPipeline(v.pl); p.setBindGroup(0, bg);
+            p.dispatchWorkgroups(Math.ceil(t.rows / v.rows));
+            p.end();
+            device.queue.submit([e.finish()]);
+            await device.queue.onSubmittedWorkDone();
+            warm.passes += 1;
+          }
+        } catch (e) { warm.on = false; }
+      })();
+    },
+    stopWarm() { warm.on = false; },
+    get warmPasses() { return warm.passes; },
     reset(session) { position = 0; if (session && session !== 'chat') endSession(session); },
     truncate(keep) { position = keep; },
     stats() { return { position, layers: manifest.layers, start: manifest.start,
@@ -2343,6 +2380,8 @@ function keepAwake(say) {
   acquire(false);
 }
 
+// 
+
 // ---------------------------------------------------------------------------
 // The worker page's life: name, stable device id, saved slices, crash report,
 // connect, and reconnect when the host goes away. The HTML page calls this with
@@ -2703,6 +2742,11 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
                                 start: header.start, end: header.end,
                                 device: engine.kind || 'webgpu', hidden: engine.manifest.hidden,
                                 layers: engine.manifest.layers }, new Uint8Array(0)));
+          if (engine.startWarm && header.warm !== false) {
+            // only within 10 s of real work: warm during answers, idle between them
+            engine.startWarm(() => busy > 0, () => performance.now() - lastWork < 10000);
+            reportDiag('keep-warm: on (GPU kept busy between turns while answering)');
+          }
           return;
         }
         if (header.op === 'forward') {
