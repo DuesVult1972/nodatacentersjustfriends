@@ -194,7 +194,8 @@ class _StageWorker:
 def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: int = 96,
                     window: int = 6, lookup: bool = True, close_enough: bool = False,
                     close_k: int = 3, close_ratio: float = 0.5, wan_ms: float = 0.0,
-                    depth: int = 2, on_token=None, draft_noise: float = 0.0) -> dict:
+                    depth: int = 2, on_token=None, draft_noise: float = 0.0,
+                    prefill_chunk: int = 0) -> dict:
     """Greedy generation with the assembly line. Returns text + statistics."""
     from .coordinator import StreamText, session_id
 
@@ -206,14 +207,6 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
     n_prompt = len(ids)
     eos = coord.eos_ids
 
-    # ---- prompt: the existing path (chunked through the chain) -------------
-    t0 = time.perf_counter()
-    hidden = coord._forward(session, 0, list(ids), [], [])
-    first = int(torch.argmax(coord.logits(hidden[-1])).item())
-    prefill_ms = (time.perf_counter() - t0) * 1000.0
-    if drafter is not None:
-        dlogits = drafter.feed(dsession, 0, list(ids))
-
     state = {"epoch": 0}
     results: queue.Queue = queue.Queue()
     workers: list[_StageWorker] = []
@@ -223,6 +216,29 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
         workers.insert(0, w)
         nxt = w.in_q
     head = workers[0]
+
+    # ---- prompt: chunks flow down the chain together (all stages busy) -----
+    t0 = time.perf_counter()
+    # enough chunks that every stage has one to work on (~2 per stage), but
+    # not tiny ones: each chunk is one hop per device
+    chunk = int(prefill_chunk) if prefill_chunk else \
+        max(4, -(-len(ids) // (2 * max(1, len(stages)))))
+    for off in range(0, len(ids), chunk):
+        piece = ids[off:off + chunk]
+        with GPU_LOCK:
+            x = coord.embed.index_select(0, torch.tensor(piece, device=coord.device)) \
+                .to(coord.dtype).float().cpu()
+        head.in_q.put({"epoch": 0, "pos": off, "x": x, "t_in": time.perf_counter()})
+    if drafter is not None:                    # drafter reads the prompt meanwhile
+        dlogits = drafter.feed(dsession, 0, list(ids))
+    last = None
+    for _ in range(0, len(ids), chunk):
+        res = results.get(timeout=300)
+        if res is _STOP or "error" in res:
+            raise RuntimeError(res.get("error", "chain stopped") if isinstance(res, dict) else "chain stopped")
+        last = res
+    first = int(torch.argmax(coord.logits(last["x"][-1])).item())
+    prefill_ms = (time.perf_counter() - t0) * 1000.0
 
     stream = StreamText(coord.tokenizer)
     stats = collections.Counter()
@@ -298,6 +314,7 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
         return False, top
 
     decode_t0 = time.perf_counter()
+    busy0 = [w.busy_ms for w in workers]     # busy % counts the answer only
     done = commit(first)
     error = None
     try:
@@ -372,9 +389,9 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
         "stats": dict(stats),
         "accept_rate": round(stats["accepted"] / max(1, stats["accepted"] + stats["miss"]), 3),
         "stages": [{"name": w.stage.name, "ran": w.ran, "skipped": w.skipped,
-                    "busy_ms": round(w.busy_ms, 1),
-                    "busy_pct": round(100 * w.busy_ms / decode_ms, 1) if decode_ms else 0}
-                   for w in workers],
+                    "busy_ms": round(w.busy_ms - b0, 1),
+                    "busy_pct": round(100 * (w.busy_ms - b0) / decode_ms, 1) if decode_ms else 0}
+                   for w, b0 in zip(workers, busy0)],
         "window": window, "lookup": lookup, "close_enough": close_enough, "wan_ms": wan_ms,
     }
     if error:
