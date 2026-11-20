@@ -226,7 +226,10 @@ def code_version() -> str:
 
 
 def make_handler(state: HostState):
+    from . import friends
     from .webbk import ENGINE_JS, SHADER
+
+    friends.attach(state)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -241,7 +244,9 @@ def make_handler(state: HostState):
 
         def do_GET(self) -> None:  # noqa: N802 - stdlib API
             route = self.path.split("?")[0]
-            if route == "/":
+            if friends.handle_get(self, state, route):
+                return
+            if route == "/classic":
                 from .webui import PAGE
 
                 self._send(200, PAGE.encode(), "text/html; charset=utf-8")
@@ -339,7 +344,7 @@ document.getElementById('go').onclick=async()=>{
                                   "msg": message}), flush=True)
                 self._send(200, b'{"ok":true}', "application/json")
                 return
-            if route == "/worker":
+            if route == "/worker/classic":
                 self._send(200, WORKER_PAGE.encode(), "text/html; charset=utf-8")
                 return
             if route == "/shader.js":
@@ -530,6 +535,8 @@ document.getElementById('go').onclick=async()=>{
                 pass
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib API
+            if friends.handle_post(self, state, self.path.split("?")[0]):
+                return
             if self.path.split("?")[0] != "/chat":
                 self._send(404, b'{"error":"not found"}', "application/json")
                 return
@@ -701,7 +708,8 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
         {"url": worker_url, "token": token, "port": port, "layers": list(layers),
          "tls": tls, "urls": links, "workers": workers}, indent=2) + "\n")
     print(json.dumps({"event": "host_ready", "urls": links, "layers": list(layers),
-                      "workers": workers, "worker_page": worker_url, "tls": tls}),
+                      "workers": workers, "worker_page": worker_url, "tls": tls,
+                      "home_page": f"{links[0]}/?token={token}"}),
           flush=True)
 
     if plan in ("auto", "throughput") and chat:

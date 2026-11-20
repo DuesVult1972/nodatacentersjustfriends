@@ -584,6 +584,9 @@ def main(argv=None) -> int:
     host.add_argument("--draft-model", default="",
                       help="small model of the same family for streaming speculation "
                            "(e.g. models/Qwen3-0.6B); chats with mode=stream use it")
+    host.add_argument("--light", default="",
+                      help="small model for Light mode on the friends page "
+                           "(e.g. models/Qwen3-1.7B, ~1.5 GB on the Mac, 4-bit)")
     host.add_argument("--bits", type=int, choices=[8, 4], default=8,
                       help="device slices: 8 = int8 (default), 4 = Q4 (64-weight groups), "
                            "half the memory; needed for models like Qwen3-14B")
@@ -652,6 +655,9 @@ def main(argv=None) -> int:
         if args.draft_model:
             import os as _os
             _os.environ["QWENMESH_DRAFT"] = args.draft_model
+        if args.light:
+            import os as _os
+            _os.environ["QWENMESH_LIGHT"] = args.light
         return serve_host(args.model, (start, end), args.token or _secrets.token_urlsafe(16),
                           args.host, args.port, args.tls, args.check,
                           workers=args.workers, phone_layers=args.phone_layers,

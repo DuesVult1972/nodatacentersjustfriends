@@ -1,0 +1,123 @@
+"""Friends pages with DEMO data: no model, no devices, nothing loaded (2026-11-20).
+
+    python3 scripts/friends_demo.py [--port 8790]
+
+Serves the real pages and the real job board over fake backends: the "models"
+type canned words slowly and the device list is made up. Every page shows a
+DEMO DATA banner (state.demo = True). For looking at the UI only.
+"""
+import argparse
+import json
+import sys
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from mesh import friends  # noqa: E402
+from mesh.host import HostState, make_handler  # noqa: E402
+
+WORDS = ("Here is a demo answer, typed out word by word so the page can be seen "
+         "doing its thing. No model ran to make it. ").split(" ")
+
+
+class FakeTok:
+    def apply_chat_template(self, msgs, **_kw):
+        return "\n".join(m["content"] for m in msgs)
+
+    def encode(self, text, **_kw):
+        return list(range(len(text.split())))
+
+
+class FakeModel:
+    def __init__(self, delay):
+        self.tokenizer = FakeTok()
+        self.delay = delay
+
+    def generate_ids(self, ids, max_tokens, temperature, on_token):
+        for i, w in enumerate(WORDS[:max_tokens]):
+            time.sleep(self.delay)
+            on_token(i, w + " ")
+
+
+class FakeLight:
+    name, state, error = "Qwen3-1.7B (DEMO)", "ready", ""
+
+    def __init__(self):
+        self.coord = FakeModel(0.06)
+
+    def run(self, messages, max_tokens, emit):
+        self.coord.generate_ids([], max_tokens, 0.0, lambda _t, w: emit(w))
+
+
+class FakePipeline:
+    stages = []
+
+    def check_alive(self, timeout=5.0):
+        return True
+
+
+class FakeFleet:
+    status = "DEMO: 4 devices serving"
+
+    def summary(self):
+        return {"status": self.status, "mac_layers": 24, "devices": [
+            {"name": "iPhone 11 Pro", "kind": "ios-webgpu", "layers": [0, 3], "state": "serving",
+             "ms_per_layer": 21.8},
+            {"name": "iPad 8", "kind": "ios-webgpu", "layers": [3, 6], "state": "serving",
+             "ms_per_layer": 24.0},
+            {"name": "Windows laptop", "kind": "webgpu", "layers": [6, 14], "state": "serving",
+             "ms_per_layer": 20.9},
+            {"name": "iPhone XR", "kind": "ios-webgl", "layers": None, "state": "standby"}]}
+
+
+def make_state():
+    state = HostState("models/Qwen3-14B (DEMO)", 5120, "demo")
+    state.demo = True
+    state.fleet = FakeFleet()
+    state.pipeline = FakePipeline()
+    state.coordinator = FakeModel(0.35)
+    friends.attach(state)
+    state.light = FakeLight()
+    return state
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8790)
+    args = ap.parse_args()
+    base = make_handler(make_state())
+
+    class Demo(base):
+        def do_GET(self):  # noqa: N802
+            # /demo/seed?to=/&conv=<url-encoded JSON>&theme=..&mode=..: pre-fill the
+            # page's saved conversation (localStorage), then open the real page.
+            # Screenshots only; the DEMO banner still shows on the page.
+            if self.path.startswith("/demo/seed"):
+                from urllib.parse import parse_qs, urlparse
+                q = parse_qs(urlparse(self.path).query)
+                js = "".join(f"localStorage.setItem({json.dumps(k)}, {json.dumps(q[k][0])});"
+                             for k in ("ndc_conv", "ndc_theme", "ndc_mode", "ndc_joined") if k in q)
+                to = q.get("to", ["/"])[0]
+                w = q.get("frame", [""])[0]      # phone width: Chrome windows can't go below 500 px
+                go = (f"document.body.innerHTML='<iframe src=\"'+{json.dumps(to)}+'\" style=\"border:0;width:{int(w)}px;height:100vh\"></iframe>';"
+                      if w else f"location.replace({json.dumps(to)});")
+                page = f"<body style=margin:0><script>{js}{go}</script></body>"
+                self._send(200, page.encode(), "text/html")
+                return
+            super().do_GET()
+
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), Demo)
+    print(f"DEMO friends pages: http://127.0.0.1:{args.port}/  and  /worker", flush=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

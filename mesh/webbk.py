@@ -3003,6 +3003,8 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           // the crash marker stays until here: the post-load GPU checks above
           // also use memory (11-17: the Mac mini died right after its load)
           try { localStorage.removeItem('qm_loading'); } catch (e) {}
+          // the onboarding page keys its "ready" step off this exact line
+          say('layers ' + header.start + ':' + header.end + ' ready on this device', 'ok');
           ws.send(encodeFrame({ op: 'hello', ok: true, id: header.id, model: header.model,
                                 start: header.start, end: header.end,
                                 device: engine.kind || 'webgpu', hidden: engine.manifest.hidden,
