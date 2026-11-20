@@ -357,6 +357,9 @@ def _moe_stacked(cfg: Qwen3Config, w: dict, y: torch.Tensor, top_p, top_i) -> to
     return out.to(y.dtype)
 
 
+ROUTER_TRACE: list | None = None   # set to [] to record every MoE layer's chosen experts
+
+
 def moe_mlp(cfg: Qwen3Config, w: dict, y: torch.Tensor) -> torch.Tensor:
     """Qwen3-MoE feed-forward: softmax router, top-k experts per row, (renormalised)
     weighted sum of the chosen experts' SwiGLU outputs. y: [n, hidden]."""
@@ -364,6 +367,8 @@ def moe_mlp(cfg: Qwen3Config, w: dict, y: torch.Tensor) -> torch.Tensor:
     top_p, top_i = torch.topk(probs, cfg.experts_per_tok, dim=-1)
     if cfg.norm_topk:
         top_p = top_p / top_p.sum(-1, keepdim=True)
+    if ROUTER_TRACE is not None:              # measurement hook (benchmarks only)
+        ROUTER_TRACE.append(top_i.detach().cpu())
     if "experts_q4" in w:
         return _moe_stacked(cfg, w, y, top_p, top_i)
     if "experts_fused" in w:                 # Mac: packed 4-bit, gate+up fused
@@ -612,6 +617,63 @@ class BlockRunner:
                 up = _mm(y, w["up"])
                 x = x + _mm(F.silu(gate) * up, w["down"])
 
+        self.layers_executed += len(self.blocks)
+        self.layer_tokens += len(self.blocks) * n
+        self.tokens_processed += n
+        return x
+
+    def forward_multi(self, items: list[tuple[str, int]], x: torch.Tensor) -> torch.Tensor:
+        """Continuous batching: one row per (session, position), each with its own KV
+        cache, in ONE pass -- the weight matrices (and chosen experts) are read once
+        for every row. Row i of x is the token at items[i] = (session, position);
+        each session's cache must hold exactly `position` entries. Same maths as
+        forward() row by row (attention per row, everything else batched)."""
+        cfg = self.cfg
+        hd = cfg.head_dim
+        n = x.shape[0]
+        if n != len(items) or len({s for s, _ in items}) != n:
+            raise ValueError("one row per distinct session")
+        x = x.to(self.device, self.dtype)
+        states = []
+        for session, pos in items:
+            if session not in self.kv:
+                if len(self.kv) >= self.max_sessions:
+                    raise ValueError("session limit reached")
+                self.kv[session] = [
+                    (torch.zeros(cfg.kv_heads, 0, hd, device=self.device, dtype=self.dtype),
+                     torch.zeros(cfg.kv_heads, 0, hd, device=self.device, dtype=self.dtype))
+                    for _ in self.blocks]
+            st = self.kv[session]
+            if st[0][0].shape[1] != pos or pos + 1 > self.max_context:
+                raise ValueError(f"KV position mismatch for {session}: cache holds "
+                                 f"{st[0][0].shape[1]}, got {pos}")
+            states.append(st)
+        positions = torch.tensor([p for _, p in items], device=self.device)
+        cos, sin = rope_tables(hd, positions, cfg.rope_theta, self.device, self.dtype)
+        group = cfg.group
+        for index, w in enumerate(self.blocks):
+            y = rms_norm(x, w["in_norm"], cfg.eps)
+            q = _mm(y, w["q"]).reshape(n, cfg.heads, hd)
+            k = _mm(y, w["k"]).reshape(n, cfg.kv_heads, hd)
+            v = _mm(y, w["v"]).reshape(n, cfg.kv_heads, hd)
+            q = apply_rope(rms_norm(q, w["q_norm"], cfg.eps), cos, sin)
+            k = apply_rope(rms_norm(k, w["k_norm"], cfg.eps), cos, sin)
+            att = []
+            for r in range(n):                  # each row attends to its own past only
+                past_k, past_v = states[r][index]
+                ks = torch.cat([past_k, k[r].unsqueeze(1)], dim=1)     # [kv, t, hd]
+                vs = torch.cat([past_v, v[r].unsqueeze(1)], dim=1)
+                states[r][index] = (ks, vs)
+                qg = q[r].reshape(cfg.kv_heads, group, hd)
+                sc = torch.einsum("kgd,ktd->kgt", qg, ks) / math.sqrt(hd)
+                pr = torch.softmax(sc.float(), dim=-1).to(self.dtype)
+                att.append(torch.einsum("kgt,ktd->kgd", pr, vs).reshape(cfg.heads * hd))
+            x = x + _mm(torch.stack(att), w["o"])
+            y = rms_norm(x, w["post_norm"], cfg.eps)
+            if "experts" in w or "experts_q4" in w or "experts_fused" in w:
+                x = x + moe_mlp(cfg, w, y)
+            else:
+                x = x + _mm(F.silu(_mm(y, w["gate"])) * _mm(y, w["up"]), w["down"])
         self.layers_executed += len(self.blocks)
         self.layer_tokens += len(self.blocks) * n
         self.tokens_processed += n
