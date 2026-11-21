@@ -166,3 +166,40 @@ def plan_throughput(devices: list[Device], total_layers: int,
             [d.round_trip_ms+k*d.ms_per_layer for d,k in zip(devices,picks) if k])
     return {'layers': dict(zip(names, picks)), 'mac_layers': mac,
             'bottleneck_ms': round(b, 3), 'ms_per_token': round(t, 3)}
+
+
+# --- Scout's pool (11-21): the small model, for devices too weak to run it alone
+SCOUT_MAX_DEVICES = 3          # each extra device adds a network hop to every word
+SCOUT_MAX_MS_PER_TOKEN = 250.0  # slower than ~4 words/s and the host Mac's Scout is the better answer
+
+
+def plan_scout(devices: list[Device], total_layers: int, crew_ok=None,
+               max_devices: int = SCOUT_MAX_DEVICES, max_ms: float = SCOUT_MAX_MS_PER_TOKEN):
+    """The fewest, fastest devices that hold Scout's whole small model with no
+    help from the Mac, or None. `devices` carry Scout-sized ms_per_layer and
+    max_layers. crew_ok(names_taken) -> bool: Scout's pool may not leave the crew
+    short (Scout has the host Mac as a backup; the crew has nothing).
+    Returns {"names": [...], "ranges": [(a, b), ...], "ms_per_token": t} or None."""
+    from itertools import combinations
+
+    pool = sorted((d for d in devices if d.max_layers > 0), key=lambda d: d.ms_per_layer)[:8]
+    best = None
+    for k in range(1, min(max_devices, len(pool)) + 1):      # every small group of the 8 fastest
+        for subset in combinations(pool, k):
+            if sum(min(d.max_layers, total_layers) for d in subset) < total_layers:
+                continue
+            try:
+                plan = plan_latency(list(subset), total_layers, 0.0, 0, mac_min_layers=0)
+            except PlanError:
+                continue
+            if plan["ms_per_token"] > max_ms:
+                continue
+            names, ranges, _ = ranges_from_plan(plan, [d.name for d in subset])
+            if crew_ok is not None and not crew_ok(set(names)):
+                continue
+            cand = {"names": names, "ranges": ranges, "ms_per_token": plan["ms_per_token"]}
+            # fewer devices win unless more are clearly (10%+) faster
+            if best is None or (len(names) <= len(best["names"]) and cand["ms_per_token"] < best["ms_per_token"]) \
+                    or cand["ms_per_token"] < best["ms_per_token"] * 0.9:
+                best = cand
+    return best

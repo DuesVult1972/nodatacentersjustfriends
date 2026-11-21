@@ -1465,7 +1465,9 @@ export async function createEngine(shardUrl, opts = {}) {
     if (m) { kvSets.delete(id); kvSets.set(id, m); }      // most recent last
     else {
       while (kvSets.size >= MAX_SESSIONS) {
-        const [oldId, oldKv] = kvSets.entries().next().value;
+        // oldest first, but never Scout's own conversation on this device ('local')
+        const victim = [...kvSets.entries()].find(([k]) => k !== 'local') || kvSets.entries().next().value;
+        const [oldId, oldKv] = victim;
         kvSets.delete(oldId); if (oldKv !== kv) dropKv(oldKv);
       }
       m = makeKv(); kvSets.set(id, m);
@@ -1738,6 +1740,7 @@ export async function createEngine(shardUrl, opts = {}) {
   const timing = { n: 0, encode: 0, wait: 0 };
   // Scout on a device: the edges (token embeddings, also the output layer since
   // small Qwen3 models tie them, + final norm), uploaded like any slice.
+  let turn = Promise.resolve();
   let headT = null;
   if (opts.headUrl) {
     const hm = await (await fetch(opts.headUrl + (opts.headUrl.includes('?') ? '&' : '?') + 'meta=1',
@@ -1819,8 +1822,11 @@ export async function createEngine(shardUrl, opts = {}) {
     get warmPasses() { return warm.passes; },
     // Scout on a device: one token in (looked up on the GPU), all layers, then
     // final norm + output layer + argmax; returns the next token id (wantNext).
+    // one caller at a time (Scout on this device + Scout's pool share an engine)
+    exclusive(fn) { const r = turn.then(fn, fn); turn = r.catch(() => {}); return r; },
     async step(tokenId, startPos, wantNext) {
       if (!headT) throw new Error('this engine has no input/output layers loaded');
+      useSession('local');
       if (startPos >= MAX_CTX) throw new Error('context longer than ' + MAX_CTX);
       position = startPos;
       device.queue.writeBuffer(headT.eu, 0, new Uint32Array([tokenId, H, 0, 0]));
@@ -3055,8 +3061,9 @@ export async function startLocalScout({ info, say, onProgress, signal }) {
   const tok = tokMod.makeTokenizer(await (await fetch('/scout/tokenizer.json', signal ? { signal } : undefined)).json());
   const name = encodeURIComponent(info.path_name);
   const engine = await createEngine(`/shard?model=${name}&start=0&end=${info.layers}`,
-    { onStatus: (m, c) => say('scout: ' + m, c), onProgress, signal, maxCtx: info.max_ctx, maxSessions: 1,
+    { onStatus: (m, c) => say('scout: ' + m, c), onProgress, signal, maxCtx: info.max_ctx, maxSessions: 2,
       headUrl: `/shard/head?model=${name}` });
+  engine.shared = true;          // may also serve Scout's pool for other devices
   let busy = false, tokens = 0, ms = 0;
   return {
     model: info.model,
@@ -3072,16 +3079,16 @@ export async function startLocalScout({ info, say, onProgress, signal }) {
           msgs = msgs.slice(1); ids = tok.encode(tokMod.chatPrompt(msgs));
         }
         if (ids.length > info.max_ctx - maxTokens - 4) ids = ids.slice(-(info.max_ctx - maxTokens - 4));
-        engine.reset();
-        for (let i = 0; i < ids.length - 1; i++) await engine.step(ids[i], i, false);
-        let next = await engine.step(ids[ids.length - 1], ids.length - 1, true);
+        const step = (id, pos, want) => engine.exclusive(() => engine.step(id, pos, want));   // take turns with the pool
+        for (let i = 0; i < ids.length - 1; i++) await step(ids[i], i, false);
+        let next = await step(ids[ids.length - 1], ids.length - 1, true);
         const dec = tok.decoder();
         let pos = ids.length, n = 0;
         while (!info.eos.includes(next) && n < maxTokens && !(stop && stop())) {
           const t = performance.now();
           const piece = dec(next);
           if (piece) onText(piece);
-          next = await engine.step(next, pos++, true);
+          next = await step(next, pos++, true);
           ms += performance.now() - t; tokens += 1; n += 1;
         }
         return n;
@@ -3108,7 +3115,7 @@ async function savedSlices() {
     }).filter(Boolean);
   } catch (e) { return []; }
 }
-export function startWorkerPage({ say, reload, onState }) {
+export function startWorkerPage({ say, reload, onState, getLocalEngine }) {
   let running = false;
   const p = new URLSearchParams(location.search);
   const token = p.get('token') || '';
@@ -3152,7 +3159,7 @@ export function startWorkerPage({ say, reload, onState }) {
       if (crashed) { q.set('crashed', crashed); crashed = ''; }
       const wsUrl = `${scheme}://${location.host}/ws?${q}`;
       say('connecting as ' + name + (have.length ? ' (saved: ' + have.join(', ') + ')' : ''), 'muted');
-      workerMain({ shardUrl: '/shard', wsUrl, onStatus: say })
+      workerMain({ shardUrl: '/shard', wsUrl, onStatus: say, getLocalEngine })
         .catch((e) => say('worker stopped: ' + e, 'bad'))
         .then((result) => {
           running = false;
@@ -3213,7 +3220,7 @@ function toHalf(v) {
   return sign | ((e << 10) + ((m + 0x1000) >>> 13));
 }
 
-export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
+export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine }) {
   const say = onStatus || (() => {});
   const enc = new TextEncoder();
   const dec = new TextDecoder();
@@ -3242,6 +3249,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
     const ws = new WebSocket(wsUrl);
     ws.binaryType = 'arraybuffer';
     let engine = null;
+    let scoutEngine = null;     // Scout's pool (frames tagged pool: 'scout'); may be the device's own Scout
 
     ws.onopen = () => {
       say('connected to coordinator');
@@ -3332,11 +3340,29 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
         }
         if (header.op === 'hello') {
           say('assigned "' + (header.name || 'worker') + '" — layers ' +
-              header.start + ':' + header.end, 'ok');
+              header.start + ':' + header.end + (header.pool === 'scout' ? ' (Scout)' : ''), 'ok');
           try {   // show the host's name for this device (iphone-4, not just iphone)
             const me = typeof document !== 'undefined' && document.getElementById('me');
             if (me && header.name) me.textContent = 'This device: ' + header.name;
           } catch (e) {}
+          // Scout's pool on a device that runs Scout for itself (11-21, Butch: "that's
+          // the whole point"): serve the pool from the copy already loaded, no
+          // second download, no extra memory for weights.
+          if (header.pool === 'scout' && getLocalEngine) {
+            let shared = null;
+            // Scout may still be loading here: keep the host from thinking we froze
+            const ka = setInterval(() => { try { if (ws.readyState === 1) ws.send(encodeFrame({ op: 'progress', id: header.id, got: 0, total: 0 }, new Uint8Array(0))); } catch (e) {} }, 5000);
+            try { shared = await getLocalEngine(header); } catch (e) { shared = null; } finally { clearInterval(ka); }
+            if (shared) {
+              if (scoutEngine && scoutEngine !== shared && scoutEngine.dispose && !scoutEngine.shared) scoutEngine.dispose();
+              scoutEngine = shared;          // the crew slice (engine) stays loaded beside it
+              say('layers ' + header.start + ':' + header.end + ' ready on this device (the same copy Scout uses here)', 'ok');
+              ws.send(encodeFrame({ op: 'hello', ok: true, id: header.id, model: header.model,
+                                    start: header.start, end: header.end, device: shared.kind || 'webgpu',
+                                    hidden: shared.manifest.hidden, layers: shared.manifest.layers, shared: true }, new Uint8Array(0)));
+              return;
+            }
+          }
           // While the slice downloads and loads, tell the host every few seconds.
           // A connection that carries nothing for minutes gets closed somewhere
           // on the way (seen with 400 MB slices over a mesh Wi-Fi), the page
@@ -3355,7 +3381,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           // normal disconnect clears it (see ws.onclose).
           const sliceId = `${header.model}:${header.start}-${header.end}`;
           try { localStorage.setItem('qm_loading', sliceId); } catch (e) {}
-          if (engine && engine.dispose) { engine.dispose(); }
+          // a Scout-pool load keeps the crew slice aside and becomes scoutEngine at the end
+          const crewKeep = header.pool === 'scout' ? engine : null;
+          if (header.pool === 'scout') { if (scoutEngine && scoutEngine.dispose && !scoutEngine.shared) scoutEngine.dispose(); scoutEngine = null; }
+          else if (engine && engine.dispose && !engine.shared) { engine.dispose(); }   // never the device's own Scout
           engine = null;
           try {
             const be = await pickBackend();
@@ -3364,7 +3393,8 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             const make = be === 'webgpu' ? createEngine
                        : (url, o) => createCpuEngine(url, { ...o, backend: be });
             engine = await make(
-              `${shardUrl}?start=${header.start}&end=${header.end}`,
+              `${shardUrl}?start=${header.start}&end=${header.end}` +
+                (header.shard_model ? '&model=' + encodeURIComponent(header.shard_model) : ''),   // Scout's pool
               { onStatus: say, signal: loadAbort.signal,
                 // the crash marker names the layer being loaded: if the page is
                 // killed, the host learns the exact count it held (layer - start)
@@ -3447,6 +3477,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
                                 start: header.start, end: header.end,
                                 device: engine.kind || 'webgpu', hidden: engine.manifest.hidden,
                                 layers: engine.manifest.layers }, new Uint8Array(0)));
+          if (header.pool === 'scout') { scoutEngine = engine; engine = crewKeep; return; }
           if (engine.startWarm && header.warm !== false) {
             // only within 10 s of real work: warm during answers, idle between them
             engine.startWarm(() => busy > 0, () => performance.now() - lastWork < 10000);
@@ -3455,9 +3486,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           return;
         }
         if (header.op === 'forward') {
+          const E = header.pool === 'scout' ? scoutEngine : engine;
           say('forward #' + header.id + ' n=' + header.n + ' at ' + header.start_pos,
               'muted');
-          if (!engine) throw new Error('no engine');
+          if (!E) throw new Error(header.pool === 'scout' ? 'no Scout layers on this device' : 'no engine');
           const tStart = performance.now();
           const queued = event.arrived ? tStart - event.arrived : 0;
           const n = header.n;
@@ -3473,22 +3505,24 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             new Uint8Array(input.buffer).set(blob.subarray(0, n * hidden * 4));
           }
           let out = new Float32Array(n * hidden);
-          if (engine.useSession) engine.useSession(header.session);
-          const t0 = performance.now();
-          if (engine.forwardBatch) {
-            out = await engine.forwardBatch(input, n, header.start_pos);
-          } else {
+          const compute = async () => {
+            if (E.useSession) E.useSession(header.session);
+            if (E.forwardBatch) return await E.forwardBatch(input, n, header.start_pos);
+            const o = new Float32Array(n * hidden);
             for (let row = 0; row < n; row++) {
               const slice = input.subarray(row * hidden, (row + 1) * hidden);
-              const y = await engine.forward(slice, header.start_pos + row);
-              out.set(y, row * hidden);
+              o.set(await E.forward(slice, header.start_pos + row), row * hidden);
             }
-          }
+            return o;
+          };
+          const t0 = performance.now();
+          // an E shared with Scout on this device takes turns with it
+          out = E.exclusive ? await E.exclusive(compute) : await compute();
           const ms = performance.now() - t0;
           say('forward #' + header.id + ' done in ' + ms.toFixed(1) + ' ms', 'ok');
-          const tm = engine.timing;
+          const tm = E.timing;
           if (tm.n >= 20) {
-            reportDiag(`timing over ${tm.n} passes (${engine.manifest.layers} layers): ` +
+            reportDiag(`timing over ${tm.n} passes (${E.manifest.layers} layers): ` +
                        `encode+submit ${(tm.encode / tm.n).toFixed(1)} ms, ` +
                        `gpu+readback wait ${(tm.wait / tm.n).toFixed(1)} ms per pass`);
             tm.n = 0; tm.encode = 0; tm.wait = 0;
@@ -3500,7 +3534,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
               for (let i = 0; i < out.length; i++) payload[i] = toHalf(out[i]);
             }
             const frame = encodeFrame({ op: 'forward', ok: true, id: header.id,
-                                        ms: +ms.toFixed(2), position: engine.position,
+                                        ms: +ms.toFixed(2), position: E.position,
                                         wire: header.wire === 'f16' ? 'f16' : 'f32',
                                         // where the rest of the hop goes on this page
                                         q_ms: +queued.toFixed(1),
@@ -3518,16 +3552,19 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
           return;
         }
         if (header.op === 'reset') {
-          if (engine) engine.reset(header.session);
+          const E = header.pool === 'scout' ? scoutEngine : engine;
+          if (E) E.reset(header.session);
           ws.send(encodeFrame({ op: 'reset', ok: true, id: header.id }, new Uint8Array(0)));
           return;
         }
         if (header.op === 'fork') {             // silent: no reply
-          if (engine && engine.fork) engine.fork(header.src, header.dst, header.keep);
+          const E = header.pool === 'scout' ? scoutEngine : engine;
+          if (E && E.fork) E.fork(header.src, header.dst, header.keep);
           return;
         }
         if (header.op === 'truncate') {
-          if (engine) { if (engine.useSession) engine.useSession(header.session); engine.truncate(header.keep); }
+          const E = header.pool === 'scout' ? scoutEngine : engine;
+          if (E) { if (E.useSession) E.useSession(header.session); E.truncate(header.keep); }
           ws.send(encodeFrame({ op: 'truncate', ok: true, id: header.id, positions: header.keep },
                               new Uint8Array(0)));
           return;

@@ -158,6 +158,14 @@ try {
     await say(s, 'Plan a weekend trip for my family');
     check('crew-sized still builds a prompt for the crew', await waitQ(s, 1));
   });
+  await step('serves the pool too', async () => {
+    await fresh(s, B + '/?token=demo&demo_local=1&demo_pool=1');
+    await s.click('#joinbtn');
+    check('a device that runs Scout hands the same copy to Scout\'s pool', await s.waitFor(`WK.lines.some((l) => l.includes('the same copy Scout uses here'))`, 25000), await s.ev(`WK.lines.slice(-3).join(' | ')`));
+    check('...without loading Scout twice', await s.ev(`LOCAL.state === 'ready'`));
+    await s.ev(`go('gear')`); await sleep(400);
+    check('Gear: also serves Scout to friends', await s.waitFor(`${txt('#scout-where')}.includes('also serves Scout to friends')`, 3000), await s.ev(txt('#scout-where')));
+  });
   await step('network scout', async () => {
     await fresh(s, B + '/?token=demo');
     await joinNow(s);
@@ -438,10 +446,39 @@ try {
       (await s.ev(`(async () => (await (await fetch('/friends/status?dev=' + devId())).json()).me.eligible)()`)) === true);
   });
 
+  section = 'desktop: Scout\'s pool of devices';
+  await step('scout pool', async () => {
+    await fresh(s, B + '/?token=demo');
+    await joinNow(s); await s.ev(`go('home')`); await sleep(300);
+    await demoSet(B, 'pool=up');
+    await say(s, 'hi, who are you?');
+    check('quick question answered by Scout\'s pool', await s.waitFor(`[...document.querySelectorAll('#thread .say .body')].pop() && [...document.querySelectorAll('#thread .say .body')].pop().textContent.includes('pool of devices answered')`, 9000),
+      await s.ev(`([...document.querySelectorAll('#thread .say .body')].pop()||{}).textContent`));
+    check('labeled as the pool', (await s.ev(`[...document.querySelectorAll('#thread .who')].pop().textContent`)).includes('pool of devices'));
+    await s.click('nav.tabs button[data-tab=gear]');
+    check('Gear: Scout runs on a pool of 2 devices (named)', await s.waitFor(`${txt('#scout-net')}.includes('runs on a pool of 2 devices') && ${txt('#scout-net')}.includes('Pixel 7')`, 5000), await s.ev(txt('#scout-net')));
+    check('Gear: the pool device card says Scout\'s pool', (await s.ev(txt('#gearbox'))).includes('of Scout’s model (Scout’s pool)'));
+    await demoSet(B, 'pool=dropped');
+    await s.click('nav.tabs button[data-tab=home]');
+    await say(s, 'hello again');
+    check('a pool device dropped: the host Mac\'s Scout answers instead', await s.waitFor(`[...document.querySelectorAll('#thread .say .body')].pop().textContent.includes('No model ran to make it')`, 9000),
+      await s.ev(`([...document.querySelectorAll('#thread .say .body')].pop()||{}).textContent`));
+    await demoSet(B, 'pool=off');
+    await s.click('nav.tabs button[data-tab=gear]');
+    check('Gear: back to the host Mac', await s.waitFor(`${txt('#scout-net')}.includes('runs on the host Mac')`, 6000), await s.ev(txt('#scout-net')));
+  });
+  await step('carrying scout', async () => {
+    await fresh(s, B + '/?token=demo&demo_pool=1');
+    await s.click('#joinbtn');
+    check('a device picked for Scout\'s pool says so at the hooray', await s.waitFor(`${txt('#clip-t')}.includes('carries part of me for friends')`, 20000), await s.ev(txt('#clip-t')));
+    await s.ev(`go('welcome')`); await sleep(300);
+    check('checklist: Scout\'s layers, carrying Scout for others', (await s.ev(txt('#steps'))).includes('Scout’s layers 0–6') && (await s.ev(txt('#steps'))).includes('carrying Scout for others'), await s.ev(txt('#steps')));
+  });
+
   section = 'desktop: the host Mac with nothing connected';
   await step('empty host', async () => {
     await fresh(s, E + '/');
-    check('host sees "This Mac runs the camp"', await s.waitFor(`${txt('#welcomebox h1')}.includes('This Mac runs the camp')`, 3000));
+    check('host sees "This Mac is the host"', await s.waitFor(`${txt('#welcomebox h1')}.includes('This Mac is the host')`, 3000));
     check('honest status: crew not ready, Scout off, 0 friends', (await s.ev(txt('#welcomebox'))).includes('0 friend devices') && (await s.ev(txt('#welcomebox'))).includes('off'));
     check('no DEMO banner on real (empty) data', !(await s.ev(visible('.demo'))));
     await s.shot(SHOTS + '/d12_host_empty.png');

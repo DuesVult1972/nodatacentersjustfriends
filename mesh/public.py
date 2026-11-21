@@ -1,0 +1,268 @@
+"""Going online (2026-11-21): the gate in front of the host when it is reachable
+from the internet through a tunnel (QWENMESH_PUBLIC=1).
+
+The danger this closes: a tunnel (cloudflared) connects to the host from this
+Mac, so every internet request arrives from 127.0.0.1. Without this gate every
+stranger would look like the host itself (crew access, no invite needed). Here a
+request is LOCAL only if it came from this Mac AND carries no proxy headers.
+
+For everyone else, in public mode:
+  * the invite code is required (link ?token=, then an HttpOnly cookie, or the
+    X-NDC-Token header); a bad code is answered with a plain "you need an invite
+    link" page, and repeated bad codes lock that address out for a while
+  * only the app's own routes are reachable; every developer/test page is 404
+  * per-address rate limits, at most 3 crew/Scout jobs in line per address,
+    at most 8 device connections per address and 200 overall
+  * layer downloads share a speed cap (QWENMESH_UPLOAD_MBPS, default 12 Mbps),
+    so a friend's first join does not swamp the uplink (measured 11-21: 23.7 Mbps
+    up, and 2.8 s of lag when it is full)
+"""
+from __future__ import annotations
+
+import hmac
+import os
+import threading
+import time
+from http.cookies import SimpleCookie
+from urllib.parse import parse_qs, urlparse
+
+PUBLIC = os.environ.get("QWENMESH_PUBLIC") == "1"
+COOKIE = "ndc_token"
+UPLOAD_MBPS = float(os.environ.get("QWENMESH_UPLOAD_MBPS", "12"))
+
+ALLOW_GET = {"/", "/worker", "/probe", "/friends/status", "/shader.js", "/shard", "/shard/head",
+             "/scout/local/info", "/scout/tokenizer.json", "/scout/tokenizer.js", "/ws", "/diag/report"}
+ALLOW_GET_PREFIX = ("/static/fox/", "/jobs/")
+ALLOW_POST = {"/jobs", "/scout/plan", "/scout/clarify", "/device/identify", "/probe/report"}
+ALLOW_POST_SUFFIX = ("/cancel",)          # /jobs/<id>/cancel
+OPEN_WITHOUT_TOKEN = {"/static/fox/"}      # the "need an invite" page shows the fox
+LIMITS = {"post_jobs": (20, 60), "post": (60, 60), "get": (900, 60), "badtoken": (10, 600)}
+MAX_JOBS_PER_ADDR = 3
+MAX_WS_PER_ADDR = 8
+MAX_WS_TOTAL = 200
+
+_lock = threading.Lock()
+_hits: dict[tuple, list[float]] = {}
+_blocked: dict[str, float] = {}
+_ws: dict[str, int] = {}
+_jobs: dict[str, list] = {}
+
+
+def proxied(handler) -> bool:
+    h = handler.headers
+    return bool(h.get("CF-Connecting-IP") or h.get("X-Forwarded-For") or h.get("CF-Ray"))
+
+
+def client_ip(handler) -> str:
+    h = handler.headers
+    ip = h.get("CF-Connecting-IP") or (h.get("X-Forwarded-For") or "").split(",")[0].strip()
+    if ip:
+        return ip[:64]
+    try:
+        return handler.client_address[0]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def is_local(handler) -> bool:
+    """This Mac itself: loopback AND no proxy headers (a tunnel adds them)."""
+    try:
+        addr = handler.client_address[0]
+    except Exception:  # noqa: BLE001
+        return False
+    return addr in ("127.0.0.1", "::1") and not proxied(handler)
+
+
+def presented_token(handler) -> str:
+    q = parse_qs(urlparse(handler.path).query)
+    if q.get("token"):
+        return q["token"][0]
+    if handler.headers.get("X-NDC-Token"):
+        return handler.headers["X-NDC-Token"]
+    raw = handler.headers.get("Cookie")
+    if raw:
+        c = SimpleCookie()
+        try:
+            c.load(raw)
+        except Exception:  # noqa: BLE001
+            return ""
+        if COOKIE in c:
+            return c[COOKIE].value
+    return ""
+
+
+def _rate(key: tuple, limit: tuple[int, int]) -> bool:
+    n, window = limit
+    now = time.time()
+    with _lock:
+        hits = [t for t in _hits.get(key, []) if now - t < window]
+        if len(hits) >= n:
+            _hits[key] = hits
+            return False
+        hits.append(now)
+        _hits[key] = hits
+        return True
+
+
+def _allowed_path(method: str, path: str) -> bool:
+    if method == "GET":
+        return path in ALLOW_GET or path.startswith(ALLOW_GET_PREFIX)
+    return path in ALLOW_POST or (path.startswith("/jobs/") and path.endswith(ALLOW_POST_SUFFIX))
+
+
+NEED_INVITE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>No Data Centers, Just Friends</title>
+<style>body{font:17px/1.5 -apple-system,system-ui,sans-serif;background:#fff1d4;color:#202020;margin:0;
+display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
+.c{max-width:420px;text-align:center}img{width:140px}h1{font-family:Rockwell,Georgia,serif}</style></head>
+<body><div class="c"><img src="/static/fox/surprised.webp" alt="Scout the fox">
+<h1>You need an invite link.</h1><p>Ask the friend who invited you to send the link again.
+It ends in <code>?token=…</code>.</p></div></body></html>"""
+
+
+def gate(handler, state, method: str) -> bool:
+    """True = carry on. False = this function already answered."""
+    if not PUBLIC or is_local(handler):
+        return True
+    if _www_redirect(handler):
+        return False
+    path = urlparse(handler.path).path
+    ip = client_ip(handler)
+    now = time.time()
+    with _lock:
+        until = _blocked.get(ip, 0)
+    if until > now:
+        handler._send(429, b'{"error":"too many tries; wait a few minutes"}', "application/json")
+        return False
+    if not _allowed_path(method, path):
+        handler._send(404, b'{"error":"not found"}', "application/json")
+        return False
+    if path.startswith(tuple(OPEN_WITHOUT_TOKEN)):
+        return _rate((ip, "get"), LIMITS["get"]) or _too_many(handler)
+    tok = presented_token(handler)
+    good = bool(tok) and hmac.compare_digest(tok.encode(), str(state.token).encode())
+    if not good:
+        if tok and not _rate((ip, "badtoken"), LIMITS["badtoken"]):
+            with _lock:
+                _blocked[ip] = now + 600
+            handler._send(429, b'{"error":"too many tries; wait a few minutes"}', "application/json")
+            return False
+        if method == "GET" and path in ("/", "/worker", "/probe"):
+            body = NEED_INVITE.encode()
+            handler.send_response(401)
+            handler.send_header("Content-Type", "text/html; charset=utf-8")
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+        else:
+            handler._send(401, b'{"error":"you need an invite link"}', "application/json")
+        return False
+    bucket = ("post_jobs" if (method == "POST" and path == "/jobs") else
+              "post" if method == "POST" else "get")
+    if not _rate((ip, bucket), LIMITS[bucket]):
+        return _too_many(handler)
+    if method == "POST" and path == "/jobs" and active_jobs(state, ip) >= MAX_JOBS_PER_ADDR:
+        handler._send(429, b'{"error":"you already have 3 questions in line; wait for one to finish"}',
+                      "application/json")
+        return False
+    return True
+
+
+def _www_redirect(handler) -> bool:
+    """One address for everyone: www.<domain> answers with a permanent redirect
+    to the bare domain (same path and ?token=), so the invite cookie lives on
+    one address only."""
+    host = (handler.headers.get("Host") or "").split(":")[0].lower()
+    if not host.startswith("www.") or len(host) < 6:
+        return False
+    bare = host[4:]
+    if not all(c.isalnum() or c in ".-" for c in bare):
+        return False
+    target = f"https://{bare}{handler.path if handler.path.startswith('/') else '/'}"
+    handler.send_response(308)          # 308 keeps POST a POST
+    handler.send_header("Location", target)
+    handler.send_header("Content-Length", "0")
+    handler.end_headers()
+    return True
+
+
+def _too_many(handler) -> bool:
+    handler._send(429, b'{"error":"slow down a little"}', "application/json")
+    return False
+
+
+def cookie_header(state) -> str:
+    """Set on the app page so every later request (fetch, module, WebSocket)
+    carries the invite without exposing it to scripts."""
+    return f"{COOKIE}={state.token}; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict"
+
+
+# -- per-address bookkeeping -----------------------------------------------------
+def note_job(ip: str, job_id: str) -> None:
+    with _lock:
+        _jobs.setdefault(ip, []).append(job_id)
+        _jobs[ip] = _jobs[ip][-20:]
+
+
+def active_jobs(state, ip: str) -> int:
+    with _lock:
+        ids = list(_jobs.get(ip, []))
+    n = 0
+    for jid in ids:
+        j = state.jobs.get(jid) if getattr(state, "jobs", None) else None
+        if j and j.get("status") in ("queued", "processing"):
+            n += 1
+    return n
+
+
+def ws_open(handler) -> bool:
+    if not PUBLIC or is_local(handler):
+        return True
+    ip = client_ip(handler)
+    with _lock:
+        if _ws.get(ip, 0) >= MAX_WS_PER_ADDR or sum(_ws.values()) >= MAX_WS_TOTAL:
+            return False
+        _ws[ip] = _ws.get(ip, 0) + 1
+    return True
+
+
+def ws_closed(handler) -> None:
+    if not PUBLIC or is_local(handler):
+        return
+    ip = client_ip(handler)
+    with _lock:
+        _ws[ip] = max(0, _ws.get(ip, 0) - 1)
+
+
+class UploadCap:
+    """One shared speed limit for layer downloads that leave through the tunnel."""
+
+    def __init__(self, mbps: float):
+        self.rate = mbps * 1e6 / 8
+        self.lock = threading.Lock()
+        self.next_free = time.time()
+
+    def wait(self, nbytes: int) -> None:
+        if self.rate <= 0:
+            return
+        with self.lock:
+            now = time.time()
+            start = max(now, self.next_free)
+            self.next_free = start + nbytes / self.rate
+            delay = start - now
+        if delay > 0:
+            time.sleep(delay)
+
+
+UPLOAD = UploadCap(UPLOAD_MBPS)
+
+
+def send_capped(handler, view) -> None:
+    """Write a big body in 256 KB pieces, paced by the upload cap when remote."""
+    capped = PUBLIC and not is_local(handler)
+    step = 1 << 18
+    for off in range(0, len(view), step):
+        piece = view[off:off + step]
+        if capped:
+            UPLOAD.wait(len(piece))
+        handler.wfile.write(piece)

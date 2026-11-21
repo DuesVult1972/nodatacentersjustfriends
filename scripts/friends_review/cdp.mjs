@@ -35,7 +35,10 @@ export async function launch({ port = 9400 + Math.floor(Math.random() * 500), w 
     }
   });
   await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable');
-  s.close = () => { try { ws.close(); } catch (e) {} proc.kill(); };
+  // close = also delete this test profile: each one caches model layers (11-21: a
+  // day of tests filled the disk with 12 GB of them)
+  s.close = () => { try { ws.close(); } catch (e) {} proc.kill();
+    setTimeout(() => { try { fs.rmSync(prof, { recursive: true, force: true }); } catch (e) {} }, 1500); };
   s.ev = async (expr) => {
     const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
     if (r.exceptionDetails) throw new Error('eval failed: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text) + ' :: ' + expr.slice(0, 80));

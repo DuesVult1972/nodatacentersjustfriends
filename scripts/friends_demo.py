@@ -21,6 +21,7 @@ from mesh.host import HostState, make_handler  # noqa: E402
 
 WORDS = ("Here is a demo answer, typed out word by word so the page can be seen "
          "doing its thing. No model ran to make it. ").split(" ")
+POOL_WORDS = "Scout's pool of devices answered this DEMO question. No model ran. ".split(" ")
 
 
 # DEMO engine for the device check: the same status lines the real engine prints
@@ -35,7 +36,7 @@ export async function clearSavedSlices(say) { say('all saved layers removed from
 export async function startLocalScout({ say }) {
   for (let l = 0; l < 4; l++) await L(say, `scout: layer ${l} proven (${l + 1} of 4)`, 250);
   let busy = false;
-  return { model: 'Qwen3-0.6B.q4 (DEMO)', get busy() { return busy; }, msPerToken: 60,
+  return { model: 'Qwen3-0.6B.q4 (DEMO)', get busy() { return busy; }, msPerToken: 60, engine: { shared: true, demo: true },
     async generate(messages, maxTokens, onText, stop) {
       busy = true;
       try {
@@ -45,7 +46,7 @@ export async function startLocalScout({ say }) {
       } finally { busy = false; }
     } };
 }
-export function startWorkerPage({ say }) {
+export function startWorkerPage({ say, getLocalEngine }) {
   let name = 'device'; try { name = localStorage.getItem('qm_name') || 'Demo phone'; } catch (e) {}
   // the device counts as in the pool once its layers are in (like the real host)
   const seated = () => { try { if (!localStorage.getItem('qm_dev')) localStorage.setItem('qm_dev', 'demo-dev-1'); } catch (e) {} };
@@ -76,12 +77,19 @@ export function startWorkerPage({ say }) {
       : { ok: false, why: 'it needs 700 MB and this device held 448 MB (DEMO)', t: Date.now() })); } catch (e) {}
     await L(say, local ? 'Scout can run on this device (Qwen3-0.6B.q4 (DEMO), about 60 ms per word)' : 'Scout will use the network: it needs 700 MB and this device held 448 MB (DEMO)', 300);
     await L(say, 'speed: 21.4 ms per layer, memory 448 MB (DEMO)', 300);
-    await L(say, 'assigned "' + name + '" — layers 0:6 (DEMO)', 900);
+    const scoutPool = !!new URLSearchParams(location.search).get('demo_pool');
+    await L(say, 'assigned "' + name + '" — layers 0:6' + (scoutPool ? ' (Scout)' : ''), 900);
     if (!(await load(6, false))) {
       await L(say, 'assigned "' + name + '" — layers 0:' + stopAt + ' (DEMO, re-planned)', 1500);
       await load(stopAt, true);
       seated(); await L(say, 'layers 0:' + stopAt + ' ready on this device', 400);
     } else { seated(); await L(say, 'layers 0:6 ready on this device', 400); }
+    // ?demo_local=1&demo_pool=1: the camp asks this device to serve Scout's pool too;
+    // the page hands over its own Scout copy (the real hand-over code in the page)
+    if (scoutPool && local && getLocalEngine) {
+      const e = await getLocalEngine({ pool: 'scout', model: 'Qwen3-0.6B.q4 (DEMO)', start: 0, end: 4 });
+      say(e ? 'layers 0:4 ready on this device (the same copy Scout uses here)' : 'Scout pool: could not share this device\'s Scout', e ? 'ok' : 'bad');
+    }
     await L(say, 'screen kept on while this page is open', 300);
     let n = 1; setInterval(() => say('forward #' + (n++) + ' done in 21.4 ms', 'ok'), 5000);
   })();
@@ -108,7 +116,8 @@ class FakeModel:
         self.kind = kind
 
     def generate_ids(self, ids, max_tokens, temperature, on_token):
-        for i, w in enumerate(WORDS[:max_tokens]):
+        words = POOL_WORDS if getattr(self, "pipeline", None) is not None else WORDS
+        for i, w in enumerate(words[:max_tokens]):
             if FAIL[self.kind] and i == 3:
                 raise RuntimeError(f"DEMO: the {self.kind} model failed on purpose")
             time.sleep(self.delay)
@@ -132,6 +141,11 @@ class FakePipeline:
         return True
 
 
+class DroppedPipeline:
+    def check_alive(self, timeout=5.0):
+        raise RuntimeError("DEMO: a Scout pool device dropped")
+
+
 class FakePeer:
     def __init__(self, name, dev, work):
         self.name, self.dev, self.forwards_ok = name, dev, work
@@ -141,7 +155,7 @@ class FakeFleet:
     status = "DEMO: 3 devices serving"
     peers = {i: FakePeer(n, d, w) for i, (n, d, w) in enumerate([
         ("iPhone 11 Pro", "demo-dev-1", 412), ("iPad 8", "demo-dev-2", 388),
-        ("Windows laptop", "demo-dev-3", 951), ("iPhone XR", "demo-dev-4", 0)])}
+        ("Windows laptop", "demo-dev-3", 951), ("iPhone XR", "demo-dev-4", 0), ("Pixel 7", "demo-dev-5", 120)])}
 
     def summary(self):
         return {"status": self.status, "mac_layers": 24, "devices": [
@@ -151,7 +165,9 @@ class FakeFleet:
              "ms_per_layer": 24.0},
             {"name": "Windows laptop", "kind": "webgpu", "layers": [6, 14], "state": "serving",
              "ms_per_layer": 20.9},
-            {"name": "iPhone XR", "kind": "ios-webgl", "layers": None, "state": "standby"}]}
+            {"name": "iPhone XR", "kind": "ios-webgl", "layers": None, "state": "standby"},
+            {"name": "Pixel 7", "kind": "webgpu", "layers": [0, 28], "state": "serving", "pool": "scout",
+             "ms_per_layer": 3.1}]}
 
 
 def make_empty_state():
@@ -169,11 +185,11 @@ def make_state():
     state.coordinator = FakeModel(0.35)
     friends.attach(state)
     state.light = FakeLight()
-    state.demo_regions = [   # DEMO camps (made up)
-        {"name": "Upstate camp", "spot": "na-east", "online": 6, "available": 4, "active": 3, "you": True},
-        {"name": "Rockies camp", "spot": "na-west", "online": 9, "available": 7, "active": 0, "you": False},
-        {"name": "Lisbon camp", "spot": "europe", "online": 4, "available": 3, "active": 3, "you": False},
-        {"name": "Osaka camp", "spot": "asia", "online": 2, "available": 2, "active": 0, "you": False}]
+    state.demo_regions = [   # DEMO regions (made up)
+        {"name": "Upstate", "spot": "na-east", "online": 6, "available": 4, "active": 3, "you": True},
+        {"name": "Rockies", "spot": "na-west", "online": 9, "available": 7, "active": 0, "you": False},
+        {"name": "Lisbon", "spot": "europe", "online": 4, "available": 3, "active": 3, "you": False},
+        {"name": "Osaka", "spot": "asia", "online": 2, "available": 2, "active": 0, "you": False}]
     return state
 
 
@@ -199,6 +215,17 @@ def main():
                 # /demo/set?crew=up|down|fail&scout=up|down|fail : drive failure states
                 from urllib.parse import parse_qs, urlparse
                 q = parse_qs(urlparse(self.path).query)
+                pool = (q.get("pool") or [""])[0]       # /demo/set?pool=up|dropped|off: Scout's pool
+                if pool == "up":
+                    state.scout_pool = FakeModel(0.05, "scout")
+                    state.scout_pool.pipeline = FakePipeline()
+                    state.scout_pool_info = {"devices": ["Pixel 7 (DEMO)", "iPad Air (DEMO)"], "ms_per_token": 90}
+                elif pool == "dropped":
+                    state.scout_pool = FakeModel(0.05, "scout")
+                    state.scout_pool.pipeline = DroppedPipeline()
+                    state.scout_pool_info = {"devices": ["Pixel 7 (DEMO)"], "ms_per_token": 90}
+                elif pool == "off":
+                    state.scout_pool = None
                 for kind, attr in (("crew", "coordinator"), ("scout", "light")):
                     v = (q.get(kind) or [""])[0]
                     if v:

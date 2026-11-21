@@ -30,7 +30,7 @@ import threading
 import time
 from pathlib import Path
 
-from .jobs import JobBoard
+from .jobs import Cancelled, JobBoard
 
 HISTORY = 12                       # messages of context sent with each request
 MIN_CLUSTER = 3                    # map: counts below this show as "fewer than 3"
@@ -138,6 +138,8 @@ def attach(state, light_path: str | None = None) -> None:
 
     def light_ok():
         lm = state.light
+        if getattr(state, "scout_pool", None) is not None:      # Scout's pool of devices
+            return True, "", (lm.name if lm else "Scout") + " · pool of devices"
         if lm is None:
             return False, "Scout's own model is off on this host (start it with --light)", ""
         if lm.state != "ready":
@@ -150,8 +152,36 @@ def attach(state, light_path: str | None = None) -> None:
         state.coordinator.generate_ids(ids, max_tokens=max_tokens, temperature=0.0,
                                        on_token=lambda _t, text: emit(text))
 
+    state.scout_pool_lock = threading.Lock()
+
+    def light_run(messages, max_tokens, emit):
+        """Scout's pool when it is up (one answer at a time through it), else the
+        host Mac's Scout. A pool device dropping before any word is out just hands
+        the answer to the Mac; after words are out, the error is shown."""
+        pool = getattr(state, "scout_pool", None)
+        if pool is not None:
+            said = []
+
+            def out(text):
+                said.append(text)
+                emit(text)
+            try:
+                with state.scout_pool_lock:
+                    pool.pipeline.check_alive(timeout=5.0)
+                    ids = messages_ids(pool.tokenizer, messages)
+                    pool.generate_ids(ids, max_tokens=max_tokens, temperature=0.0,
+                                      on_token=lambda _t, text: out(text))
+                return
+            except Cancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                if said or state.light is None or state.light.state != "ready":
+                    raise
+                print(json.dumps({"event": "scout_pool_fallback", "error": str(exc)[:160]}), flush=True)
+        state.light.run(messages, max_tokens, emit)
+
     state.jobs = JobBoard(
-        runners={"light": lambda m, n, e: state.light.run(m, n, e), "heavy": heavy_run},
+        runners={"light": light_run, "heavy": heavy_run},
         slots={"light": threading.BoundedSemaphore(2), "heavy": state.chat_slots},
         available={"light": light_ok, "heavy": heavy_ok})
 
@@ -181,7 +211,7 @@ def eligibility(state, dev: str, client: str) -> tuple[bool, str]:
     if os.environ.get("QWENMESH_OPEN_CREW") == "1":
         return True, "open crew (development setting)"
     if client in ("127.0.0.1", "::1", "localhost") and os.environ.get("QWENMESH_LOCAL_IS_HOST", "1") == "1":
-        return True, "this is the host camp"
+        return True, "this is the host"
     if not dev:
         return False, "join the crew to use the shared network"
     for p in _peers(state):
@@ -216,7 +246,7 @@ def friends_status(state, dev: str = "", client: str = "") -> dict:
     demo = bool(getattr(state, "demo", False))
     region = getattr(state, "demo_regions", None)
     if region is None:      # the real pool is one place: this host's camp (coarse label only)
-        region = [{"name": os.environ.get("QWENMESH_REGION", "Home camp"),
+        region = [{"name": os.environ.get("QWENMESH_REGION", "Home"),
                    "spot": os.environ.get("QWENMESH_REGION_SPOT", ""),
                    "online": len(online), "available": len(contributing), "active": active,
                    "you": True}]
@@ -225,7 +255,7 @@ def friends_status(state, dev: str = "", client: str = "") -> dict:
     gear = [{"name": d.get("name"), "kind": d.get("kind"), "layers": d.get("layers"),
              "state": d.get("state"), "ms_per_layer": d.get("ms_per_layer"),
              "work": d.get("work", 0), "this": bool(dev and d.get("dev") == dev),
-             "model": d.get("model"), "memory_mb": d.get("memory_mb")} for d in peers]
+             "model": d.get("model"), "memory_mb": d.get("memory_mb"), "pool": d.get("pool")} for d in peers]
     return {
         "demo": demo, "at": time.time(),
         "status": state.fleet.status if state.fleet is not None else "",
@@ -235,7 +265,9 @@ def friends_status(state, dev: str = "", client: str = "") -> dict:
                         else None),
         "crew": {"available": ok_h, "why": why_h, "model": name_h, "preview": True},
         "scout": {"available": ok_l, "why": why_l, "model": name_l,
-                  "state": lm.state if lm else "off"},
+                  "state": lm.state if lm else "off",
+                  "where": ("pool" if getattr(state, "scout_pool", None) is not None else "host" if ok_l else "off"),
+                  "pool": getattr(state, "scout_pool_info", None) if getattr(state, "scout_pool", None) is not None else None},
         "me": {"eligible": eligible, "why": why_e,
                # the host machine itself: it runs the camp, it does not join as a device
                "host": (not demo and client in ("127.0.0.1", "::1", "localhost")
@@ -253,25 +285,35 @@ def _json(handler, status: int, obj) -> None:
 
 
 def _client(handler) -> str:
-    try:
-        return handler.client_address[0]
-    except Exception:  # noqa: BLE001
-        return ""
+    """'127.0.0.1' only for this Mac itself; through a tunnel or a proxy header it
+    is the remote address (so the internet never counts as the host)."""
+    from . import public
+    if public.is_local(handler):
+        return "127.0.0.1"
+    ip = public.client_ip(handler)
+    return "remote:" + ip if ip in ("127.0.0.1", "::1", "localhost") else ip
 
 
 def handle_get(handler, state, route_path: str) -> bool:
     from urllib.parse import parse_qs, urlparse
 
-    if route_path in ("/", "/worker"):    # one app; /worker opens it on the join screen
-        from .friends_ui import APP_PAGE
-        handler._send(200, APP_PAGE.encode(), "text/html; charset=utf-8")
+    if route_path in ("/", "/worker", "/probe"):    # the app (+ the device check page)
+        from . import public
+        from .friends_ui import APP_PAGE, PROBE_PAGE
+        body = (PROBE_PAGE if route_path == "/probe" else APP_PAGE).encode()
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/html; charset=utf-8")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Frame-Options", "DENY")
+        handler.send_header("Referrer-Policy", "no-referrer")      # the invite never leaks in a Referer
+        if public.PUBLIC and not public.is_local(handler):
+            handler.send_header("Set-Cookie", public.cookie_header(state))
+        handler.end_headers()
+        handler.wfile.write(body)
         return True
     if route_path in ("/scout/local/info", "/scout/tokenizer.json", "/scout/tokenizer.js", "/shard/head"):
         return _scout_local_get(handler, state, route_path)
-    if route_path == "/probe":            # signature probe: what is this device? (no download)
-        from .friends_ui import PROBE_PAGE
-        handler._send(200, PROBE_PAGE.encode(), "text/html; charset=utf-8")
-        return True
     if route_path == "/friends/status":
         q = parse_qs(urlparse(handler.path).query)
         _json(handler, 200, friends_status(state, (q.get("dev") or [""])[0][:40], _client(handler)))
@@ -315,7 +357,7 @@ def _scout_local_get(handler, state, route_path: str) -> bool:
         handler.wfile.write(body)
         return True
     if not path:
-        _json(handler, 404, {"error": "no small model on this camp"})
+        _json(handler, 404, {"error": "Scout's small model isn't available right now"})
         return True
     if route_path == "/scout/tokenizer.json":
         body = sl.tokenizer_bytes(path)
@@ -328,7 +370,7 @@ def _scout_local_get(handler, state, route_path: str) -> bool:
         return True
     q = parse_qs(urlparse(handler.path).query)
     if (q.get("model") or [""])[0] != Path(path).name:
-        _json(handler, 404, {"error": "no such model on this camp"})
+        _json(handler, 404, {"error": "no such model here"})
         return True
     manifest, blob = sl.head_shard(path)
     if q.get("meta"):
@@ -338,9 +380,8 @@ def _scout_local_get(handler, state, route_path: str) -> bool:
     handler.send_header("Content-Type", "application/octet-stream")
     handler.send_header("Content-Length", str(len(blob)))
     handler.end_headers()
-    view = memoryview(blob)
-    for off in range(0, len(view), 1 << 20):
-        handler.wfile.write(view[off:off + (1 << 20)])
+    from . import public
+    public.send_capped(handler, memoryview(blob))
     return True
 
 
@@ -386,7 +427,7 @@ def handle_post(handler, state, route_path: str) -> bool:
                 out = identify(body)
             else:                            # a person says what this device is
                 if str(body.get("token", "")) != str(getattr(state, "token", "")):
-                    raise ValueError("saving needs the camp's invite code (open the probe from the join link)")
+                    raise ValueError("saving needs your invite code (open the probe from the join link)")
                 sig = body.get("sig") or {}
                 model = clean_label(body.get("model", ""))
                 if not model:
@@ -443,6 +484,8 @@ def handle_post(handler, state, route_path: str) -> bool:
         except (ValueError, json.JSONDecodeError) as exc:
             _json(handler, 400, {"error": str(exc)})
             return True
+        from . import public
+        public.note_job(public.client_ip(handler), job.id)          # per-address job cap
         _json(handler, 200, state.jobs.get(job.id))
         return True
     if route_path.startswith("/jobs/") and route_path.endswith("/cancel"):

@@ -12,12 +12,14 @@ receives the result, and compares it against torch.
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import public
 from .link import lan_addresses
 from .wsproto import WSSocket, handshake
 
@@ -245,6 +247,8 @@ def make_handler(state: HostState):
 
         def do_GET(self) -> None:  # noqa: N802 - stdlib API
             route = self.path.split("?")[0]
+            if not public.gate(self, state, "GET"):       # online: invite + allow-list + limits
+                return
             if friends.handle_get(self, state, route):
                 return
             if route == "/classic":
@@ -380,8 +384,7 @@ document.getElementById('go').onclick=async()=>{
                     self.send_header("Content-Type", "application/octet-stream")
                     self.send_header("Content-Length", str(len(blob)))
                     self.end_headers()
-                    for offset in range(0, len(view), 1 << 20):
-                        self.wfile.write(view[offset:offset + (1 << 20)])
+                    public.send_capped(self, view)    # paced when it leaves through the tunnel
                 return
             if route == "/ws":
                 self._upgrade()
@@ -427,7 +430,13 @@ document.getElementById('go').onclick=async()=>{
                 pass
             sock = WSSocket(self.connection, "/ws", dict(self.headers.items()))
             if state.fleet is not None:
-                state.fleet.join(sock, query)
+                if not public.ws_open(self):          # per-address / total device caps
+                    self.close_connection = True
+                    return
+                try:
+                    state.fleet.join(sock, query)
+                finally:
+                    public.ws_closed(self)
                 self.close_connection = True
                 return
             dev = (query.get("dev") or [""])[0][:32]
@@ -546,6 +555,8 @@ document.getElementById('go').onclick=async()=>{
                 pass
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib API
+            if not public.gate(self, state, "POST"):
+                return
             if friends.handle_post(self, state, self.path.split("?")[0]):
                 return
             if self.path.split("?")[0] != "/chat":
@@ -727,6 +738,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
         from .fleet import Fleet
 
         state.fleet = Fleet(state, model_path, cfg, token, min_workers=workers,
+                            light_path=os.environ.get("QWENMESH_LIGHT") or None,
                             mac_max_layers=mac_max_layers, desktop_budget_mb=desktop_budget_mb,
                             budgets=budgets, grace=grace, settle=settle, load_idle=load_idle,
                             bits=bits, objective=plan)
@@ -1405,7 +1417,7 @@ class WSStage:
             return reply, payload
 
     # -- pipelined use (mesh/stream.py): send now, collect the reply later ----
-    def submit(self, session: str, start: int, x) -> int:
+    def submit(self, session: str, start: int, x, pool: str | None = None) -> int:
         """Sends one forward request without waiting; returns its id."""
         import time as _t
 
@@ -1417,6 +1429,8 @@ class WSStage:
         rows, hidden = x.shape
         frame = {"op": "forward", "session": session, "start_pos": int(start),
                  "n": int(rows), "hidden": int(hidden), "wire": "f16"}
+        if pool:
+            frame["pool"] = pool
         payload = x.detach().cpu().numpy().astype("<f2").tobytes()
         with self._lock:                  # ids and frames in order
             self._id += 1
@@ -1457,7 +1471,7 @@ class WSStage:
         return (__import__("torch").from_numpy(out.reshape(rows, hidden).copy()),
                 self.last_ms, arrived)
 
-    def forward(self, session: str, start: int, x):
+    def forward(self, session: str, start: int, x, pool: str | None = None):
         import numpy as np
 
         if WAN["ms"]:                     # internet emulation: request leg
@@ -1466,6 +1480,8 @@ class WSStage:
         # float16 on the wire: half the bytes per hop (devices answer in kind)
         frame = {"op": "forward", "session": session, "start_pos": int(start),
                  "n": int(rows), "hidden": int(hidden), "wire": "f16"}
+        if pool:                          # which of the device's engines (crew / Scout's pool)
+            frame["pool"] = pool
         import time as _t
 
         t0 = _t.perf_counter()
@@ -1495,13 +1511,13 @@ class WSStage:
             __import__("time").sleep(WAN["ms"] / 1000.0)
         return __import__("torch").from_numpy(out.reshape(rows, hidden).copy())
 
-    def reset(self, session: str) -> None:
-        self._call({"op": "reset", "session": session})
+    def reset(self, session: str, pool: str | None = None) -> None:
+        self._call({"op": "reset", "session": session, **({"pool": pool} if pool else {})})
 
-    def truncate(self, session: str, keep: int) -> None:
-        self._call({"op": "truncate", "session": session, "keep": int(keep)})
+    def truncate(self, session: str, keep: int, pool: str | None = None) -> None:
+        self._call({"op": "truncate", "session": session, "keep": int(keep), **({"pool": pool} if pool else {})})
 
-    def fork(self, src: str, dst: str, keep: int) -> None:
+    def fork(self, src: str, dst: str, keep: int, pool: str | None = None) -> None:
         """Spare lane: device copies src's first `keep` positions into dst. Silent
         (no reply); it sits in line behind earlier forwards on the socket."""
         from .protocol import send_frame
@@ -1512,7 +1528,8 @@ class WSStage:
             self._id += 1
             with self.send_lock:
                 send_frame(self.conn.sock, {"op": "fork", "src": src, "dst": dst,
-                                            "keep": int(keep), "id": self._id}, b"")
+                                            "keep": int(keep), "id": self._id,
+                                            **({"pool": pool} if pool else {})}, b"")
 
     def stats(self) -> dict:
         return {"name": self.name, "layers": list(self.layers), "transport": "websocket",

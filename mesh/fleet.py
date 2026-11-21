@@ -236,6 +236,7 @@ def _peer_class():
             self.have = set(have)
             self.ua = ua
             self.loaded = None          # (model, start, end) held in its memory
+            self.loaded_scout = None    # same, for its Scout engine (Scout's pool)
             self.last_seen = time.time()
             self.gone = threading.Event()
             self.kind = None
@@ -287,12 +288,59 @@ class FleetPipelineMixin:
         super().check_alive(timeout)
 
 
+class ScoutStage:
+    """A device's place in Scout's pool: the same connection as its crew seat,
+    every frame tagged pool='scout' so the device uses its Scout engine (which may
+    be its own Scout, already loaded) instead of its crew slice."""
+
+    def __init__(self, peer, layers):
+        self.peer = peer
+        self.layers = tuple(layers)
+
+    def __getattr__(self, name):
+        return getattr(self.peer, name)
+
+    @property
+    def alive(self):
+        return self.peer.alive
+
+    def forward(self, session, start, x):
+        return self.peer.forward(session, start, x, pool="scout")
+
+    def submit(self, session, start, x):
+        return self.peer.submit(session, start, x, pool="scout")
+
+    def reset(self, session):
+        return self.peer.reset(session, pool="scout")
+
+    def truncate(self, session, keep):
+        return self.peer.truncate(session, keep, pool="scout")
+
+    def fork(self, src, dst, keep):
+        return self.peer.fork(src, dst, keep, pool="scout")
+
+
+class ScoutPipelineMixin:
+    """Scout's pool: no waiting for a dropped device (the host Mac's Scout
+    answers instead); the fleet re-plans in the background."""
+
+    fleet = None
+
+    def check_alive(self, timeout: float = 5.0) -> None:
+        if any(p is None or not p.alive for p in self.stages):
+            raise RuntimeError("a Scout pool device dropped")
+        super().check_alive(timeout)
+
+    def recover(self, suspect=None, wait: float | None = None) -> list[str]:
+        return []
+
+
 class Fleet:
     def __init__(self, state, model_path: str, cfg, token: str, *, min_workers: int = 1,
                  mac_max_layers: int = 0, desktop_budget_mb: int = 0,
                  budgets: dict | None = None, grace: float = 30.0, settle: float = 3.0,
                  load_idle: float = 45.0, limits: DeviceLimits | None = None,
-                 bits: int = 8, objective: str = "auto"):
+                 bits: int = 8, objective: str = "auto", light_path: str | None = None):
         self.state = state
         self.objective = objective      # "auto" = latency, "throughput" = slowest stage
         self.model_path = model_path
@@ -336,6 +384,23 @@ class Fleet:
             + cfg.kv_heads * cfg.head_dim * 2 + cfg.intermediate * 2)
         # learned limits are per model AND slice format
         self.model_id = self.model_id + (".q4" if bits == 4 else "")
+        # Scout's pool (11-21): devices too weak to run Scout alone use a small
+        # chain of devices carrying Scout's model (always 4-bit), planned first
+        # but never at the crew's expense; the host Mac's Scout is the backup.
+        self.light = None
+        if light_path:
+            from .qwen3 import load_config
+
+            lcfg, _ = load_config(light_path)
+            self.light = {"path": light_path, "cfg": lcfg, "model_id": Path(light_path).name + ".q4",
+                          "layer_bytes": int(_layer_params(lcfg) * (0.5 + 4 / 64)) + 4 * (
+                              lcfg.heads * lcfg.head_dim * 2 + lcfg.hidden * 2
+                              + lcfg.kv_heads * lcfg.head_dim * 2 + lcfg.intermediate * 2)}
+        self.scout_seats: list = []
+        self.scout_names: list[str] = []
+        self.scout_ranges: list[tuple[int, int]] = []
+        self.scout_pipeline = None
+        self.scout_coordinator = None
 
     # -- connections ----------------------------------------------------------
 
@@ -384,7 +449,7 @@ class Fleet:
             at = int(at) if at else None
         except ValueError:
             return
-        if model != self.model_id or end <= start:
+        if model not in (self.model_id, (self.light or {}).get("model_id")) or end <= start:
             return
         if at is not None and start <= at < end:
             self.limits.crashed(dev, model, at - start + 1, precise=True)
@@ -420,12 +485,15 @@ class Fleet:
                                    "head_dim": cfg.head_dim, "intermediate": cfg.intermediate,
                                    "desktop_budget_mb": self.desktop_budget_mb or None,
                                    "bits": self.bits,
-                                   "budgets": self.budgets or None},
+                                   "budgets": self.budgets or None,
+                                   # tests/demos: cap the device memory test (QWENMESH_SPIKE_MAX_MB)
+                                   "spike_max_mb": int(os.environ.get("QWENMESH_SPIKE_MAX_MB", "0")) or None},
                                   timeout=120, idle=60)
             result = {"ms_per_layer": float(reply["ms_per_layer"]),
                       "budget_mb": float(reply.get("budget_mb", 400)),
                       "kind": reply.get("kind"),
-                      "mem": reply.get("mem"), "ident": reply.get("ident")}
+                      "mem": reply.get("mem"), "ident": reply.get("ident"),
+                      "scout": reply.get("scout_local")}
             # --budget KIND=MB applies to the kind the planner sees
             if result["kind"] in self.budgets:
                 result["budget_mb"] = float(self.budgets[result["kind"]])
@@ -493,7 +561,53 @@ class Fleet:
 
     # -- planning ------------------------------------------------------------
 
-    def _plan(self, peers):
+    def _scout_devices(self, peers):
+        """Planner devices sized for Scout's small model: its own timing when the
+        device measured one (the Scout-on-this-device check), else the crew
+        timing scaled by layer size; memory from the same budget, per-model limits."""
+        from .planner import Device
+
+        L = self.light["cfg"].layers
+        ratio = self.light["layer_bytes"] / max(1, self.layer_bytes)
+        out = []
+        for p in peers:
+            m = self.measured.get(self._key(p))
+            if not m or m.get("budget_mb", 0) <= 0:
+                continue
+            sc = m.get("scout") or {}
+            ms = (sc["ms_per_token"] / (1.1 * L)) if sc.get("ms_per_token") else m["ms_per_layer"] * ratio
+            if sc.get("ok"):
+                # it runs Scout for itself: it serves the pool from that copy (all
+                # layers, no extra weights), and keeps its crew slice too
+                cap = L
+            else:
+                cap = self.limits.cap(p.dev, self.light["model_id"],
+                                      int(m["budget_mb"] * 1e6 // self.light["layer_bytes"]), m.get("kind"))
+            out.append(Device(p.name, max(0.05, ms), cap, m["round_trip_ms"]))
+        return out
+
+    def _runs_scout(self, name, peers) -> bool:
+        p = next((x for x in peers if x.name == name), None)
+        m = self.measured.get(self._key(p)) if p else None
+        return bool(m and (m.get("scout") or {}).get("ok"))
+
+    def _plan_scout(self, peers):
+        from .planner import plan_scout
+
+        def crew_ok(taken):
+            taken = {n for n in taken if not self._runs_scout(n, peers)}
+            rest = [p for p in peers if p.name not in taken]
+            try:
+                self._plan(rest, quiet=True)
+                return True
+            except PlanWaiting:
+                return False
+
+        pick = plan_scout(self._scout_devices(peers), self.light["cfg"].layers, crew_ok)
+        log("scout_plan", pool=pick, note="host Mac's Scout answers" if pick is None else "Scout runs on these devices")
+        return pick
+
+    def _plan(self, peers, quiet: bool = False):
         from .host import match_saved_same_size
         from .planner import (Device, PlanError, plan_latency, plan_throughput,
                               ranges_from_plan)
@@ -525,6 +639,8 @@ class Fleet:
             if p.loaded and p.loaded[0] == self.model_id:
                 have[p.name].add(f"{self.model_id}:{p.loaded[1]}-{p.loaded[2]}")
         names = match_saved_same_size(names, ranges, have, self.model_id)
+        if quiet:
+            return names, ranges, local_start
         log("plan", mac_ms_per_layer=round(mac_ms, 2), mac_max_layers=mac_cap,
             mac_layers=plan["mac_layers"], predicted_ms_per_token=plan["ms_per_token"],
             objective=self.objective, bottleneck_ms=plan.get("bottleneck_ms"),
@@ -535,28 +651,35 @@ class Fleet:
 
     # -- loading -------------------------------------------------------------
 
-    def _load(self, peer, span) -> None:
+    def _load(self, peer, span, scout: bool = False) -> None:
         start, end = span
-        if peer.loaded == (self.model_id, start, end):
+        model_id = self.light["model_id"] if scout else self.model_id
+        attr = "loaded_scout" if scout else "loaded"        # a device can hold both
+        if getattr(peer, attr, None) == (model_id, start, end):
             return
-        reply, _ = peer._call({"op": "hello", "proto": 1, "token": self.token,
-                               "name": peer.name, "model": self.model_id,
-                               "start": start, "end": end, "session": "probe",
-                               # throwaway GPU work between turns: OFF unless QWENMESH_WARM=1 (Butch 11-18: real work only)
-                               "warm": os.environ.get("QWENMESH_WARM", "0") == "1"},
-                              timeout=3600, idle=self.load_idle)
-        peer.loaded = (self.model_id, start, end)
-        peer.have.add(f"{self.model_id}:{start}-{end}")
-        self.limits.loaded(peer.dev, self.model_id, end - start)
-        log("worker_hello", name=peer.name, layers=[start, end], device=reply.get("device"))
+        header = {"op": "hello", "proto": 1, "token": self.token,
+                  "name": peer.name, "model": model_id,
+                  "start": start, "end": end, "session": "probe",
+                  # throwaway GPU work between turns: OFF unless QWENMESH_WARM=1 (Butch 11-18: real work only)
+                  "warm": os.environ.get("QWENMESH_WARM", "0") == "1"}
+        if scout:                       # slices of Scout's small model (/shard?model=...)
+            header.update(shard_model=Path(self.light["path"]).name, pool="scout")
+        reply, _ = peer._call(header, timeout=3600, idle=self.load_idle)
+        setattr(peer, attr, (model_id, start, end))
+        peer.have.add(f"{model_id}:{start}-{end}")
+        self.limits.loaded(peer.dev, model_id, end - start)
+        log("worker_hello", name=peer.name, layers=[start, end], device=reply.get("device"),
+            pool="scout" if scout else "crew", shared=bool(reply.get("shared")))
 
     def _load_all(self, pairs) -> list[str]:
         failed = []
 
         def run(pair):
-            peer, span = pair
+            peer, span = pair[0], pair[1]
+            scout = len(pair) > 2 and pair[2]
+            model_id = self.light["model_id"] if scout else self.model_id
             try:
-                self._load(peer, span)
+                self._load(peer, span, scout)
             except Exception as exc:  # noqa: BLE001
                 import re as _re
 
@@ -565,16 +688,16 @@ class Fleet:
                     # the device stopped itself before trouble and is still here:
                     # plan again with what it proved (its layers stay saved on it)
                     held = int(part.group(1))
-                    self.limits.crashed(peer.dev, self.model_id, held + 1, precise=True)
+                    self.limits.crashed(peer.dev, model_id, held + 1, precise=True)
                     if held:
-                        self.limits.loaded(peer.dev, self.model_id, held)
+                        self.limits.loaded(peer.dev, model_id, held)
                     log("device_partial", name=peer.name, asked=span[1] - span[0], held=held,
                         why=str(exc).split(":", 3)[-1].strip())
                     failed.append(peer.name)
                     return
                 log("worker_failed", name=peer.name, error=f"{type(exc).__name__}: {exc}")
                 failed.append(peer.name)
-                if self.limits.load_failed(peer.dev, self.model_id, span[1] - span[0]):
+                if self.limits.load_failed(peer.dev, model_id, span[1] - span[0]):
                     log("device_limit_learned", name=peer.name, layers=span[1] - span[0],
                         note="failed twice at this size: fewer layers from now on")
                 if peer.alive:
@@ -638,10 +761,17 @@ class Fleet:
                 raise LoadFailed(lost)
             peers = [p for p in peers if p.alive]
             self.status = "planning"
-            names, ranges, local_start = self._plan(peers)
+            scout = self._plan_scout(peers) if self.light else None
+            # a pool device leaves the crew only if it had to load Scout into its
+            # crew memory; one that runs Scout for itself serves both
+            taken = {n for n in (scout["names"] if scout else []) if not self._runs_scout(n, peers)}
+            names, ranges, local_start = self._plan([p for p in peers if p.name not in taken])
             by_name = {p.name: p for p in peers}
             self.status = "loading layers"
-            failed = self._load_all([(by_name[n], span) for n, span in zip(names, ranges)])
+            pairs = [(by_name[n], span) for n, span in zip(names, ranges)]
+            if scout:
+                pairs += [(by_name[n], span, True) for n, span in zip(scout["names"], scout["ranges"])]
+            failed = self._load_all(pairs)
             if failed:
                 raise LoadFailed(failed)
             self.status = "loading this Mac's layers"
@@ -656,6 +786,8 @@ class Fleet:
                 self.ranges = list(ranges)
                 self.vacant_since = {}
             self._publish(stages)
+            self._publish_scout([by_name[n] for n in scout["names"]] if scout else [],
+                                scout["ranges"] if scout else [], scout)
         self.status = "ready"
         log("chat_ready", stages=[{"name": s.name, "layers": list(s.layers)}
                                   for s in self.pipeline.stages])
@@ -683,6 +815,36 @@ class Fleet:
         self.state.coordinator = self.coordinator
         log("pipeline", stages=[{"name": s.name, "layers": list(s.layers)}
                                 for s in self.pipeline.stages])
+
+    def _publish_scout(self, stages, ranges, pick) -> None:
+        """Scout's pool goes live (or away): the friends job board answers through
+        state.scout_pool when it is set, else through the host Mac's Scout."""
+        with self.cond:
+            self.scout_seats, self.scout_ranges = list(stages), list(ranges)
+            self.scout_names = [p.name for p in stages]
+        if not stages:
+            self.state.scout_pool = None
+            return
+        import torch
+
+        from .coordinator import Coordinator
+        from .host import HostPipeline
+
+        wrapped = [ScoutStage(p, r) for p, r in zip(stages, ranges)]
+        if self.scout_pipeline is None:
+            Pipe = type("ScoutPipeline", (ScoutPipelineMixin, HostPipeline), {})
+            self.scout_pipeline = Pipe(wrapped, self.light["cfg"])
+            self.scout_pipeline.fleet = self
+        else:
+            self.scout_pipeline.stages = wrapped
+        if self.scout_coordinator is None:
+            device = "mps" if torch.backends.mps.is_available() else "cpu"
+            self.scout_coordinator = Coordinator(self.light["path"], self.scout_pipeline, device=device,
+                                                 dtype=torch.float32)
+        self.state.scout_pool = self.scout_coordinator
+        self.state.scout_pool_info = {"devices": [p.name for p in stages],
+                                      "ms_per_token": pick.get("ms_per_token") if pick else None}
+        log("scout_pool", stages=[{"name": p.name, "layers": list(r)} for p, r in zip(stages, ranges)])
 
     def _heartbeat(self) -> None:
         """Every 15 s send each peer a heartbeat frame (no reply), also while
@@ -732,6 +894,15 @@ class Fleet:
     def _supervise(self) -> None:
         """Keep every seat filled; return when a full re-plan is needed."""
         while True:
+            if any(p is None or not p.alive for p in self.scout_seats):
+                # a Scout pool device dropped: the host Mac's Scout answers until
+                # the re-plan puts a pool back together
+                self.state.scout_pool = None
+                self.status = "a Scout pool device dropped; re-planning"
+                log("scout_pool_lost", devices=self.scout_names)
+                with self.cond:
+                    self.scout_seats = []
+                return
             with self.cond:
                 self.cond.wait(1.0)
                 vacant = [i for i, p in enumerate(self.seats)
@@ -794,13 +965,18 @@ class Fleet:
     def summary(self) -> dict:
         with self.lock:
             seats = {id(p): i for i, p in enumerate(self.seats) if p is not None}
+            sseats = {id(p): i for i, p in enumerate(self.scout_seats) if p is not None}
             devices = []
             for p in sorted(self.peers.values(), key=lambda p: p.name):
                 m = self.measured.get(self._key(p), {})
                 i = seats.get(id(p))
+                j = sseats.get(id(p))
                 devices.append({"name": p.name, "kind": m.get("kind"),
-                                "layers": list(self.ranges[i]) if i is not None else None,
-                                "state": "serving" if i is not None else "standby",
+                                "layers": list(self.ranges[i]) if i is not None else
+                                          list(self.scout_ranges[j]) if j is not None else None,
+                                "pool": ("crew+scout" if i is not None and j is not None else
+                                         "crew" if i is not None else "scout" if j is not None else None),
+                                "state": "serving" if (i is not None or j is not None) else "standby",
                                 "ms_per_layer": m.get("ms_per_layer"),
                                 "round_trip_ms": m.get("round_trip_ms"),
                                 "model": (m.get("ident") or {}).get("label"),

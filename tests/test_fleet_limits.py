@@ -98,7 +98,7 @@ class LayerByLayerTests(unittest.TestCase):
     def setUp(self):
         from types import SimpleNamespace
         self.lim = DeviceLimits(Path(tempfile.mkdtemp()) / "limits.json")
-        self.fleet = SimpleNamespace(model_id="m.q4", limits=self.lim)
+        self.fleet = SimpleNamespace(model_id="m.q4", limits=self.lim, light=None)
 
     def test_precise_report_is_one_below_even_when_large(self):
         self.lim.crashed("d", "m", 9, precise=True)       # killed loading its 9th layer
@@ -123,7 +123,7 @@ class LayerByLayerTests(unittest.TestCase):
 
         peer = Peer()
 
-        def load(_peer, _span):
+        def load(_peer, _span, _scout=False):
             raise RuntimeError("ipad: partial:4: out of GPU memory")
 
         self.fleet._load = load
@@ -168,3 +168,51 @@ class ClimbTests(unittest.TestCase):
         self.lim.crashed("a", "m", 9, precise=True)             # killed loading the 9th layer
         self.assertEqual(self.lim.cap("a", "m", 4), 8)
         self.assertEqual(self.lim.cap("b", "m", 4), 8)          # its sibling learned too
+
+
+class ScoutSizingTests(unittest.TestCase):
+    def test_scout_devices_use_own_timing_or_scaled(self):
+        from types import SimpleNamespace
+
+        from mesh.fleet import Fleet
+        lim = DeviceLimits(Path(tempfile.mkdtemp()) / "limits.json")
+        fl = SimpleNamespace(limits=lim, layer_bytes=100_000_000, _key=lambda p: p.dev,
+                             light={"cfg": SimpleNamespace(layers=28), "model_id": "s.q4", "layer_bytes": 10_000_000},
+                             measured={"a": {"budget_mb": 400, "ms_per_layer": 20.0, "round_trip_ms": 5.0, "kind": "ios",
+                                             "scout": {"ms_per_token": 61.6}},
+                                       "b": {"budget_mb": 400, "ms_per_layer": 20.0, "round_trip_ms": 5.0, "kind": "ios"},
+                                       "c": {"budget_mb": 0, "ms_per_layer": 1.0, "round_trip_ms": 5.0}})
+        peers = [SimpleNamespace(name=n, dev=n) for n in "abc"]
+        devs = {d.name: d for d in Fleet._scout_devices(fl, peers)}
+        self.assertAlmostEqual(devs["a"].ms_per_layer, 61.6 / (1.1 * 28))      # its own Scout timing
+        self.assertAlmostEqual(devs["b"].ms_per_layer, 2.0)                      # crew timing x 10 MB / 100 MB
+        self.assertEqual(devs["a"].max_layers, 40)                               # 400 MB / 10 MB
+        self.assertNotIn("c", devs)                                              # no memory to give
+
+
+class ServesBothTests(unittest.TestCase):
+    """A device that runs Scout for itself is Scout's pool for others too, at no
+    memory cost, and keeps its crew slice (Butch 11-21: "that's the whole point")."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        self.lim = DeviceLimits(Path(tempfile.mkdtemp()) / "limits.json")
+        self.fl = SimpleNamespace(limits=self.lim, layer_bytes=100_000_000, _key=lambda p: p.dev,
+            light={"cfg": SimpleNamespace(layers=28), "model_id": "s.q4", "layer_bytes": 10_000_000},
+            measured={"strong": {"budget_mb": 50, "ms_per_layer": 5.0, "round_trip_ms": 5.0,
+                                 "scout": {"ok": True, "ms_per_token": 30.8}},
+                      "weak": {"budget_mb": 400, "ms_per_layer": 20.0, "round_trip_ms": 5.0,
+                               "scout": {"ok": False}}})
+        self.peers = [SimpleNamespace(name=n, dev=n) for n in ("strong", "weak")]
+
+    def test_whole_scout_at_no_memory_cost(self):
+        from mesh.fleet import Fleet
+        devs = {d.name: d for d in Fleet._scout_devices(self.fl, self.peers)}
+        self.assertEqual(devs["strong"].max_layers, 28)        # its own copy, despite a 50 MB crew budget
+        self.assertEqual(devs["weak"].max_layers, 40)          # 400 MB / 10 MB from its budget
+
+    def test_runs_scout_stays_in_the_crew(self):
+        from mesh.fleet import Fleet
+        self.fl._runs_scout = lambda n, peers: Fleet._runs_scout(self.fl, n, peers)
+        self.assertTrue(Fleet._runs_scout(self.fl, "strong", self.peers))
+        self.assertFalse(Fleet._runs_scout(self.fl, "weak", self.peers))

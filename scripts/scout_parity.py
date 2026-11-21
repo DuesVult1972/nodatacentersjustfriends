@@ -32,13 +32,14 @@ with torch.no_grad():
         for mod in (layer.self_attn.q_proj, layer.self_attn.k_proj, layer.self_attn.v_proj, layer.self_attn.o_proj,
                     layer.mlp.gate_proj, layer.mlp.up_proj, layer.mlp.down_proj):
             mod.weight.copy_(q4(mod.weight))
-    model.model.embed_tokens.weight.copy_(q4(model.model.embed_tokens.weight))   # tied: also the output layer
+    if "--keep-embed" not in sys.argv:   # on a device the edges are 4-bit too; in Scout's pool the Mac keeps them
+        model.model.embed_tokens.weight.copy_(q4(model.model.embed_tokens.weight))   # tied: also the output layer
     text = tok.apply_chat_template([{"role": "user", "content": question}], tokenize=False,
                                    add_generation_prompt=True, enable_thinking=False)
     ids = torch.tensor([tok.encode(text, add_special_tokens=False)])
     out = model.generate(ids, max_new_tokens=n, do_sample=False)
     print("REFERENCE:", tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True))
-    if len(sys.argv) > 3:          # compare with the device's scores (scout_logits.mjs)
+    if len(sys.argv) > 3 and sys.argv[3] != "--keep-embed":   # compare with the device's scores (scout_logits.mjs)
         import json
         dev = json.load(open(sys.argv[3]))
         print("same prompt tokens:", dev["ids"] == ids[0].tolist(), len(dev["ids"]), ids.shape[1])

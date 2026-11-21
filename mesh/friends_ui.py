@@ -741,7 +741,7 @@ async function send(text) {
   else {
     const wait = pushMsg(c, { kind: 'fox', pose: 'thinking', pending: true, text: 'Let me think about who should take this' });
     try { plan = await post('/scout/plan', { text }); }
-    catch (e) { plan = { do: 'scout', why: 'couldn’t reach the camp to decide' }; }
+    catch (e) { plan = { do: 'scout', why: 'couldn’t reach the network to decide' }; }
     c.msgs.splice(c.msgs.indexOf(wait), 1);
   }
   if (plan.do === 'build') return startBuild(c, text, plan.why);
@@ -896,7 +896,7 @@ async function startScoutHere() {
   if (VIEW === 'gear') paintGear();
   try {
     const info = await (await fetch('/scout/local/info')).json();
-    if (!info.available) throw new Error(info.why || 'no small model on this camp');
+    if (!info.available) throw new Error(info.why || 'Scout’s small model isn’t available right now');
     const mod = await import('/shader.js');
     store.set('qm_scout_crash', Date.now());          // cleared when the load finishes: a killed page leaves it
     LOCAL.scout = await mod.startLocalScout({ info, say });
@@ -929,10 +929,10 @@ function say(s) {
   else if ((m = plain.match(/^memory test: (\d+) MB (ok|held)/))) { wstep('memory'); if (m[2] === 'held') WK.mem = m[1]; }
   else if (plain.startsWith('memory test was cut off')) wstep('memory');
   else if ((m = plain.match(/^speed: ([\d.]+) ms per layer(?:, memory (\d+) MB)?/))) { WK.speed = m[1]; if (m[2]) WK.mem = m[2]; wstep('load'); }
-  else if ((m = plain.match(/^assigned "([^"]*)" — layers (\d+):(\d+)/))) { wstep('load'); WK.layers = `${m[2]}–${m[3]}`; WK.proven = 0; WK.planned = m[3] - m[2]; WK.dl = ''; WK.pct = 0; }
+  else if ((m = plain.match(/^assigned "([^"]*)" — layers (\d+):(\d+)/))) { wstep('load'); WK.layers = `${m[2]}–${m[3]}`; WK.proven = 0; WK.planned = m[3] - m[2]; WK.dl = ''; WK.pct = 0; WK.pool = / \(Scout\)$/.test(plain) ? 'scout' : 'crew'; }
   else if ((m = plain.match(/^layer (\d+) proven \((\d+) of (\d+)\)/))) { wstep('load'); WK.proven = +m[2]; WK.planned = +m[3]; WK.partial = ''; }
   else if ((m = plain.match(/^stopped at layer (\d+): (.*)\. This device holds (\d+)/))) {
-    WK.partial = `Stopped before trouble at layer ${m[1]} (${m[2]}). This device holds ${m[3]} layer${m[3] === '1' ? '' : 's'}; the camp is re-planning around that.`; }
+    WK.partial = `Stopped before trouble at layer ${m[1]} (${m[2]}). This device holds ${m[3]} layer${m[3] === '1' ? '' : 's'}; the network is re-planning around that.`; }
   else if (plain.startsWith('checking saved layers')) wstep('load');
   else if ((m = plain.match(/^downloading (\d+)\/(\d+) MB/))) { wstep('load'); WK.dl = `${m[1]} / ${m[2]} MB`; WK.pct = +m[2] ? Math.min(100, 100 * m[1] / m[2]) : 0; }
   else if (plain.startsWith('using saved layers')) { wstep('load'); WK.dl = 'already packed on this device'; WK.pct = 100; }
@@ -945,7 +945,7 @@ function say(s) {
   if (!plain.startsWith('tab backgrounded') && WK.paused && !/^<-/.test(plain)) WK.paused = false;
   if (plain.startsWith('screen kept on')) WK.awake = '☀ screen stays on';
   else if (plain.includes('keep this screen on') || plain.includes('could not keep the screen on')) WK.awake = 'screen may sleep';
-  if (plain.startsWith('host gone') || plain.startsWith('lost touch')) WK.now = 'Lost touch with the camp. Reconnecting by itself; keep this tab open.';
+  if (plain.startsWith('host gone') || plain.startsWith('lost touch')) WK.now = 'Lost touch with the network. Reconnecting by itself; keep this tab open.';
   else if (plain.startsWith('GPU device lost') || plain.startsWith('worker stopped')) WK.now = 'This device hit a problem (' + plain + '). It will try again with a smaller load.';
   else if (WK.partial && /^stopped at layer/.test(plain)) WK.now = WK.partial;
   else if (WK.cls !== 'err' && !/^<-|^forward #|screen kept on|keep this screen on|keep the screen on/.test(plain)) WK.now = plain;
@@ -977,10 +977,23 @@ async function joinCrew(quiet) {
   try {
     const mod = await import('/shader.js');
     window.clearSaved = () => mod.clearSavedSlices(say);
-    const page = mod.startWorkerPage({ say, reload: () => location.reload() });
+    const page = mod.startWorkerPage({ say, reload: () => location.reload(), getLocalEngine });
     WK.name = page.name;
   } catch (e) { say('worker stopped: ' + e.message); }
   paintWelcome();
+}
+// The host asks this device to serve Scout's pool: if it runs Scout for itself
+// (or is about to), hand over that same copy. Null = load Scout's slices normally.
+async function getLocalEngine(h) {
+  const dec = store.get('qm_scout_local', null);
+  if (!dec || !dec.ok) return null;
+  let info = null;
+  try { info = await (await fetch('/scout/local/info')).json(); } catch (e) { return null; }
+  if (!info.available || info.model !== h.model || h.start !== 0 || h.end !== info.layers) return null;
+  WK.servesScout = true;
+  startScoutHere();
+  for (let i = 0; i < 900 && LOCAL.state === 'loading'; i++) await sleep(500);
+  return LOCAL.state === 'ready' && LOCAL.scout ? LOCAL.scout.engine : null;
 }
 window.startHelping = () => {
   // 11-21: setup runs in the background; the user starts with Scout right away
@@ -1010,7 +1023,7 @@ function stageText() {
   if (WK.cls === 'err') return 'Setup hit a bump: ' + (WK.now || 'tap for details');
   if (WK.paused) return 'Setup paused while you’re away. It carries on when you come back.';
   return ({ identify: 'Setting up your device: identifying it…',
-            connect: 'Setting up' + (id ? ` your ${id.confidence === 'exact' || id.confidence === 'confirmed' ? id.label : 'device'}` : '') + ': joining the camp…',
+            connect: 'Setting up' + (id ? ` your ${id.confidence === 'exact' || id.confidence === 'confirmed' ? id.label : 'device'}` : '') + ': connecting…',
             speed: 'Setting up: testing speed…', memory: 'Setting up: testing memory…',
             load: WK.planned ? `Setting up: loading layers, ${WK.proven} of ${WK.planned} proven` : 'Setting up: getting your share of the work…',
           }[WK.phase]) || 'Setting up your device…';
@@ -1055,11 +1068,11 @@ function stepsHTML() {
   const id = WK.ident;
   const labels = {
     identify: 'Identify your device' + (id ? ' · ' + id.label : ''),
-    connect: 'Join the camp',
+    connect: 'Connect to the network',
     speed: 'Speed test' + (WK.speed ? ` · ${WK.speed} ms per layer` : ''),
     memory: 'Memory test' + (WK.mem ? ` · ${WK.mem} MB held` : ''),
-    load: 'Load and prove your layers' + (WK.layers ? ` · layers ${WK.layers}` : '') + (WK.planned ? ` · ${WK.proven} of ${WK.planned} proven` : '') + (WK.dl && WK.pct < 100 ? ' · ' + WK.dl : ''),
-    online: 'Online and contributing' + (WK.work ? ' · ' + WK.work : '') };
+    load: 'Load and prove your layers' + (WK.layers ? ` · ${WK.pool === 'scout' ? 'Scout’s ' : ''}layers ${WK.layers}` : '') + (WK.planned ? ` · ${WK.proven} of ${WK.planned} proven` : '') + (WK.dl && WK.pct < 100 ? ' · ' + WK.dl : ''),
+    online: 'Online and contributing' + (WK.pool === 'scout' ? ' · carrying Scout for others' : '') + (WK.work ? ' · ' + WK.work : '') };
   return ORDER.map((k, j) => {
     const cls = j < i || (k === 'online' && isOnline()) ? 'done' : j === i ? WK.cls : '';
     return `<li data-k="${k}" class="${cls}"><span class="ic">${cls === 'done' ? '✓' : j + 1}</span><span style="flex:1">${esc(labels[k])}` +
@@ -1069,7 +1082,8 @@ function stepsHTML() {
 function cheer() {   // the hooray: confetti from Scout (big on the setup screen, in the corner elsewhere)
   const onWelcome = VIEW === 'welcome';
   if (!onWelcome) {
-    clip('Hooray! You’re online and contributing!' + (WK.scoutLocal && WK.scoutLocal.ok ? ' I’m loading myself onto this device too.' : ''), 'complete', 8000, true);
+    clip('Hooray! You’re online and contributing!' + (WK.pool === 'scout' ? ' This device carries part of me for friends whose phones can’t run me alone.' : '') +
+      (WK.scoutLocal && WK.scoutLocal.ok ? ' I’m loading myself onto this device too.' : ''), 'complete', 8000, true);
     $('#clippy').classList.add('talking');
   }
   const box = onWelcome ? $('#welcomebox .hero') : $('#clippy'); if (!box) return;
@@ -1091,21 +1105,21 @@ function paintWelcome() {
   const ready = isOnline(), err = WK.started && WK.cls === 'err', id = WK.ident;
   let pose = 'front', h1 = 'Hey friend! This runs on friends, not data centers.',
     p = 'To use the crew, you lend it a little of this device’s power while this page is open. Everyone who pitches in can ask the crew for big jobs. Ready to help?';
-  if (isHost) { pose = 'rally'; h1 = 'This Mac runs the camp.'; p = 'It hosts the crew, so it doesn’t join as a device. Here’s how the camp looks right now.'; }
+  if (isHost) { pose = 'rally'; h1 = 'This Mac is the host.'; p = 'It coordinates the crew, so it doesn’t join as a device. Here’s how the network looks right now.'; }
   else if (err) { pose = 'surprised'; h1 = 'Hmm, a bump on the trail.'; p = WK.now; }
   else if (ready) { pose = 'complete'; h1 = 'Hooray! You’re online and contributing!';
     p = 'Thanks for pitching in. The crew is stronger with you in it.' + (WK.scoutLocal && WK.scoutLocal.ok ? ' This device is quick enough to run Scout itself too, so quick answers will stay right here.' : '') + ' Taking you home…'; }
   else if (WK.started) {
     const nm = id && id.confidence !== 'unknown' ? (id.confidence === 'narrowed' ? 'one of: ' + id.label : a_an(id.label)) : 'this device';
     ({ identify: () => { pose = 'thinking'; h1 = 'Identifying your device…'; p = 'Reading what this device says about itself.'; },
-       connect: () => { pose = 'front'; h1 = id ? `Ooh, ${nm.length > 48 ? 'nice' : nm}! Saying hi to the camp…` : 'Saying hi to the camp…'; p = 'Connecting this device to the crew.'; },
+       connect: () => { pose = 'front'; h1 = id ? `Ooh, ${nm.length > 48 ? 'nice' : nm}! Saying hi to the network…` : 'Saying hi to the network…'; p = 'Connecting this device to the crew.'; },
        speed: () => { pose = 'thinking'; h1 = 'Testing your speed…'; p = 'Timing a quick job on the graphics chip.'; },
        memory: () => { pose = 'thinking'; h1 = 'Testing your memory…'; p = 'Reserving graphics memory in small steps, starting carefully for this kind of device.'; },
        load: () => { pose = 'map'; h1 = WK.planned ? 'Loading your share, one layer at a time…' : 'Getting your share of the work…';
-         p = WK.partial || (WK.planned ? `${WK.proven} of ${WK.planned} layers proven. Each one is tested before the next downloads.` : (WK.now || 'The camp is deciding which layers fit this device.')); },
+         p = WK.partial || (WK.planned ? `${WK.proven} of ${WK.planned} layers proven. Each one is tested before the next downloads.` : (WK.now || 'The network is deciding which layers fit this device.')); },
     }[WK.phase] || (() => { pose = 'thinking'; h1 = 'Getting started…'; p = ''; }))();
   }
-  else if (!t) { pose = 'surprised'; h1 = 'I need the camp’s invite link to join.'; p = 'Open the join link whoever runs the camp shared (it ends in ?token=…). You can still look around first.'; }
+  else if (!t) { pose = 'surprised'; h1 = 'I need your invite link to join.'; p = 'Open the invite link your friend shared (it ends in ?token=…). You can still look around first.'; }
   const mode = isHost ? 'host' : 'device';
   if (box.dataset.mode !== mode) {
     box.dataset.mode = mode;
@@ -1129,7 +1143,7 @@ function paintWelcome() {
   const set = (sel, v) => { const e = $(sel); if (e && e.textContent !== v) e.textContent = v; };
   set('#wl-h1', h1); set('#wl-p', p);
   if (isHost) {
-    const html = `<li class="done"><span class="ic">✓</span><span>Camp open</span></li>
+    const html = `<li class="done"><span class="ic">✓</span><span>Network reachable</span></li>
       <li class="${ST.crew.available ? 'done' : 'now'}"><span class="ic">${ST.crew.available ? '✓' : '2'}</span><span>Crew model: ${esc(ST.crew.model)} · ${ST.crew.available ? 'ready' : esc(ST.crew.why)}</span></li>
       <li class="${ST.scout.available ? 'done' : 'now'}"><span class="ic">${ST.scout.available ? '✓' : '3'}</span><span>Scout’s model: ${esc(ST.scout.model || 'off')} · ${ST.scout.available ? 'ready' : esc(ST.scout.why)}</span></li>
       <li class="${ST.counts.online ? 'done' : ''}"><span class="ic">${ST.counts.online ? '✓' : '4'}</span><span>${ST.counts.online} friend device${ST.counts.online === 1 ? '' : 's'} connected</span></li>`;
@@ -1163,7 +1177,7 @@ window.finishWelcome = () => { clearTimeout(cheer.h); store.set('ndc_seen', true
 const SPOTS = { 'na-west': [170, 135], 'na-east': [292, 205], 'sa': [292, 370], 'europe': [500, 115], 'africa': [520, 260], 'asia': [720, 150], 'oceania': [840, 360] };
 function paintMap() {
   const box = $('#mapbox'); if (!box || VIEW !== 'map') return;
-  if (!ST) { box.innerHTML = '<div class="card">Can’t reach the camp right now. The map needs the host to be running.</div>'; return; }
+  if (!ST) { box.innerHTML = '<div class="card">Can’t reach the network right now.</div>'; return; }
   const regs = ST.regions || [];
   let marks = '', trail = '', rows = '';
   const placed = regs.map((r, i) => ({ r, xy: SPOTS[r.spot] || [430 + i * 40, 455] }));
@@ -1177,7 +1191,7 @@ function paintMap() {
   });
   if (ST.demo && placed.length > 1) trail = `<path class="trail" d="${placed.map(({ xy }, i) => (i ? 'L' : 'M') + xy[0] + ' ' + xy[1]).join(' ')}"/>`;
   const s = ST.since || {};
-  const html = `<svg class="map" viewBox="0 0 1000 500" role="img" aria-label="Map of crew camps; the table below lists the same numbers">
+  const html = `<svg class="map" viewBox="0 0 1000 500" role="img" aria-label="Map of where friends are helping; the table below lists the same numbers">
     ${[100, 200, 300, 400].map((y) => `<line class="grid" x1="0" y1="${y}" x2="1000" y2="${y}"/>`).join('')}
     ${[200, 400, 600, 800].map((x) => `<line class="grid" x1="${x}" y1="0" x2="${x}" y2="500"/>`).join('')}
     <path class="land" d="M120,90 C180,58 300,60 335,108 C352,150 300,170 292,210 C282,250 242,262 222,300 C206,280 190,250 160,232 C118,202 88,150 120,90 Z"/>
@@ -1189,18 +1203,18 @@ function paintMap() {
     <g transform="translate(935 430)" aria-hidden="true"><circle r="34" fill="#fff1d4" stroke="#202020" stroke-width="3"/>
       <path d="M0 -28 L7 0 L0 28 L-7 0 Z" fill="#f47a27" stroke="#202020" stroke-width="2"/><text y="-36" text-anchor="middle" font-weight="900" font-size="14">N</text></g>
     ${trail}${marks}</svg>
-    <table class="regions"><caption class="sr">Camps</caption><thead><tr><th>Camp</th><th>Online</th><th>Available</th><th>Computing</th></tr></thead><tbody>${rows}</tbody></table>
-    <p class="note">Camps are coarse areas, never a home address. Counts under 3 show as “fewer than 3” so no single household stands out.
-      Lines between camps appear only when real links exist.</p>
+    <table class="regions"><caption class="sr">Regions</caption><thead><tr><th>Region</th><th>Online</th><th>Available</th><th>Computing</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="note">Regions are coarse areas, never a home address. Counts under 3 show as “fewer than 3” so no single household stands out.
+      Lines between regions appear only when real links exist.</p>
     <div class="badges">${s.crew_jobs ? `<span class="badge">🏕 Crew solved ${s.crew_jobs} job${s.crew_jobs === 1 ? '' : 's'}</span>` : ''}
       ${s.crew_words ? `<span class="badge">✍ ${s.crew_words} words from the crew</span>` : ''}
       ${s.scout_jobs ? `<span class="badge">🦊 Scout answered ${s.scout_jobs}</span>` : ''}
-      ${s.crew_jobs || s.scout_jobs ? '<span class="note" style="align-self:center">since this camp opened</span>' : ''}</div>`;
+      ${s.crew_jobs || s.scout_jobs ? '<span class="note" style="align-self:center">since the host started</span>' : ''}</div>`;
   if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; }
 }
 // ---- gear ---------------------------------------------------------------------------------
 function scoutWhere() {
-  if (LOCAL.state === 'ready') return `Scout runs on this device (${LOCAL.model})` + (LOCAL.scout && LOCAL.scout.msPerToken ? `, about ${Math.round(LOCAL.scout.msPerToken)} ms per word` : '') + '. Quick answers never leave it.';
+  if (LOCAL.state === 'ready') return `Scout runs on this device (${LOCAL.model})` + (LOCAL.scout && LOCAL.scout.msPerToken ? `, about ${Math.round(LOCAL.scout.msPerToken)} ms per word` : '') + '. Quick answers never leave it.' + (WK.servesScout ? ' It also serves Scout to friends whose devices can’t run it.' : '');
   if (LOCAL.state === 'loading') return `Scout is loading onto this device (${LOCAL.model})` + (LOCAL.proven ? `: ${LOCAL.proven} layers proven` : LOCAL.pct ? `: ${LOCAL.pct}%` : '') + '. Until then Scout answers from the network.';
   if (LOCAL.state === 'failed') return 'Scout uses the network: ' + LOCAL.why;
   const dec = store.get('qm_scout_local', null);
@@ -1208,13 +1222,13 @@ function scoutWhere() {
 }
 function paintGear() {
   const box = $('#gearbox'); if (!box || VIEW !== 'gear') return;
-  if (!ST) { box.innerHTML = '<div class="card">Can’t reach the camp right now.</div>'; return; }
+  if (!ST) { box.innerHTML = '<div class="card">Can’t reach the network right now.</div>'; return; }
   if (!$('#gear-mine')) box.innerHTML = '';
   const me = ST.me || {};
   const cards = (ST.gear || []).map((d) => {
     const tag = d.state === 'serving' ? '<span class="tag on">helping</span>' : d.state === 'standby' ? '<span class="tag wait">standing by</span>' : '<span class="tag">missing</span>';
     return `<div class="card gear ${d.this ? 'this' : ''}"><h3>${esc(d.name)}${d.this ? ' · this device' : ''}</h3>${tag}` +
-      `<div class="note" style="margin-top:6px">${d.layers ? 'Carries layers ' + d.layers.join('–') + ' of the crew model' : 'No assignment right now'}` +
+      `<div class="note" style="margin-top:6px">${d.layers ? 'Carries layers ' + d.layers.join('–') + (d.pool === 'scout' ? ' of Scout’s model (Scout’s pool)' : ' of the crew model') + (d.pool === 'crew+scout' ? ', and serves Scout to others from its own copy' : '') : 'No assignment right now'}` +
       `${d.model ? '<br>' + esc(d.model) : d.kind ? '<br>' + esc(d.kind) : ''}${d.ms_per_layer && d.ms_per_layer < 1e5 ? ' · ' + d.ms_per_layer + ' ms per layer' : ''}` +
       `${d.memory_mb ? ' · held ' + d.memory_mb + ' MB in its memory test' : ''}` +
       `<br>Verified work: ${d.work || 0} piece${d.work === 1 ? '' : 's'}</div></div>`;
@@ -1231,7 +1245,7 @@ function paintGear() {
       ${me.eligible || me.host || WK.started ? '' : '<button class="btn green" id="gear-join" style="margin-top:10px" onclick="go(\'welcome\')">Join the crew</button>'}</div>
     <div class="gears">${cards || '<div class="card">No devices in the crew yet.</div>'}
       ${ST.host_layers ? `<div class="card gear"><h3>Host Mac</h3><span class="tag on">helping</span><div class="note" style="margin-top:6px">Carries ${ST.host_layers} layers and runs the camp</div></div>` : ''}</div>
-    <div class="card" style="margin-top:14px"><b>Models</b><div class="note" id="scout-where">${esc(scoutWhere())}</div><div class="note">Scout on the network: ${esc(ST.scout.model || 'off')} — ${ST.scout.available ? 'ready' : esc(ST.scout.why)}<br>
+    <div class="card" style="margin-top:14px"><b>Models</b><div class="note" id="scout-where">${esc(scoutWhere())}</div><div class="note" id="scout-net">Scout on the network: ${esc(ST.scout.where === 'pool' && ST.scout.pool ? `runs on a pool of ${ST.scout.pool.devices.length} device${ST.scout.pool.devices.length === 1 ? '' : 's'} (${ST.scout.pool.devices.join(', ')})` : ST.scout.where === 'host' ? 'runs on the host Mac' : 'off')} — ${ST.scout.available ? 'ready' : esc(ST.scout.why)}<br>
       Crew: ${esc(ST.crew.model)} (Preview; the 235B is the goal, not live yet) — ${ST.crew.available ? 'ready' : esc(ST.crew.why)}<br>
       Scout builds a prompt with you for requests of ${ST.route.min_words}+ words or ones asking for deeper work (${esc(ST.route.keywords.slice(0, 6).join(', '))}…).
       Say “ask the crew” or “just you, Scout” to steer it.</div></div>
@@ -1266,7 +1280,7 @@ APP_PAGE = (r"""<!doctype html>
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#fff1d4">
 <title>No Data Centers, Just Friends</title><style>""" + CSS + r"""</style></head>
 <body>
-<header class="top"><div class="demo" style="display:none">DEMO DATA — devices, camps, answers and counts on this page are made up</div><div class="wrap">
+<header class="top"><div class="demo" style="display:none">DEMO DATA — devices, regions, answers and counts on this page are made up</div><div class="wrap">
   <button class="mark" id="home-btn" onclick="go('home')" aria-label="Home">No Data Centers,<br><b>Just Friends</b></button>
   <div class="spacer"></div>
   <span class="pulse" id="pulse" aria-live="polite"><i></i>…</span>
@@ -1301,7 +1315,7 @@ APP_PAGE = (r"""<!doctype html>
 </main>
 <main class="view wrap" id="v-map" hidden>
   <div class="pagehead"><img class="fox anim-idle" src="/static/fox/map.webp" alt="Scout reading a map"><div>
-    <h2>The Frontier</h2><div class="note">Where the crew is camped right now.</div></div></div>
+    <h2>The Frontier</h2><div class="note">Where friends are helping right now.</div></div></div>
   <div id="mapbox"></div>
 </main>
 <main class="view wrap" id="v-gear" hidden>
@@ -1368,7 +1382,7 @@ function paint() {
     ['WebGL renderer', sig ? sig.webgl_renderer || '—' : ''],
     ['Processor cores', sig && sig.cores ? sig.cores : 'not reported'],
     ['Memory hint', sig && sig.memory_gb ? 'at least ' + sig.memory_gb + ' GB (browser’s rounded figure)' : 'not reported (Safari never says)'],
-    ['Memory test starts at', ident ? ident.prior_mb + ' MB (a careful start; the camp raises it as this device proves itself)' : ''],
+    ['Memory test starts at', ident ? ident.prior_mb + ' MB (a careful start; the network raises it as this device proves itself)' : ''],
     ['Memory held', mem ? `${mem.tested_mb} MB of ${mem.ceiling_mb} (${mem.stop})` : 'not tested yet'],
   ];
   $('#facts').innerHTML = rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('');

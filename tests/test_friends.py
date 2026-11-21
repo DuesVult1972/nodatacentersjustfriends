@@ -173,11 +173,11 @@ class PagesTest(unittest.TestCase):
         _, body = self.get("/friends/status")
         st = json.loads(body)
         self.assertTrue(st["demo"])
-        self.assertEqual(st["counts"]["online"], 4)        # 3 serving + 1 standby
-        self.assertEqual(st["counts"]["contributing"], 3)
+        self.assertEqual(st["counts"]["online"], 5)        # 4 serving (one in Scout's pool) + 1 standby
+        self.assertEqual(st["counts"]["contributing"], 4)
         self.assertEqual(st["counts"]["active"], 0)        # no crew answer running
         self.assertTrue(st["crew"]["preview"])
-        osaka = [r for r in st["regions"] if r["name"] == "Osaka camp"][0]
+        osaka = [r for r in st["regions"] if r["name"] == "Osaka"][0]
         self.assertEqual(osaka["online"], "fewer than 3")  # privacy threshold
         self.assertNotIn("dev", json.dumps(st["gear"]))     # device ids never leave the host
         self.assertTrue(st["me"]["eligible"])               # tests call from 127.0.0.1 = host
@@ -204,7 +204,7 @@ class PagesTest(unittest.TestCase):
             if st["counts"]["active"]:
                 break
             time.sleep(0.05)
-        self.assertEqual(st["counts"]["active"], 3)
+        self.assertEqual(st["counts"]["active"], 4)
         self.post(f"/jobs/{job['id']}/cancel", {})
 
     def test_auto_routes_quick_to_scout_and_deep_to_crew(self):
@@ -253,6 +253,28 @@ class PagesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScoutPoolRunnerTest(unittest.TestCase):
+    """Scout answers through its pool of devices when it is up, and the host Mac's
+    Scout takes over when a pool device has dropped (before any word is out)."""
+
+    def run_light(self, state):
+        j = state.jobs.submit("light", [{"role": "user", "content": "hi"}], max_tokens=6)
+        return wait(state.jobs, j.id, ("ready", "failed"))
+
+    def test_pool_then_fallback(self):
+        import friends_demo as fd
+        state = fd.make_state()
+        self.assertEqual(state.jobs.available["light"]()[2], "Qwen3-1.7B (DEMO)")      # no pool: the Mac
+        state.scout_pool = fd.FakeModel(0.0, "scout")
+        state.scout_pool.pipeline = fd.FakePipeline()
+        self.assertIn("pool of devices", state.jobs.available["light"]()[2])
+        self.assertTrue(self.run_light(state)["text"].startswith("Scout's pool"))
+        state.scout_pool.pipeline = fd.DroppedPipeline()
+        out = self.run_light(state)
+        self.assertEqual(out["status"], "ready")
+        self.assertTrue(out["text"].startswith("Here is a demo answer"))                 # the Mac answered
 
 
 class BuilderTest(unittest.TestCase):

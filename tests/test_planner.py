@@ -70,3 +70,35 @@ class PlannerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScoutPoolTest(unittest.TestCase):
+    """Scout's pool (11-21): fewest fastest devices, never at the crew's expense."""
+
+    def dev(self, name, ms, cap, rtt=10.0):
+        from mesh.planner import Device
+        return Device(name, ms, cap, rtt)
+
+    def test_one_fast_device_holds_it_alone(self):
+        from mesh.planner import plan_scout
+        p = plan_scout([self.dev("slow", 6.0, 10), self.dev("fast", 1.5, 40)], 28)
+        self.assertEqual(p["names"], ["fast"])
+        self.assertEqual(p["ranges"], [(0, 28)])
+
+    def test_weak_devices_pool_together(self):
+        from mesh.planner import plan_scout
+        p = plan_scout([self.dev("a", 3.0, 10), self.dev("b", 3.5, 10), self.dev("c", 4.0, 10), self.dev("d", 9.0, 30)], 28)
+        self.assertEqual(sorted(p["names"]), ["a", "b", "c"])
+        self.assertEqual(p["ranges"][-1][1], 28)
+
+    def test_too_slow_or_too_many_means_no_pool(self):
+        from mesh.planner import plan_scout
+        self.assertIsNone(plan_scout([self.dev("a", 20.0, 28)], 28))                         # 560 ms per word
+        self.assertIsNone(plan_scout([self.dev(n, 2.0, 7) for n in "abcd"], 28))              # needs 4 devices
+
+    def test_never_leaves_the_crew_short(self):
+        from mesh.planner import plan_scout
+        devs = [self.dev("a", 1.5, 40), self.dev("b", 2.0, 40)]
+        self.assertIsNone(plan_scout(devs, 28, crew_ok=lambda taken: False))
+        p = plan_scout(devs, 28, crew_ok=lambda taken: "a" not in taken)                    # crew needs "a"
+        self.assertEqual(p["names"], ["b"])

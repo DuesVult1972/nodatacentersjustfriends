@@ -85,13 +85,15 @@ def info(state) -> dict:
     lm = getattr(state, "light", None)
     path = getattr(lm, "path", None)
     if not path or getattr(state, "demo", False):
-        return {"available": False, "why": "no small model on this camp" if not path else "demo camp"}
+        return {"available": False, "why": "no small model on this host" if not path else "demo mode"}
     from .qwen3 import load_config
 
     cfg, _ = load_config(path)
     q4_layer = _q4_layer_bytes(cfg)
     head = cfg.vocab * cfg.hidden // 2 + cfg.vocab * (cfg.hidden // 64) * 4 + cfg.hidden * 4
-    kv = 2 * cfg.layers * KV_CTX * cfg.kv_heads * cfg.head_dim * 4
+    # two conversations' worth: its owner's, and one for friends it serves as
+    # Scout's pool (a device that runs Scout for itself is the pool for others)
+    kv = 2 * (2 * cfg.layers * KV_CTX * cfg.kv_heads * cfg.head_dim * 4)
     need = int((cfg.layers * q4_layer + head + kv) * LOCAL_HEADROOM)
     return {"available": True, "model": Path(path).name + ".q4", "path_name": Path(path).name,
             "layers": cfg.layers, "hidden": cfg.hidden, "vocab": cfg.vocab, "heads": cfg.heads,
