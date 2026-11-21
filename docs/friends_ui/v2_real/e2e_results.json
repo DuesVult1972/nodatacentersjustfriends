@@ -1,0 +1,188 @@
+[
+ {
+  "sec": "device joins the pool",
+  "n": "consent shown before anything starts",
+  "ok": true,
+  "d": ""
+ },
+ {
+  "sec": "device joins the pool",
+  "n": "step 1: connected to the camp",
+  "ok": true,
+  "d": "connecting as iphone\nconnected to coordinator\nscreen kept on (wake lock + video)"
+ },
+ {
+  "sec": "device joins the pool",
+  "n": "step 2: gear checked (real probe)",
+  "ok": true,
+  "d": "connected to coordinator"
+ },
+ {
+  "sec": "device joins the pool",
+  "n": "step 3: real layer assignment shown",
+  "ok": true,
+  "d": "Getting a trail assignment"
+ },
+ {
+  "sec": "device joins the pool",
+  "n": "step 4: download progress in real MB",
+  "ok": true,
+  "d": "16 / 395 MB"
+ },
+ {
+  "sec": "device joins the pool",
+  "n": "step 5: layers ready on this device",
+  "ok": true,
+  "d": "layers 0:25 ready on this device"
+ },
+ {
+  "sec": "device joins the pool",
+  "n": "fox poses follow the steps (clever when ready)",
+  "ok": true,
+  "d": ""
+ },
+ {
+  "sec": "host sees the device",
+  "n": "crew model becomes available once the device holds its layers",
+  "ok": true,
+  "d": "{\"available\":true,\"why\":\"\",\"model\":\"Qwen3-0.6B\",\"preview\":true}"
+ },
+ {
+  "sec": "host sees the device",
+  "n": "device counted online + contributing",
+  "ok": true,
+  "d": "{\"online\":1,\"contributing\":1,\"active\":0}"
+ },
+ {
+  "sec": "host sees the device",
+  "n": "Scout's own model (real 0.6B) loaded",
+  "ok": true,
+  "d": "{\"available\":true,\"why\":\"\",\"model\":\"Qwen3-0.6B\",\"state\":\"ready\"}"
+ },
+ {
+  "sec": "host sees the device",
+  "n": "memory safe",
+  "ok": true,
+  "d": "21:32:26 free=69% host_rss=758MB min_free=69% peak=758MB"
+ },
+ {
+  "sec": "not-yet-contributing user",
+  "n": "quick question: real Scout answer",
+  "ok": true,
+  "d": "Scout · Qwen3-0.6BCall offStarted before your later messages; it answers the earlier question.Scout’s thinking… Hello! I'm an AIScout answered: a quick one Scout can handleTry again"
+ },
+ {
+  "sec": "not-yet-contributing user",
+  "n": "Scout reply labeled with the real model",
+  "ok": true,
+  "d": ""
+ },
+ {
+  "sec": "not-yet-contributing user",
+  "n": "deep request without contributing -> Scout alone, told to join",
+  "ok": true,
+  "d": "Scout · Qwen3-0.6BCall offStarted before your later messages; it answers the earlier question.Scout’s thinking… Scout answered alone (join the crew to use the shared network)Try again"
+ },
+ {
+  "sec": "device has joined but done no work yet",
+  "n": "device card marked \"this device\"",
+  "ok": true,
+  "d": "You can’t use the crew yet\n      you've joined; waiting for your first verified work\n      Join the crew\n    iPhone · this devicehelpingCarries layers 0–25 of the crew modelios · 1.08 ms per layerVeri"
+ },
+ {
+  "sec": "device has joined but done no work yet",
+  "n": "eligibility reflects work so far",
+  "ok": true,
+  "d": "work=0 :: You can’t use the crew yet\n      you've joined; waiting for your first verified work\n      Join the crew\n    iPhone · this devicehelpingCarries layers 0–25 of t"
+ },
+ {
+  "sec": "real work flows through the device",
+  "n": "host operator chat runs through the pool (classic /chat)",
+  "ok": true,
+  "d": "Hello!"
+ },
+ {
+  "sec": "real work flows through the device",
+  "n": "device: step 6 \"working now\" after real forwards",
+  "ok": true,
+  "d": "Helping the crew — working now"
+ },
+ {
+  "sec": "real work flows through the device",
+  "n": "verified work counted on the device",
+  "ok": true,
+  "d": "{\"name\":\"iPhone\",\"kind\":\"ios\",\"layers\":[0,25],\"state\":\"serving\",\"ms_per_layer\":1.08,\"work\":3,\"this\":false}"
+ },
+ {
+  "sec": "real work flows through the device",
+  "n": "contribution unlocks the crew for this device",
+  "ok": true,
+  "d": "You can use the crew\n      contributing (3 pieces of verified work)\n      \n    iPhone · this devicehelpingCarries layers 0–25 of the crew modelios · 1.08 ms per layerVerified work: 3 pieces\n      Host"
+ },
+ {
+  "sec": "contributing device asks the crew",
+  "n": "deep request -> \"Calling in the crew!\"",
+  "ok": true,
+  "d": "Scout + the crew · Qwen3-0.6B · PreviewCalling in the crew!Call offScout called the crew: it asks for deeper work (“plan”)Started before your later messages; it answers the earlier question.Scout’s thinking… Scout called the crew: it asks for deeper work (“plan”)Try again"
+ },
+ {
+  "sec": "contributing device asks the crew",
+  "n": "reason on the card",
+  "ok": true,
+  "d": ""
+ },
+ {
+  "sec": "contributing device asks the crew",
+  "n": "host: device active during the crew answer",
+  "ok": true,
+  "d": "{\"online\":1,\"contributing\":1,\"active\":1}"
+ },
+ {
+  "sec": "contributing device asks the crew",
+  "n": "real crew answer arrives",
+  "ok": true,
+  "d": "The crew figured it out!Call offScout called the crew: it asks for deeper work (“plan”)Started before your later messages; it answers the earlier question.1. **Choose a location**: Pick a sunny, open area with enough space for food and drinks.  \n2. **Pack essentials**: Bring a picnic blanket, water, snacks, and a cooler for drinks."
+ },
+ {
+  "sec": "contributing device asks the crew",
+  "n": "toast on completion",
+  "ok": true,
+  "d": ""
+ },
+ {
+  "sec": "contributing device asks the crew",
+  "n": "host: since-open counters include the crew job",
+  "ok": true,
+  "d": "{\"opened\":1795228337.2866602,\"crew_jobs\":1,\"crew_words\":44,\"scout_jobs\":2}"
+ },
+ {
+  "sec": "contributing device asks the crew",
+  "n": "verified work grew during the crew answer",
+  "ok": true,
+  "d": "3 -> 47"
+ },
+ {
+  "sec": "map + gear on real data",
+  "n": "map: one honest camp, no DEMO banner, no fake trails",
+  "ok": true,
+  "d": ""
+ },
+ {
+  "sec": "map + gear on real data",
+  "n": "map badges show the real crew job",
+  "ok": true,
+  "d": ""
+ },
+ {
+  "sec": "map + gear on real data",
+  "n": "no console errors (user)",
+  "ok": true,
+  "d": ""
+ },
+ {
+  "sec": "map + gear on real data",
+  "n": "no console errors (device)",
+  "ok": true,
+  "d": ""
+ }
+]

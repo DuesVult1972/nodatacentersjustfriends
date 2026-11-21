@@ -529,7 +529,8 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
 };
-const DEV = (() => { try { return localStorage.getItem('qm_dev') || ''; } catch (e) { return ''; } })();
+// read fresh every time: on a device's first join the id is created AFTER this page script runs
+const devId = () => { try { return localStorage.getItem('qm_dev') || ''; } catch (e) { return ''; } };
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // ---- theme + motion -----------------------------------------------------
 function applyLook() {
@@ -544,7 +545,7 @@ applyLook();
 // ---- status -------------------------------------------------------------
 let ST = null;
 async function refresh() {
-  try { ST = await (await fetch('/friends/status?dev=' + encodeURIComponent(DEV), { cache: 'no-store' })).json(); }
+  try { ST = await (await fetch('/friends/status?dev=' + encodeURIComponent(devId()), { cache: 'no-store' })).json(); }
   catch (e) { ST = null; }
   const c = ST && ST.counts;
   const p = $('#pulse');
@@ -695,7 +696,7 @@ function historyBefore(i) {
 }
 async function ask(m, history) {
   try {
-    const r = await fetch('/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-NDC-Device': DEV },
+    const r = await fetch('/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-NDC-Device': devId() },
       body: JSON.stringify({ mode: 'auto', messages: history, conversation_id: CONV.id, context_version: CONV.version }) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
