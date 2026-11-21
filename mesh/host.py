@@ -1463,6 +1463,8 @@ class WSStage:
         reply, blob = self._call(frame, payload)
         t2 = _t.perf_counter()
         self.last_ms = float(reply.get("ms", 0.0))
+        # verified useful work: forwards this device answered (friends eligibility)
+        self.forwards_ok = getattr(self, "forwards_ok", 0) + 1
         # host-side view of this hop: prep (tensor -> bytes) and call wall time;
         # wall - device ms = network + framing + page handling
         self.last_prep_ms = (t1 - t0) * 1000.0

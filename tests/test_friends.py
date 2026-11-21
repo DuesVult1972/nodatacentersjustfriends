@@ -119,7 +119,7 @@ class PagesTest(unittest.TestCase):
 
     def test_pages_serve(self):
         for path, needle in (("/", "What do we want to compute today?"),
-                             ("/worker", "Join the compute pool"),
+                             ("/worker", "Join the crew"),
                              ("/classic", "<html"), ("/worker/classic", "Contribute this device")):
             status, body = self.get(path)
             self.assertEqual(status, 200, path)
@@ -131,8 +131,12 @@ class PagesTest(unittest.TestCase):
         self.assertTrue(st["demo"])
         self.assertEqual(st["counts"]["online"], 4)        # 3 serving + 1 standby
         self.assertEqual(st["counts"]["contributing"], 3)
-        self.assertEqual(st["counts"]["active"], 0)        # no Heavy answer running
-        self.assertTrue(st["heavy"]["preview"])
+        self.assertEqual(st["counts"]["active"], 0)        # no crew answer running
+        self.assertTrue(st["crew"]["preview"])
+        osaka = [r for r in st["regions"] if r["name"] == "Osaka camp"][0]
+        self.assertEqual(osaka["online"], "fewer than 3")  # privacy threshold
+        self.assertNotIn("dev", json.dumps(st["gear"]))     # device ids never leave the host
+        self.assertTrue(st["me"]["eligible"])               # tests call from 127.0.0.1 = host
 
     def test_light_job_end_to_end(self):
         status, job = self.post("/jobs", {"mode": "light",
@@ -159,6 +163,31 @@ class PagesTest(unittest.TestCase):
         self.assertEqual(st["counts"]["active"], 3)
         self.post(f"/jobs/{job['id']}/cancel", {})
 
+    def test_auto_routes_quick_to_scout_and_deep_to_crew(self):
+        _, quick = self.post("/jobs", {"messages": [{"role": "user", "content": "hi there"}]})
+        self.assertEqual(quick["mode"], "light")
+        self.assertIn("Scout answered", quick["note"])
+        _, deep = self.post("/jobs", {"messages": [{"role": "user", "content": "Plan a 3-day launch"}]})
+        self.assertEqual(deep["mode"], "heavy")
+        self.assertIn("called the crew", deep["note"])
+        self.post(f"/jobs/{deep['id']}/cancel", {})
+
+    def test_eligibility_rules(self):
+        from mesh.friends import eligibility
+        self.assertTrue(eligibility(self.state, "", "127.0.0.1")[0])
+        self.assertFalse(eligibility(self.state, "", "10.0.0.9")[0])               # not in the crew
+        self.assertTrue(eligibility(self.state, "demo-dev-1", "10.0.0.9")[0])      # helping, has work
+        ok, why = eligibility(self.state, "demo-dev-4", "10.0.0.9")                # joined, no work yet
+        self.assertFalse(ok)
+        self.assertIn("first verified work", why)
+
+    def test_fox_assets(self):
+        with urllib.request.urlopen(self.base + "/static/fox/hero.webp") as r:
+            self.assertEqual(r.headers["Content-Type"], "image/webp")
+            self.assertGreater(len(r.read()), 1000)
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(self.base + "/static/fox/../friends.py")
+
     def test_bad_requests(self):
         self.assertEqual(self.post("/jobs", {"mode": "nope", "messages": [
             {"role": "user", "content": "x"}]})[0], 400)
@@ -171,3 +200,14 @@ class PagesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RouteTest(unittest.TestCase):
+    def test_route_rules(self):
+        from mesh.friends import route
+        self.assertEqual(route("what's 2+2")[0], "scout")
+        self.assertEqual(route("Can you plan my week?")[0], "crew")
+        self.assertEqual(route("word " * 70)[0], "crew")
+        self.assertEqual(route("ask the crew: what's 2+2")[0], "crew")
+        self.assertEqual(route("just you, Scout: plan my week")[0], "scout")
+        self.assertEqual(route("explain the planet Mars")[0], "scout")     # 'plan' needs a whole word

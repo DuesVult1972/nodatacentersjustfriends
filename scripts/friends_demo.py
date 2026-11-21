@@ -59,8 +59,16 @@ class FakePipeline:
         return True
 
 
+class FakePeer:
+    def __init__(self, name, dev, work):
+        self.name, self.dev, self.forwards_ok = name, dev, work
+
+
 class FakeFleet:
-    status = "DEMO: 4 devices serving"
+    status = "DEMO: 3 devices serving"
+    peers = {i: FakePeer(n, d, w) for i, (n, d, w) in enumerate([
+        ("iPhone 11 Pro", "demo-dev-1", 412), ("iPad 8", "demo-dev-2", 388),
+        ("Windows laptop", "demo-dev-3", 951), ("iPhone XR", "demo-dev-4", 0)])}
 
     def summary(self):
         return {"status": self.status, "mac_layers": 24, "devices": [
@@ -81,6 +89,11 @@ def make_state():
     state.coordinator = FakeModel(0.35)
     friends.attach(state)
     state.light = FakeLight()
+    state.demo_regions = [   # DEMO camps (made up)
+        {"name": "Upstate camp", "spot": "na-east", "online": 6, "available": 4, "active": 3, "you": True},
+        {"name": "Rockies camp", "spot": "na-west", "online": 9, "available": 7, "active": 0, "you": False},
+        {"name": "Lisbon camp", "spot": "europe", "online": 4, "available": 3, "active": 3, "you": False},
+        {"name": "Osaka camp", "spot": "asia", "online": 2, "available": 2, "active": 0, "you": False}]
     return state
 
 
@@ -99,7 +112,7 @@ def main():
                 from urllib.parse import parse_qs, urlparse
                 q = parse_qs(urlparse(self.path).query)
                 js = "".join(f"localStorage.setItem({json.dumps(k)}, {json.dumps(q[k][0])});"
-                             for k in ("ndc_conv", "ndc_theme", "ndc_mode", "ndc_joined") if k in q)
+                             for k in ("ndc_conv2", "ndc_theme", "ndc_calm", "ndc_joined") if k in q)
                 to = q.get("to", ["/"])[0]
                 w = q.get("frame", [""])[0]      # phone width: Chrome windows can't go below 500 px
                 go = (f"document.body.innerHTML='<iframe src=\"'+{json.dumps(to)}+'\" style=\"border:0;width:{int(w)}px;height:100vh\"></iframe>';"

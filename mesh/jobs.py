@@ -37,6 +37,7 @@ class Job:
     text: str = ""
     tokens: int = 0
     error: str = ""
+    note: str = ""                 # why it was routed here (shown to the user)
     queued_at: float = field(default_factory=time.time)
     started_at: float = 0.0
     done_at: float = 0.0
@@ -44,7 +45,7 @@ class Job:
 
     def public(self, position: int | None = None) -> dict:
         out = {"id": self.id, "mode": self.mode, "status": self.status, "model": self.model,
-               "text": self.text, "tokens": self.tokens, "error": self.error,
+               "text": self.text, "tokens": self.tokens, "error": self.error, "note": self.note,
                "conversation_id": self.conversation_id,
                "context_version": self.context_version,
                "queued_at": self.queued_at, "started_at": self.started_at or None,
@@ -67,10 +68,12 @@ class JobBoard:
         self.jobs: dict[str, Job] = {}
         self.order: list[str] = []
         self.lock = threading.Lock()
+        self.opened = time.time()
+        self.done = {m: {"jobs": 0, "tokens": 0} for m in runners}   # ready jobs since start
 
     # -- API -----------------------------------------------------------------
     def submit(self, mode: str, messages: list, max_tokens: int = 256,
-               conversation_id: str = "", context_version: int = 0) -> Job:
+               conversation_id: str = "", context_version: int = 0, note: str = "") -> Job:
         if mode not in self.runners:
             raise ValueError(f"unknown mode {mode!r}")
         ok, why, model = self.available[mode]()
@@ -80,7 +83,7 @@ class JobBoard:
             raise ValueError("last message must be the user's")
         job = Job(id=uuid.uuid4().hex[:12], mode=mode, messages=messages,
                   max_tokens=max_tokens, conversation_id=conversation_id,
-                  context_version=context_version, model=model)
+                  context_version=context_version, model=model, note=note)
         with self.lock:
             self.jobs[job.id] = job
             self.order.append(job.id)
@@ -162,3 +165,6 @@ class JobBoard:
         with self.lock:
             job.status = status
             job.done_at = time.time()
+            if status == "ready":
+                self.done[job.mode]["jobs"] += 1
+                self.done[job.mode]["tokens"] += job.tokens
