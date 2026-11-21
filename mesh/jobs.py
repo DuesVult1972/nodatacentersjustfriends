@@ -149,6 +149,13 @@ class JobBoard:
                     job.text += text
                     job.tokens += 1
 
+            def restart() -> None:
+                """Start the answer over (a runner switching to another engine mid-answer)."""
+                with self.lock:
+                    job.text = ""
+                    job.tokens = 0
+            emit.restart = restart
+
             try:
                 self.runners[job.mode](job.messages, job.max_tokens, emit)
                 self._finish(job, "ready")

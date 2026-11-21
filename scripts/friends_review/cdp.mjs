@@ -89,6 +89,16 @@ export async function launch({ port = 9400 + Math.floor(Math.random() * 500), w 
     await sleep(200);
     return b;
   };
+  // a finger drag from the element's middle by dx px (iOS-style swipe)
+  s.swipe = async (sel, dx) => {
+    const b = await s.box(sel);
+    if (!b) throw new Error('no element ' + sel);
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.x, y: b.y }] });
+    for (let i = 1; i <= 8; i++) { await sleep(16); await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: b.x + dx * i / 8, y: b.y + i * 0.5 }] }); }
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(300);
+    return b;
+  };
   s.type = (text) => send('Input.insertText', { text });
   s.key = async (key, mods = 0) => {
     const codes = { Enter: 13, Tab: 9, Escape: 27 };

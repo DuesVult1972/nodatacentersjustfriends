@@ -48,7 +48,8 @@ class PublicGateTest(unittest.TestCase):
     def test_internet_needs_the_invite(self):
         code, _, body = self.req("/", REMOTE)
         self.assertEqual(code, 401)
-        self.assertIn("need an invite link", body)
+        self.assertIn("Got an invite code?", body)
+        self.assertNotIn("didn’t work", body)
         code, _, _ = self.req("/friends/status", REMOTE)
         self.assertEqual(code, 401)
         self.assertEqual(self.req("/static/fox/surprised.webp", REMOTE)[0], 200)   # the fox on that page
@@ -65,6 +66,38 @@ class PublicGateTest(unittest.TestCase):
         c.request("GET", "/", headers={**REMOTE, "Host": "www.evil.com/x"})   # junk host: no open redirect
         self.assertNotEqual(c.getresponse().status, 308)
         c.close()
+
+    def test_typed_code_any_case_and_spacing(self):
+        old = self.state.token
+        self.state.token = "maple-otter-river-cloud-07"
+        try:
+            for typed in ("maple-otter-river-cloud-07", "Maple Otter River Cloud 7", " maple.otter.river.cloud.07 "):
+                from urllib.parse import quote
+                code, headers, _ = self.req("/?token=" + quote(typed), REMOTE)
+                self.assertEqual(code, 200, typed)
+                self.assertIn("ndc_token=maple-otter-river-cloud-07", headers.get("Set-Cookie", ""))
+            code, _, body = self.req("/?token=maple-otter-river-cloud-08", REMOTE)
+            self.assertEqual(code, 401)
+            self.assertIn("didn’t work", body)
+        finally:
+            self.state.token = old
+
+    def test_crowd_guessing_is_capped(self):
+        old = public.LIMITS["badtoken_all"]
+        public.LIMITS["badtoken_all"] = (5, 600)
+        try:
+            codes = [self.req("/?token=wrong", {"CF-Connecting-IP": f"198.51.100.{i}", "CF-Ray": "x"})[0] for i in range(8)]
+            self.assertEqual(codes[:5], [401] * 5)
+            self.assertEqual(codes[5:], [429] * 3)     # each address tried once, the crowd hit the cap
+            self.assertEqual(self.req("/?token=demo", {"CF-Connecting-IP": "198.51.100.99", "CF-Ray": "x"})[0], 200)
+        finally:
+            public.LIMITS["badtoken_all"] = old
+
+    def test_lost_pages_can_find_the_host_again(self):
+        code, _, body = self.req("/friends/status", {**REMOTE, "Cookie": "ndc_token=demo"})
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body).get("code"))            # the page polls this after losing the host
+        self.assertEqual(self.req("/status", {**REMOTE, "Cookie": "ndc_token=demo"})[0], 404)   # device list stays private
 
     def test_invite_link_sets_a_locked_cookie(self):
         code, headers, _ = self.req("/?token=demo", REMOTE)

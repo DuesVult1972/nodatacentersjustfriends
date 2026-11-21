@@ -3,8 +3,10 @@
 #   bash scripts/go_online.sh [--new-invite] [crew_model] [scout_model]
 # - host in PUBLIC mode on 127.0.0.1 only (not your Wi-Fi): reachable just through
 #   the tunnel, behind mesh/public.py (invite code, allow-list, limits, upload cap)
-# - the invite code is kept between runs (a fixed address needs a link that keeps
-#   working); --new-invite makes a fresh one and cuts off everyone holding the old link
+# - the invite code (four words + two digits, mesh/invite.py) is kept between runs
+#   (a fixed address needs a link that keeps working); --new-invite makes a fresh
+#   one and cuts off everyone holding the old one. Friends can open the link or
+#   type the code on the front page.
 # - permanent address: the named Cloudflare tunnel made by scripts/tunnel_setup.sh
 #   (https://nodatacentersjustfriends.com). Without it, falls back to a random
 #   https://*.trycloudflare.com quick tunnel. Cloudflare carries the encrypted
@@ -17,7 +19,7 @@ CREW="${1:-models/Qwen3-1.7B}"; SCOUT="${2:-models/Qwen3-0.6B}"
 RUN="${QWENMESH_RUN_DIR:-$HOME/.qwenmesh/online}"; mkdir -p "$RUN"; chmod 700 "$RUN"
 umask 077
 if [ "$NEW" = 1 ] || [ ! -s "$RUN/invite_token" ]; then
-  ./.venv/bin/python -c "import secrets; print(secrets.token_urlsafe(18))" > "$RUN/invite_token"
+  PYTHONPATH=. ./.venv/bin/python -c "from mesh.invite import new_code; print(new_code())" > "$RUN/invite_token"
 fi
 TOKEN=$(cat "$RUN/invite_token")
 # 4-bit crew slices (half the download of 8-bit), the Mac holds its crew layers in 4-bit too
@@ -48,5 +50,5 @@ else
 fi
 echo "$URL/?token=$TOKEN" > "$RUN/invite_link.txt"
 echo "ONLINE: $URL"
-echo "INVITE LINK (secret, in $RUN/invite_link.txt)"
+echo "INVITE (secret): code in $RUN/invite_token, link in $RUN/invite_link.txt"
 wait $H

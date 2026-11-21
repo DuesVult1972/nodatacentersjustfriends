@@ -156,8 +156,9 @@ def attach(state, light_path: str | None = None) -> None:
 
     def light_run(messages, max_tokens, emit):
         """Scout's pool when it is up (one answer at a time through it), else the
-        host Mac's Scout. A pool device dropping before any word is out just hands
-        the answer to the Mac; after words are out, the error is shown."""
+        host Mac's Scout. A pool device dropping (or going quiet for 30 s) hands the
+        answer to the Mac's Scout, which starts it over if words were already out
+        (11-21: a phone dropped 9 words in and the answer failed)."""
         pool = getattr(state, "scout_pool", None)
         if pool is not None:
             said = []
@@ -175,9 +176,14 @@ def attach(state, light_path: str | None = None) -> None:
             except Cancelled:
                 raise
             except Exception as exc:  # noqa: BLE001
-                if said or state.light is None or state.light.state != "ready":
+                if state.light is None or state.light.state != "ready":
                     raise
-                print(json.dumps({"event": "scout_pool_fallback", "error": str(exc)[:160]}), flush=True)
+                if said:
+                    if not hasattr(emit, "restart"):
+                        raise
+                    emit.restart()
+                print(json.dumps({"event": "scout_pool_fallback", "words_out": len(said),
+                                  "error": str(exc)[:160]}), flush=True)
         state.light.run(messages, max_tokens, emit)
 
     state.jobs = JobBoard(
@@ -223,6 +229,11 @@ def eligibility(state, dev: str, client: str) -> tuple[bool, str]:
             # through its layers anyway.
             if p.get("state") == "serving" and p.get("layers"):
                 return True, "contributing (carrying layers {}–{})".format(*p["layers"])
+            # 11-21: checked and ready, but the planner has no layers for it right now
+            # (one fast Mac can beat a phone over the internet). It volunteered and
+            # will be used as soon as the crew needs it: that counts.
+            if p.get("state") == "standby" and p.get("ms_per_layer"):
+                return True, "contributing (on standby, ready when the crew needs it)"
             return False, "you've joined; finishing setup (the crew opens once your layers are in)"
     return False, "join the crew to use the shared network"
 
@@ -269,7 +280,7 @@ def friends_status(state, dev: str = "", client: str = "") -> dict:
                   "where": ("pool" if getattr(state, "scout_pool", None) is not None else "host" if ok_l else "off"),
                   "pool": getattr(state, "scout_pool_info", None) if getattr(state, "scout_pool", None) is not None else None},
         "me": {"eligible": eligible, "why": why_e,
-               # the host machine itself: it runs the camp, it does not join as a device
+               # the host machine itself: it coordinates, it does not join as a device
                "host": (not demo and client in ("127.0.0.1", "::1", "localhost")
                         and os.environ.get("QWENMESH_LOCAL_IS_HOST", "1") == "1")},
         "jobs": jobs,
@@ -277,7 +288,24 @@ def friends_status(state, dev: str = "", client: str = "") -> dict:
                   "crew_words": state.jobs.done["heavy"]["tokens"],
                   "scout_jobs": state.jobs.done["light"]["jobs"]},
         "route": {"min_words": ROUTE_WORDS, "keywords": DEEP},
+        # pages that lost the host poll this (it is open to the invite, /status is
+        # not): same code -> redial, new code -> reload
+        "code": _code_version(),
     }
+
+
+_CODE = []
+
+
+def _code_version() -> str:
+    """The page + engine hash (fixed for the life of the process: computed once)."""
+    if not _CODE:
+        try:
+            from .host import code_version
+            _CODE.append(code_version())
+        except Exception:  # noqa: BLE001
+            return ""
+    return _CODE[0]
 
 
 def _json(handler, status: int, obj) -> None:

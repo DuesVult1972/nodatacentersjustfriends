@@ -132,6 +132,25 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .item .open b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .open .note { display: block; }
 .item .acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.item.swipe { position: relative; overflow: hidden; padding: 0; display: block; }
+.item.swipe .face { position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; background: var(--card);
+  padding: 8px 4px 8px 12px; transition: transform .22s ease; touch-action: pan-y; }
+.item.swipe .tray { position: absolute; top: 0; right: 0; bottom: 0; display: flex; }
+.item.swipe .tray button { border: 0; border-left: 2px solid var(--ink); padding: 0 14px; font-weight: 700; cursor: pointer; min-width: 70px; }
+.tray .t-move { background: var(--sky); color: var(--ink); }
+.tray .t-ren { background: var(--mustard); color: var(--ink); }
+.tray .t-del { background: var(--bad); color: #fff; }
+.item .more { background: none; border: 0; font-size: 22px; line-height: 1; padding: 6px 10px; cursor: pointer; color: var(--muted); border-radius: 10px; }
+.item .more:hover, .item .more:focus-visible { background: rgba(32,32,32,.08); }
+.item.swipe .open { flex-basis: auto; }
+.movebox { padding: 4px 0; width: 100%; } .movebox .chips { margin: 8px 0 0; }
+#undo { position: fixed; left: 50%; transform: translateX(-50%); z-index: 9; display: flex; gap: 16px; align-items: center;
+  background: var(--ink); color: #fff; border-radius: 999px; padding: 6px 8px 6px 18px; box-shadow: var(--pop);
+  white-space: nowrap; font-weight: 600; animation: undoIn .18s ease-out; }
+@keyframes undoIn { from { opacity: 0; transform: translate(-50%, -6px); } to { opacity: 1; transform: translate(-50%, 0); } }
+#undo[hidden] { display: none; }
+#undo button { background: none; border: 0; color: var(--mustard); font-weight: 800; cursor: pointer; padding: 4px; }
+@media (prefers-reduced-motion: reduce) { .item.swipe .face { transition: none; } }
 .item input, .item select, .proj input, .proj textarea { border: 2px solid var(--ink); border-radius: 10px; padding: 6px 8px; background: var(--white); }
 .proj { margin-top: 14px; }
 .proj > .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -338,7 +357,8 @@ let clipLast = null;
 function clip(text, pose = 'front', ms = 7000, force) {
   const b = $('#clip-b'), img = $('#clip-img');
   // in a chat on a narrow screen Scout is already talking in the thread; a corner bubble would cover it
-  if (!force && VIEW === 'chat' && innerWidth < 1200) return;
+  // (same on Home on a phone: the big Scout at the top is already talking)
+  if (!force && (VIEW === 'chat' || (VIEW === 'home' && innerWidth < 700)) && innerWidth < 1200) return;
   clipLast = { text, pose };
   $('#clip-t').textContent = text; b.hidden = false; $('#clippy').classList.add('talking');
   b.style.animation = 'none'; void b.offsetWidth; b.style.animation = '';
@@ -374,19 +394,17 @@ function route() {
   $('#clippy').classList.toggle('low', !(h === 'home' || h === 'chat'));
   $('#clippy').style.display = h === 'welcome' ? 'none' : '';
   $('#prompt').placeholder = h === 'chat' && CUR && CUR.build && CUR.build.phase === 'asking' ? 'Answer Scout, or tap a choice' : h === 'chat' ? 'Message Scout' : 'Tell Scout what you want to do today';
+  grow();
   if (changed || h === 'chat') window.scrollTo(0, h === 'chat' ? document.body.scrollHeight : 0);
   if (h === 'home') paintHome(); if (h === 'chats') paintChats(); if (h === 'chat') { paintChatHead(); render(true); }
   if (h === 'welcome') paintWelcome(); paintMap(); paintGear(); paintStrip();
 }
 window.addEventListener('hashchange', route);
 // ---- home ---------------------------------------------------------------------
-const IDEAS = ['Plan a weekend trip for my family', 'Write a friendly email to a new customer', 'What’s a good name for a puppy?', 'Compare two phones for me'];
 function paintHome() {
   const box = $('#homebox'); if (!box || VIEW !== 'home') return;
   const recent = chatsSorted().slice(0, 5), projs = Object.values(DB.projects).sort((a, b) => b.created - a.created);
   box.innerHTML = '';
-  const chips = el('div', 'chips', box);
-  for (const t of IDEAS) { const b = el('button', 'chip', chips, t); b.type = 'button'; b.onclick = () => { const ta = $('#prompt'); ta.value = t; ta.focus(); grow(); }; }
   const h = el('h2', 'sec', box, 'Recent chats');
   const all = el('button', 'link', h, recent.length ? 'see all' : ''); all.onclick = () => go('chats');
   const list = el('div', 'list', box);
@@ -410,28 +428,101 @@ function chatItem(parent, c, actions) {
     const f = el('form', 'row', it); f.style.flex = '1';
     const inp = el('input', '', f); inp.value = c.title; inp.setAttribute('aria-label', 'Chat name'); inp.style.flex = '1';
     el('button', 'btn small', f, 'Save').type = 'submit';
-    f.onsubmit = (ev) => { ev.preventDefault(); c.title = inp.value.trim().slice(0, 60) || c.title; EDIT = null; save(); paintChats(); paintChatHead(); };
+    f.onsubmit = (ev) => { ev.preventDefault(); c.title = inp.value.trim().slice(0, 60) || c.title; EDIT = null; save(); repaintLists(); paintChatHead(); };
     setTimeout(() => inp.focus(), 0); return it;
   }
-  const o = el('button', 'open', it); el('b', '', o, c.title);
-  const live = c.msgs.some((m) => m.kind === 'crew' && (m.status === 'queued' || m.status === 'processing'));
-  el('span', 'note', o, (live ? '🏕 crew working · ' : '') + ago(c.updated) + (c.project && DB.projects[c.project] && !actions ? ' · 📁 ' + DB.projects[c.project].name : ''));
-  o.onclick = () => go('chat/' + c.id);
-  if (!actions) return it;
-  const a = el('div', 'acts', it);
-  if (EDIT && EDIT.kind === 'del-chat' && EDIT.id === c.id) {
-    const y = el('button', 'btn small', a, 'Delete it'); y.onclick = () => { delete DB.chats[c.id]; EDIT = null; save(); paintChats(); };
-    const n = el('button', 'btn alt small', a, 'Keep'); n.onclick = () => { EDIT = null; paintChats(); };
+  if (EDIT && EDIT.kind === 'move-chat' && EDIT.id === c.id) {
+    const box = el('div', 'movebox', it);
+    el('b', '', box, 'Move “' + c.title + '” to');
+    const ch = el('div', 'chips', box);
+    const pick = (pid) => { c.project = pid; EDIT = null; save(); repaintLists(); };
+    const none = el('button', 'chip' + (!c.project ? ' picked' : ''), ch, 'No project'); none.type = 'button'; none.onclick = () => pick(null);
+    for (const p of Object.values(DB.projects)) { const b = el('button', 'chip' + (c.project === p.id ? ' picked' : ''), ch, '📁 ' + p.name); b.type = 'button'; b.onclick = () => pick(p.id); }
+    const np = el('button', 'chip', ch, '+ New project'); np.type = 'button'; np.onclick = () => { EDIT = { kind: 'new-proj', moving: c.id }; OPENPROJ = null; if (VIEW !== 'chats') go('chats'); else paintChats(); };
+    const x = el('button', 'chip', ch, 'Cancel'); x.type = 'button'; x.onclick = () => { EDIT = null; repaintLists(); };
     return it;
   }
-  const sel = el('select', '', a); sel.setAttribute('aria-label', 'Move to project');
-  sel.innerHTML = '<option value="">No project</option>' + Object.values(DB.projects).map((p) => `<option value="${esc(p.id)}">📁 ${esc(p.name)}</option>`).join('');
-  sel.value = c.project || '';
-  sel.onchange = () => { c.project = sel.value || null; save(); paintChats(); };
-  const r = el('button', 'btn alt small', a, 'Rename'); r.onclick = () => { EDIT = { kind: 'rename-chat', id: c.id }; paintChats(); };
-  const d = el('button', 'btn alt small', a, 'Delete'); d.onclick = () => { EDIT = { kind: 'del-chat', id: c.id }; paintChats(); };
+  // iOS-style row: swipe left (or tap ⋯) to show Move / Rename / Delete behind it
+  it.classList.add('swipe');
+  const tray = el('div', 'tray', it);
+  const mv = el('button', 't-move', tray, 'Move'); mv.type = 'button'; mv.onclick = () => { EDIT = { kind: 'move-chat', id: c.id }; repaintLists(); };
+  const rn = el('button', 't-ren', tray, 'Rename'); rn.type = 'button'; rn.onclick = () => { EDIT = { kind: 'rename-chat', id: c.id }; repaintLists(); };
+  const dl = el('button', 't-del', tray, 'Delete'); dl.type = 'button'; dl.onclick = () => deleteChat(c.id);
+  for (const b of tray.children) b.tabIndex = -1;
+  const face = el('div', 'face', it);
+  const o = el('button', 'open', face); el('b', '', o, c.title);
+  const live = c.msgs.some((m) => m.kind === 'crew' && (m.status === 'queued' || m.status === 'processing'));
+  el('span', 'note', o, (live ? '🏕 crew working · ' : '') + ago(c.updated) + (c.project && DB.projects[c.project] && !actions ? ' · 📁 ' + DB.projects[c.project].name : ''));
+  o.onclick = () => { if (it.classList.contains('opened')) { closeSwipes(); return; } go('chat/' + c.id); };
+  const more = el('button', 'more', face, '⋯'); more.type = 'button'; more.setAttribute('aria-label', 'Options for ' + c.title);
+  more.setAttribute('aria-expanded', 'false');
+  more.onclick = () => { const was = it.classList.contains('opened'); closeSwipes(); if (!was) openSwipe(it); };
+  wireSwipe(it, face);
   return it;
 }
+function repaintLists() { if (VIEW === 'chats') paintChats(); else if (VIEW === 'home') paintHome(); }
+function openSwipe(it) {
+  it.classList.add('opened'); const w = it.querySelector('.tray').offsetWidth;
+  it.querySelector('.face').style.transform = `translateX(${-w}px)`;
+  for (const b of it.querySelectorAll('.tray button')) b.tabIndex = 0;
+  const m = it.querySelector('.more'); if (m) m.setAttribute('aria-expanded', 'true');
+}
+function closeSwipes(except) {
+  for (const it of document.querySelectorAll('.item.swipe.opened')) {
+    if (it === except) continue;
+    it.classList.remove('opened'); it.querySelector('.face').style.transform = '';
+    for (const b of it.querySelectorAll('.tray button')) b.tabIndex = -1;
+    const m = it.querySelector('.more'); if (m) m.setAttribute('aria-expanded', 'false');
+  }
+}
+function wireSwipe(it, face) {
+  let x0 = 0, y0 = 0, dx = 0, mode = '', base = 0;
+  face.addEventListener('touchstart', (e) => {
+    const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY; dx = 0; mode = '';
+    base = it.classList.contains('opened') ? -it.querySelector('.tray').offsetWidth : 0;
+  }, { passive: true });
+  face.addEventListener('touchmove', (e) => {
+    const t = e.touches[0], mx = t.clientX - x0, my = t.clientY - y0;
+    if (!mode) { if (Math.abs(mx) < 8 && Math.abs(my) < 8) return; mode = Math.abs(mx) > Math.abs(my) ? 'x' : 'y'; if (mode === 'x') { closeSwipes(it); face.style.transition = 'none'; } }
+    if (mode !== 'x') return;
+    e.preventDefault();
+    const w = it.querySelector('.tray').offsetWidth;
+    dx = Math.max(-w - 30, Math.min(0, base + mx));
+    face.style.transform = `translateX(${dx}px)`;
+  }, { passive: false });
+  face.addEventListener('touchend', () => {
+    if (mode !== 'x') return;
+    face.style.transition = '';
+    const w = it.querySelector('.tray').offsetWidth;
+    if (dx < -w * 0.4) openSwipe(it); else { it.classList.remove('opened'); face.style.transform = ''; closeSwipes(); }
+    // a swipe is not a tap: swallow the click that follows it
+    const stop = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+    face.addEventListener('click', stop, { capture: true, once: true }); setTimeout(() => face.removeEventListener('click', stop, { capture: true }), 350);
+  });
+}
+document.addEventListener('touchstart', (e) => { if (!e.target.closest('.item.swipe')) closeSwipes(); }, { passive: true });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSwipes(); });
+// delete at once, with a few seconds to undo (like iOS)
+let UNDO = null;
+function deleteChat(id) {
+  const c = DB.chats[id]; if (!c) return;
+  if (UNDO) clearTimeout(UNDO.h);
+  delete DB.chats[id]; save(); EDIT = null;
+  if (CUR && CUR.id === id) { CUR = null; go('chats'); } else repaintLists();
+  const bar = $('#undo'); bar.querySelector('span').textContent = 'Chat deleted';
+  const t = $('#toast'), tb = t.style.display === 'flex' ? t.getBoundingClientRect().bottom : 0;   // below a showing toast
+  bar.style.top = Math.max(8, document.querySelector('header.top').getBoundingClientRect().bottom + 10, tb + 8) + 'px';
+  bar.hidden = false;
+  UNDO = { c, h: setTimeout(hideUndo, 4000) };
+}
+function hideUndo() { if (UNDO) clearTimeout(UNDO.h); UNDO = null; $('#undo').hidden = true; }
+// any tap anywhere else puts it away (iOS-style)
+document.addEventListener('pointerdown', (e) => { if (UNDO && !e.target.closest('#undo')) setTimeout(hideUndo, 0); }, true);
+function undoDelete() {
+  if (!UNDO) return; clearTimeout(UNDO.h);
+  DB.chats[UNDO.c.id] = UNDO.c; save(); UNDO = null; $('#undo').hidden = true; repaintLists();
+}
+window.undoDelete = undoDelete;
 function startNewProject() { EDIT = { kind: 'new-proj' }; paintChats(); }
 window.startNewProject = startNewProject;
 function paintChats() {
@@ -450,7 +541,7 @@ function paintChats() {
     const r = el('div', 'row', f); el('button', 'btn small', r, 'Create project').type = 'submit';
     const x = el('button', 'btn alt small', r, 'Cancel'); x.type = 'button'; x.onclick = () => { EDIT = null; paintChats(); };
     f.onsubmit = (ev) => { ev.preventDefault(); const name = inp.value.trim(); if (!name) { inp.focus(); return; }
-      const p = { id: uid(), name: name.slice(0, 40), note: note.value.trim().slice(0, 600), created: Date.now() }; DB.projects[p.id] = p; OPENPROJ = p.id; EDIT = null; save(); paintChats(); };
+      const p = { id: uid(), name: name.slice(0, 40), note: note.value.trim().slice(0, 600), created: Date.now() }; DB.projects[p.id] = p; if (EDIT && EDIT.moving && DB.chats[EDIT.moving]) DB.chats[EDIT.moving].project = p.id; OPENPROJ = p.id; EDIT = null; save(); paintChats(); };
     setTimeout(() => inp.focus(), 0);
   }
   for (const p of Object.values(DB.projects).sort((a, b) => b.created - a.created)) {
@@ -706,7 +797,21 @@ function pastMsgs(c, upto) {   // what the models see: your words + finished ans
   return c.msgs.slice(0, upto).filter((m) => m.kind === 'user' || ((m.kind === 'scout' || m.kind === 'crew') && m.status === 'ready' && m.content))
     .map((m) => ({ role: m.kind === 'user' ? 'user' : 'assistant', content: m.content }));
 }
+// Scout's memory on a phone is 1,024 tokens, answer included (KV_CTX): it gets the
+// newest part of the chat only, about 2,400 characters (~600 tokens), cutting long
+// crew answers to their start. The crew still gets the whole chat.
+const SCOUT_CHARS = 2400;
+function scoutContext(messages) {
+  const out = []; let left = SCOUT_CHARS;
+  for (let i = messages.length - 1; i >= 0 && left > 0; i--) {
+    const m = messages[i]; let t = m.content || '';
+    if (t.length > left) t = i === messages.length - 1 ? t.slice(-left) : t.slice(0, Math.max(0, left - 1)) + '…';
+    out.unshift({ role: m.role, content: t }); left -= t.length;
+  }
+  return out.length ? out : messages.slice(-1);
+}
 async function submit(c, m, mode, messages) {
+  if (mode === 'light') messages = scoutContext(messages);
   try {
     const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 400 });
     Object.assign(m, { job: j.id, model: j.model, status: j.status, note: j.note || m.note, t0: Date.now(), queue_position: j.queue_position });
@@ -782,7 +887,7 @@ async function answerHere(c, m, history) {
   let stopped = false;
   m.stop = () => { stopped = true; };
   try {
-    await LOCAL.scout.generate(history, 400, (piece) => { m.content = (m.content || '') + piece; upd(c); if (CUR === c && VIEW === 'chat') window.scrollTo(0, document.body.scrollHeight); }, () => stopped);
+    await LOCAL.scout.generate(scoutContext(history), 400, (piece) => { m.content = (m.content || '') + piece; upd(c); if (CUR === c && VIEW === 'chat') window.scrollTo(0, document.body.scrollHeight); }, () => stopped);
     m.status = 'ready';
   } catch (e) { m.status = 'failed'; m.error = 'Scout on this device had a problem: ' + e.message; }
   delete m.stop; touch(c); upd(c);
@@ -809,7 +914,7 @@ async function nextQuestion(c, stop) {
   const m = pushMsg(c, { kind: 'fox', pose: 'thinking', q: true, text: r.question, choices: r.choices, step: `Building the prompt · question ${r.n} of ${r.of}` });
   b.pending.key = m.key;
   touch(c);
-  $('#prompt').placeholder = 'Answer Scout, or tap a choice';
+  $('#prompt').placeholder = 'Answer Scout, or tap a choice'; grow();
 }
 function answer(a, typed) {
   const c = CUR, b = c && c.build; if (!b || !b.pending) return;
@@ -832,13 +937,13 @@ function review(c, brief) {
   pushMsg(c, { kind: 'fox', pose: 'clever', text: 'Here’s the brief I’ll hand the crew. Change anything you like, or type more to add it.' });
   const m = pushMsg(c, { kind: 'brief', text: brief, sent: false });
   c.build.brief = m.key; touch(c);
-  $('#prompt').placeholder = 'Add anything else for the crew';
+  $('#prompt').placeholder = 'Add anything else for the crew'; grow();
   clip('The brief is ready. Have a look, then send it to the crew.', 'clever');
 }
 function startOver(m) {
   const c = CUR; c.build = null; m.sent = true; m.cancelled = true;
   pushMsg(c, { kind: 'fox', pose: 'front', text: 'No problem, scrapped it. What do you want to do instead?' });
-  $('#prompt').placeholder = 'Message Scout';
+  $('#prompt').placeholder = 'Message Scout'; grow();
 }
 function sendBrief(m) {
   const c = CUR; if (!c || m.sent) return;
@@ -850,7 +955,7 @@ function sendBrief(m) {
   const messages = pastMsgs(c, goalAt).concat([{ role: 'user', content: m.text }]);
   const joining = WK.started && !isOnline() && WK.cls !== 'err' && !(ST && ST.me && ST.me.eligible);
   const job = pushMsg(c, { kind: 'crew', status: joining ? 'waiting' : 'queued', content: '', t0: Date.now(), messages, brief: m.key });
-  $('#prompt').placeholder = 'Message Scout';
+  $('#prompt').placeholder = 'Message Scout'; grow();
   if (joining) { clip('Your device is still joining. The brief goes to the crew by itself the moment it’s in.', 'map', 8000); return; }
   clip('Firing up the crew! I’ll let you know when your answer is ready.', 'calling', 7000);
   submit(c, job, 'heavy', messages);
@@ -863,7 +968,13 @@ function askCrewInstead(m) {
   startBuild(c, q.content, 'you asked for the crew');
 }
 // ---- composer -------------------------------------------------------------------------
-function grow() { const ta = $('#prompt'); ta.style.height = 'auto'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; }
+function grow() {
+  const ta = $('#prompt'); ta.style.height = 'auto';
+  let h = ta.scrollHeight;
+  if (!ta.value && ta.placeholder) { ta.value = ta.placeholder; h = ta.scrollHeight; ta.value = ''; }
+  ta.style.height = Math.min(160, h) + 'px';
+}
+window.addEventListener('resize', () => grow());
 function wireComposer() {
   const f = $('#ask'), ta = $('#prompt');
   let idle;
@@ -977,6 +1088,7 @@ async function joinCrew(quiet) {
   try {
     const mod = await import('/shader.js');
     window.clearSaved = () => mod.clearSavedSlices(say);
+    globalThis.QM_NO_AWAKE_BANNER = true;   // every tap in the app asks for the screen lock
     const page = mod.startWorkerPage({ say, reload: () => location.reload(), getLocalEngine });
     WK.name = page.name;
   } catch (e) { say('worker stopped: ' + e.message); }
@@ -1081,12 +1193,15 @@ function stepsHTML() {
 }
 function cheer() {   // the hooray: confetti from Scout (big on the setup screen, in the corner elsewhere)
   const onWelcome = VIEW === 'welcome';
-  if (!onWelcome) {
+  // Home on a phone: the strip already says Hooray and the big Scout is right
+  // there, so the confetti comes from him and no corner bubble covers the page
+  const phoneHome = VIEW === 'home' && innerWidth < 700;
+  if (!onWelcome && !phoneHome) {
     clip('Hooray! You’re online and contributing!' + (WK.pool === 'scout' ? ' This device carries part of me for friends whose phones can’t run me alone.' : '') +
       (WK.scoutLocal && WK.scoutLocal.ok ? ' I’m loading myself onto this device too.' : ''), 'complete', 8000, true);
     $('#clippy').classList.add('talking');
   }
-  const box = onWelcome ? $('#welcomebox .hero') : $('#clippy'); if (!box) return;
+  const box = onWelcome ? $('#welcomebox .hero') : phoneHome ? $('#v-home .hero') : $('#clippy'); if (!box) return;
   const c = el('div', 'confetti', box); c.setAttribute('aria-hidden', 'true');
   const colors = ['#f47a27', '#2d7b4c', '#f6c84a', '#63b9e7', '#f58e89'];
   for (let n = 0; n < 28; n++) {
@@ -1294,6 +1409,7 @@ APP_PAGE = (r"""<!doctype html>
 </div></header>
 <button id="setup-strip" hidden onclick="go('welcome')" aria-live="polite"><svg class="gearspin on" viewBox="0 0 64 44" aria-hidden="true"><g class="g1"><path d="M22 4l3 0 1 5 4 2 4-3 2 2-3 4 2 4 5 1 0 3-5 1-2 4 3 4-2 2-4-3-4 2-1 5-3 0-1-5-4-2-4 3-2-2 3-4-2-4-5-1 0-3 5-1 2-4-3-4 2-2 4 3 4-2z"/><circle cx="23.5" cy="20.5" r="5"/></g><g class="g2"><path d="M47 18l2 0 1 3 2 1 3-2 1 1-2 3 1 2 3 1 0 2-3 1-1 2 2 3-1 1-3-2-2 1-1 3-2 0-1-3-2-1-3 2-1-1 2-3-1-2-3-1 0-2 3-1 1-2-2-3 1-1 3 2 2-1z"/><circle cx="48" cy="30" r="3.4"/></g></svg><span id="strip-t"></span><span class="strip-more">details</span><i id="strip-bar"></i></button>
 <div id="toast" role="status" aria-live="polite"></div>
+<div id="undo" role="status" aria-live="polite" hidden><span></span><button type="button" onclick="undoDelete()">Undo</button></div>
 <main class="view wrap" id="v-welcome" hidden><div id="welcomebox"></div></main>
 <main class="view wrap" id="v-home" hidden>
   <section class="hero"><img class="fox anim-idle" src="/static/fox/hero.webp" alt="Scout the fox tipping his hat">

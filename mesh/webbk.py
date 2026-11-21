@@ -2968,7 +2968,11 @@ function keepAwake(say) {
   // Only a real wake lock counts: the hidden video did not keep iPhones awake
   // (11-17, a phone slept with it playing). The video still runs, harmlessly.
   const held = () => !!(st.lock && !st.lock.released);
+  // The friends app has no banner: every tap there already asks for the lock
+  // (Butch 11-21: the yellow bar blended in and wasn't needed). Bare worker pages keep it.
+  const noBanner = typeof globalThis !== 'undefined' && globalThis.QM_NO_AWAKE_BANNER;
   const showBanner = (on) => {
+    if (on && noBanner) return;
     if (on && !st.banner) {
       const b = st.banner = document.createElement('button');
       b.textContent = 'Tap here to keep this screen on';
@@ -3007,7 +3011,7 @@ function keepAwake(say) {
     } else {
       showBanner(true);
       tell(fromTap ? 'could not keep the screen on: set Auto-Lock to Never while contributing'
-                   : 'tap the yellow button once to keep this screen on', fromTap ? 'bad' : 'muted');
+                   : noBanner ? 'keep this screen on: tap anywhere once' : 'tap the yellow button once to keep this screen on', fromTap ? 'bad' : 'muted');
     }
   };
   document.addEventListener('click', () => acquire(true), true);
@@ -3190,7 +3194,11 @@ export function startWorkerPage({ say, reload, onState, getLocalEngine }) {
     // the screen wake lock, which iOS only grants after a tap); new code ->
     // reload to get it.
     setTimeout(function check() {
-      fetch('/status', { cache: 'no-store' })
+      // /friends/status first: on the internet the gate only lets the app's own
+      // routes through (11-21: polling /status got 404 forever, so a phone never
+      // came back after a host restart until someone reloaded it)
+      fetch('/friends/status', { cache: 'no-store' })
+        .then((r) => r.ok ? r : fetch('/status', { cache: 'no-store' }))
         .then((r) => { if (!r.ok) throw new Error(); return r.json(); })
         .then((s) => {
           if (s.code && typeof CODE_VERSION !== 'undefined' && s.code === CODE_VERSION) go();

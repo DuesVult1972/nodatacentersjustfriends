@@ -36,7 +36,8 @@ ALLOW_GET_PREFIX = ("/static/fox/", "/jobs/")
 ALLOW_POST = {"/jobs", "/scout/plan", "/scout/clarify", "/device/identify", "/probe/report"}
 ALLOW_POST_SUFFIX = ("/cancel",)          # /jobs/<id>/cancel
 OPEN_WITHOUT_TOKEN = {"/static/fox/"}      # the "need an invite" page shows the fox
-LIMITS = {"post_jobs": (20, 60), "post": (60, 60), "get": (900, 60), "badtoken": (10, 600)}
+LIMITS = {"post_jobs": (20, 60), "post": (60, 60), "get": (900, 60), "badtoken": (10, 600),
+          "badtoken_all": (300, 600)}   # wrong codes from the whole internet, per 10 min
 MAX_JOBS_PER_ADDR = 3
 MAX_WS_PER_ADDR = 8
 MAX_WS_TOTAL = 200
@@ -75,10 +76,11 @@ def is_local(handler) -> bool:
 
 def presented_token(handler) -> str:
     q = parse_qs(urlparse(handler.path).query)
+    from .invite import normalize
     if q.get("token"):
-        return q["token"][0]
+        return normalize(q["token"][0])
     if handler.headers.get("X-NDC-Token"):
-        return handler.headers["X-NDC-Token"]
+        return normalize(handler.headers["X-NDC-Token"])
     raw = handler.headers.get("Cookie")
     if raw:
         c = SimpleCookie()
@@ -114,10 +116,20 @@ NEED_INVITE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>No Data Centers, Just Friends</title>
 <style>body{font:17px/1.5 -apple-system,system-ui,sans-serif;background:#fff1d4;color:#202020;margin:0;
 display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
-.c{max-width:420px;text-align:center}img{width:140px}h1{font-family:Rockwell,Georgia,serif}</style></head>
+.c{max-width:420px;width:100%;text-align:center}img{width:140px}h1{font-family:Rockwell,Georgia,serif;margin:.3em 0}
+form{display:flex;flex-direction:column;gap:10px;margin:18px 0 8px}
+input{font:inherit;font-size:18px;padding:12px 14px;border:3px solid #202020;border-radius:14px;background:#fff;text-align:center}
+input:focus{outline:3px solid #63b9e7;outline-offset:2px}
+button{font:inherit;font-weight:800;font-size:18px;padding:12px;border:3px solid #202020;border-radius:14px;
+background:#f47a27;color:#202020;box-shadow:4px 4px 0 #202020;cursor:pointer}
+.bad{color:#a12a1c;font-weight:700}.note{color:#5d5346;font-size:15px}</style></head>
 <body><div class="c"><img src="/static/fox/surprised.webp" alt="Scout the fox">
-<h1>You need an invite link.</h1><p>Ask the friend who invited you to send the link again.
-It ends in <code>?token=…</code>.</p></div></body></html>"""
+<h1>Got an invite code?</h1><p>This runs on friends’ devices, so for now you need a friend’s invite.</p>
+<form method="get" action="/"><label for="code" class="note">Your invite code</label>
+<input id="code" name="token" placeholder="maple-otter-river-cloud-42" autocapitalize="none" autocomplete="off"
+ autocorrect="off" spellcheck="false" enterkeyhint="go" required%%AUTOFOCUS%%>
+<button type="submit">Join</button></form>%%WRONG%%
+<p class="note">Or open the invite link your friend sent you.</p></div></body></html>"""
 
 
 def gate(handler, state, method: str) -> bool:
@@ -142,13 +154,19 @@ def gate(handler, state, method: str) -> bool:
     tok = presented_token(handler)
     good = bool(tok) and hmac.compare_digest(tok.encode(), str(state.token).encode())
     if not good:
+        if tok and not _rate(("*", "badtoken"), LIMITS["badtoken_all"]):
+            # a crowd of addresses guessing at once: refuse every wrong code for a while
+            handler._send(429, b'{"error":"too many tries; wait a few minutes"}', "application/json")
+            return False
         if tok and not _rate((ip, "badtoken"), LIMITS["badtoken"]):
             with _lock:
                 _blocked[ip] = now + 600
             handler._send(429, b'{"error":"too many tries; wait a few minutes"}', "application/json")
             return False
         if method == "GET" and path in ("/", "/worker", "/probe"):
-            body = NEED_INVITE.encode()
+            wrong = '<p class="bad" role="alert">That code didn’t work. Check the spelling and try again.</p>' if tok else ""
+            body = (NEED_INVITE.replace("%%WRONG%%", wrong)
+                    .replace("%%AUTOFOCUS%%", " autofocus" if tok else "")).encode()
             handler.send_response(401)
             handler.send_header("Content-Type", "text/html; charset=utf-8")
             handler.send_header("Content-Length", str(len(body)))

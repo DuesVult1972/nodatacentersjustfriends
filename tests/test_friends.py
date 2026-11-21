@@ -233,6 +233,16 @@ class PagesTest(unittest.TestCase):
             self.assertIn("carrying layers 0–3", why)
         finally:
             peer.forwards_ok = old_work
+        # 11-21: checked + measured, but the planner gave it no layers (a fast Mac beat
+        # a phone over the internet): it volunteered, so the crew is open to it
+        from unittest import mock
+        from mesh import friends
+        standby = [{"name": "iPhone", "dev": "ian-phone", "state": "standby", "layers": None,
+                    "ms_per_layer": 5.97, "work": 0}]
+        with mock.patch.object(friends, "_peers", return_value=standby):
+            ok, why = eligibility(self.state, "ian-phone", "203.0.113.7")
+        self.assertTrue(ok)
+        self.assertIn("standby", why)
 
     def test_fox_assets(self):
         with urllib.request.urlopen(self.base + "/static/fox/hero.webp") as r:
@@ -275,6 +285,22 @@ class ScoutPoolRunnerTest(unittest.TestCase):
         out = self.run_light(state)
         self.assertEqual(out["status"], "ready")
         self.assertTrue(out["text"].startswith("Here is a demo answer"))                 # the Mac answered
+
+    def test_pool_drops_mid_answer_mac_starts_over(self):
+        import friends_demo as fd
+        state = fd.make_state()
+
+        class DiesMidAnswer(fd.FakeModel):
+            def generate_ids(self, ids, max_tokens=8, temperature=0.0, on_token=None, **kw):
+                on_token(1, "Half an ")
+                on_token(2, "answer")
+                raise ConnectionError("iPhone did not answer request 9 within 30s")
+        state.scout_pool = DiesMidAnswer(0.0, "scout")
+        state.scout_pool.pipeline = fd.FakePipeline()
+        out = self.run_light(state)
+        self.assertEqual(out["status"], "ready")
+        self.assertTrue(out["text"].startswith("Here is a demo answer"), out["text"])   # no leftover half answer
+        self.assertNotIn("Half an", out["text"])
 
 
 class BuilderTest(unittest.TestCase):

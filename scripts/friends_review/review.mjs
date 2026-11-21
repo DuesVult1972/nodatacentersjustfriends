@@ -178,10 +178,15 @@ try {
 
   section = 'desktop: home';
   await step('home', async () => {
-    check('suggestion chips', (await s.ev(`document.querySelectorAll('#homebox .chip').length`)) === 4);
-    await s.click('#homebox .chip');
-    check('tapping a suggestion fills the composer', (await s.ev(`document.querySelector('#prompt').value`)) === 'Plan a weekend trip for my family');
-    await s.ev(`document.querySelector('#prompt').value=''`);
+    check('no suggestion chips (home kept simple)', (await s.ev(`document.querySelectorAll('#homebox .chip').length`)) === 0);
+    check('no yellow keep-screen-on bar in the app', !(await s.ev(`[...document.querySelectorAll('button')].some((b) => /keep this screen on/i.test(b.textContent))`)));
+    check('Scout gets only the recent part of a long chat (fits 1,024 tokens)', await s.ev(`(() => {
+      const long = 'word '.repeat(900);
+      const out = scoutContext([{ role: 'user', content: 'plan meals' }, { role: 'assistant', content: long }, { role: 'user', content: 'Actually give me vegan options' }]);
+      const n = out.reduce((a, m) => a + m.content.length, 0);
+      return n <= 2400 && out.length === 2 && out[0].role === 'assistant' && out[0].content.startsWith('word word') && out[1].content === 'Actually give me vegan options';
+    })()`));
+    check('composer shows its whole hint', await s.ev(`(() => { const t = document.querySelector('#prompt'); t.value = t.placeholder; const ok = t.scrollHeight <= t.clientHeight + 2; t.value = ''; return ok; })()`));
     check('empty recent-chats note', (await s.ev(txt('#homebox'))).includes('No chats yet'));
     check('Home tab selected', (await s.ev(`document.querySelector('nav.tabs button[data-tab=home]').getAttribute('aria-selected')`)) === 'true');
     await s.click('#ask button[type=submit]');
@@ -322,19 +327,32 @@ try {
   await step('manage', async () => {
     await s.click('nav.tabs button[data-tab=chats]'); await sleep(300);
     const sel = `#chatsbox .item[data-chat="${chat1}"]`;
-    await s.ev(`(() => { const x = document.querySelector('${sel} select'); x.value = x.options[1].value; x.dispatchEvent(new Event('change')); })()`);
+    await s.click(`${sel} .more`);
+    check('⋯ opens Move / Rename / Delete', await s.waitFor(`document.querySelector('${sel}').classList.contains('opened')`, 1500));
+    await s.click(`${sel} .t-move`);
+    check('Move lists the projects', await s.waitFor(`!!document.querySelector('${sel} .movebox')`, 1500) && (await s.ev(txt(sel))).includes('Garden plans'));
+    await s.click(`${sel} .movebox .chip:nth-child(2)`);
     check('move a chat into a project', (await DB(s)).chats[chat1].project !== null);
-    await s.click(`${sel} .acts .btn:nth-of-type(1)`);   // Rename
+    await s.click(`${sel} .more`); await s.click(`${sel} .t-ren`);   // Rename
     await s.ev(`document.querySelector('${sel} input').select()`); await s.type('Hello chat');
     await s.key('Enter');
     check('rename a chat inline', (await DB(s)).chats[chat1].title === 'Hello chat');
     const n0 = Object.keys((await DB(s)).chats).length;
-    await s.click(`${sel} .acts .btn:nth-of-type(2)`);   // Delete
-    check('delete asks first (Delete it / Keep), no pop-up', await s.ev(`${txt(sel)}.includes('Delete it')`) && s.dialogs.length === 0);
-    await s.click(`${sel} .acts .btn.alt`);   // Keep
-    check('Keep cancels', Object.keys((await DB(s)).chats).length === n0);
-    await s.click(`${sel} .acts .btn:nth-of-type(2)`); await s.click(`${sel} .acts .btn:not(.alt)`);
-    check('Delete it removes the chat', Object.keys((await DB(s)).chats).length === n0 - 1);
+    await s.click(`${sel} .more`); await s.click(`${sel} .t-del`);   // Delete
+    check('Delete removes it at once, no pop-up', Object.keys((await DB(s)).chats).length === n0 - 1 && s.dialogs.length === 0);
+    check('Undo bar shows, one short line', await s.ev(visible('#undo')) && (await s.ev(txt('#undo span'))) === 'Chat deleted' && (await s.ev(`document.querySelector('#undo').getBoundingClientRect().height`)) < 60);
+    await s.click('#chatsbox h2.sec');
+    check('a tap anywhere else puts Undo away', await s.waitFor(`document.querySelector('#undo').hidden`, 1000));
+    await s.ev(`undoDelete()`);   // nothing to undo once it is put away
+    check('nothing comes back after it was put away', Object.keys((await DB(s)).chats).length === n0 - 1);
+  });
+  await step('manage-undo', async () => {
+    const sel = '#chatsbox .item.swipe';
+    const n0 = Object.keys((await DB(s)).chats).length;
+    await s.click(`${sel} .more`); await s.click(`${sel} .t-del`);
+    check('Delete again, then Undo', Object.keys((await DB(s)).chats).length === n0 - 1 && await s.ev(visible('#undo')));
+    await s.click('#undo button');
+    check('Undo brings it back', Object.keys((await DB(s)).chats).length === n0);
     await s.click('#chatsbox .proj .head .btn.alt');   // Edit project
     await s.ev(`document.querySelector('#chatsbox .proj form input').select()`); await s.type('Garden 2027');
     await s.click('#chatsbox .proj form button[type=submit]');
@@ -531,7 +549,7 @@ try {
     await s.tap('#joinbtn');
     check('tap Contribute -> Home with the setup strip', await s.waitFor(`${view} === 'v-home' && ${visible('#setup-strip')}`, 3000));
     await s.shot(SHOTS + '/p02_setup_strip.png');
-    check('online by itself, hooray in the corner', await s.waitFor(`${txt('#clip-t')}.includes('Hooray')`, 20000));
+    check('online by itself: the strip says Hooray, no corner bubble over Home', await s.waitFor(`${txt('#strip-t')}.includes('Hooray')`, 20000) && !(await s.ev(visible('#clip-b'))));
     await s.shot(SHOTS + '/p02b_hooray.png');
     check('strip does not cover the composer or tabs', await s.ev(`(() => { const a = document.querySelector('#setup-strip').getBoundingClientRect(), c = document.querySelector('footer.composer').getBoundingClientRect(); return a.bottom < c.top; })()`));
     check('bottom tab bar on phones', (await s.ev(`getComputedStyle(document.querySelector('nav.tabs')).position`)) === 'fixed');
@@ -569,6 +587,21 @@ try {
     await s.tap('#chatsbox form.proj input'); await s.type('Phone project'); await s.tap('#chatsbox form.proj button[type=submit]');
     check('project by touch', await s.waitFor(`${txt('#chatsbox')}.includes('Phone project')`, 2000));
     await s.shot(SHOTS + '/p08_chats.png');
+    const row = '#chatsbox .item.swipe';
+    await s.swipe(row + ' .face', -220);
+    check('swipe left shows Move / Rename / Delete', await s.waitFor(`document.querySelector('${row}').classList.contains('opened')`, 1500));
+    check('swipe did not open the chat', (await s.ev(view)) === 'v-chats');
+    await s.shot(SHOTS + '/p08b_swipe.png');
+    await s.tap(row + ' .more');   // the part of the row still on screen
+    check('tapping the row while open just closes it (no chat opens)', !(await s.ev(`document.querySelector('${row}').classList.contains('opened')`)) && (await s.ev(view)) === 'v-chats');
+    await s.swipe(row + ' .face', -220); await s.tap(row + ' .t-move');
+    check('Move by touch lists projects', await s.waitFor(`${txt('#chatsbox .movebox')}.includes('Phone project')`, 1500));
+    await s.tap('#chatsbox .movebox .chip:last-child');   // Cancel
+    const nP = Object.keys((await DB(s)).chats).length;
+    await s.swipe(row + ' .face', -220); await s.tap(row + ' .t-del');
+    check('Delete by touch, with Undo', Object.keys((await DB(s)).chats).length === nP - 1 && await s.ev(visible('#undo')));
+    await s.tap('#undo button');
+    check('Undo by touch', Object.keys((await DB(s)).chats).length === nP);
     await s.tap('nav.tabs button[data-tab=gear]');
     check('gear by tab', await s.waitFor(`${view} === 'v-gear'`, 2000));
     await s.tap('#set-theme'); check('theme by tap', (await s.ev(`document.documentElement.dataset.theme`)) === 'mono'); await s.tap('#set-theme');

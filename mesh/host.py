@@ -1065,6 +1065,7 @@ _MAC_MS_CACHE: dict = {}
 # --mac-int8: layers beyond what fits in float16 are kept as int8 (half the
 # memory, ~2x slower per layer); the rest stay float16 at full speed. Set once
 # by serve_host.
+SCOUT_POOL_TIMEOUT_S = 30.0   # one Scout-pool step (prompt or word) must come back within this
 MAC_WEIGHTS = {"int8": False, "format": "int8"}   # overflow format: int8 or q4
 
 
@@ -1487,7 +1488,10 @@ class WSStage:
         t0 = _t.perf_counter()
         payload = x.detach().cpu().numpy().astype("<f2").tobytes()
         t1 = _t.perf_counter()
-        reply, blob = self._call(frame, payload)
+        # Scout's pool answers people who are waiting on it: a phone that goes
+        # quiet (locked, killed by iOS) fails in 30 s and the Mac's Scout takes over
+        # (11-21: a dropped pool phone left an answer 'thinking' for minutes)
+        reply, blob = self._call(frame, payload, **({"timeout": SCOUT_POOL_TIMEOUT_S} if pool == "scout" else {}))
         t2 = _t.perf_counter()
         self.last_ms = float(reply.get("ms", 0.0))
         # verified useful work: forwards this device answered (friends eligibility)
