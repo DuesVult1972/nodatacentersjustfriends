@@ -176,7 +176,7 @@ def eligibility(state, dev: str, client: str) -> tuple[bool, str]:
     """Can this caller use the crew? Contribution = in the pool AND answered real work."""
     if os.environ.get("QWENMESH_OPEN_CREW") == "1":
         return True, "open crew (development setting)"
-    if client in ("127.0.0.1", "::1", "localhost"):
+    if client in ("127.0.0.1", "::1", "localhost") and os.environ.get("QWENMESH_LOCAL_IS_HOST", "1") == "1":
         return True, "this is the host camp"
     if not dev:
         return False, "join the crew to use the shared network"
@@ -358,7 +358,8 @@ CSS = r"""
 }
 [data-theme="mono"] .fox { filter: grayscale(1) contrast(1.1); }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--sans); overflow-x: hidden; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--sans); }
+html { overflow-x: hidden; }   /* not on body: that breaks the sticky header */
 body { min-height: 100vh; background-image: radial-gradient(rgba(120, 80, 20, .06) 1px, transparent 1px); background-size: 6px 6px; }
 [data-theme="mono"] body { background-image: none; }
 button, a.btn { font: inherit; color: inherit; cursor: pointer; }
@@ -468,12 +469,13 @@ footer.composer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; pad
   background: linear-gradient(transparent, var(--bg) 26%); }
 form.ask { display: flex; gap: 8px; background: var(--white); border: var(--bw) solid var(--ink);
   border-radius: 20px; padding: 6px; box-shadow: var(--pop); }
+form.ask:focus-within { outline: 3px solid var(--sky); outline-offset: 3px; }
 form.ask textarea { flex: 1; border: 0; background: transparent; resize: none; font: inherit; color: var(--ink);
   padding: 9px 10px; min-height: 46px; max-height: 160px; outline: none; }
-#toast { position: fixed; left: 50%; bottom: 150px; z-index: 30; display: none; align-items: center; gap: 10px;
+#toast { position: fixed; left: 50%; top: 74px; z-index: 30; max-width: calc(100vw - 24px); white-space: nowrap; font-size: 15px; display: none; align-items: center; gap: 10px;
   transform: translateX(-50%); background: var(--green); color: #fff; border: var(--bw) solid var(--ink);
   border-radius: 18px; padding: 8px 16px 8px 8px; font-family: var(--display); font-weight: 900; box-shadow: var(--pop); cursor: pointer; }
-#toast img { width: 52px; }
+#toast img { width: 40px; }
 /* ---- map --------------------------------------------------------------- */
 .maphead { display: flex; align-items: flex-end; gap: 10px; padding: 18px 0 8px; }
 .maphead .fox { width: 104px; }
@@ -566,7 +568,9 @@ if (!CONV) CONV = { id: Math.random().toString(36).slice(2, 10), version: 0, msg
 const save = () => store.set('ndc_conv2', CONV);
 function crewText(m) {
   const age = (Date.now() - (m.t0 || 0)) / 1000;
-  if (m.status === 'queued') return age < 2.5 ? 'Calling in the crew!' : 'Your friends are on it!' + (m.queue_position ? ` (#${m.queue_position} in line)` : '');
+  const live = m.status === 'queued' || m.status === 'processing';
+  if (live && age < 2.5) return 'Calling in the crew!';   // the escalation moment, even if a slot is free
+  if (m.status === 'queued') return 'Your friends are on it!' + (m.queue_position ? ` (#${m.queue_position} in line)` : '');
   if (m.status === 'processing') return 'The crew is working…';
   if (m.status === 'ready') return 'The crew figured it out!';
   if (m.status === 'failed') return 'The trail got bumpy. Let’s try again.';
@@ -576,13 +580,14 @@ function crewText(m) {
 function poseFor(m) {
   if (m.status === 'failed') return ['surprised', 'anim-oops'];
   if (m.mode === 'heavy') {
-    if (m.status === 'queued') return ((Date.now() - (m.t0 || 0)) < 2500) ? ['calling', 'anim-whistle'] : ['map', 'anim-think'];
-    if (m.status === 'processing') return ['map', 'anim-think'];
+    const live = m.status === 'queued' || m.status === 'processing';
+    if (live && (Date.now() - (m.t0 || 0)) < 2500) return ['calling', 'anim-whistle'];
+    if (live) return ['map', 'anim-think'];
     if (m.status === 'ready') return ['complete', 'anim-cheer'];
     return ['clever', ''];
   }
-  if (m.status === 'queued' || m.status === 'processing') return ['thinking', 'anim-think'];
-  return ['happy', 'anim-pop'];
+  if ((m.status === 'queued' || m.status === 'processing') && !m.content) return ['thinking', 'anim-think'];
+  return ['happy', 'anim-pop'];   // talking as soon as words arrive
 }
 // Messages are built once and then updated in place: rebuilding on every poll
 // replayed the fade-in on every bubble and restarted the fox's loop (flicker).
@@ -607,7 +612,7 @@ function build(m) {
   p.body = mk('div', 'body', col);
   p.lnote = mk('div', 'note', col);
   p.err = mk('div', 'note', col);
-  p.retry = mk('button', 'btn alt', col); p.retry.style.marginTop = '6px'; p.retry.textContent = 'Try again';
+  p.retry = mk('button', 'btn alt retry', col); p.retry.style.marginTop = '6px'; p.retry.textContent = 'Try again';
   p.retry.onclick = () => retry(m);
   return p;
 }
@@ -637,6 +642,8 @@ function update(m, p, isLast) {
   if (p.body.textContent !== (m.content || '')) p.body.textContent = m.content || '';
   show(p.body, !!m.content);
   p.lnote.textContent = m.note || ''; show(p.lnote, !heavy && m.status === 'ready' && !!m.note);
+  const errHome = heavy ? p.inner : p.retry.parentNode;
+  if (p.err.parentNode !== errHome) { if (heavy) p.inner.appendChild(p.err); else p.retry.before(p.err); }
   p.err.textContent = m.status === 'failed' ? (heavy ? '' : 'The trail got bumpy. ') + (m.error || '') : '';
   show(p.err, m.status === 'failed'); show(p.retry, m.status === 'failed');
 }
@@ -658,6 +665,8 @@ function render() {
 function toast(text, jobId) {
   const t = $('#toast'); if (!t) return;
   t.innerHTML = `<img class="fox anim-cheer" src="${fox('complete')}" alt="">` + esc(text); t.style.display = 'flex';
+  const hb = document.querySelector('header.top').getBoundingClientRect().bottom;   // sit just under the header
+  t.style.top = Math.max(8, hb + 8) + 'px';
   t.onclick = () => { showTab('chat'); const el = document.getElementById('j-' + jobId); if (el) el.scrollIntoView({ behavior: 'smooth' }); t.style.display = 'none'; };
   clearTimeout(toast.h); toast.h = setTimeout(() => { t.style.display = 'none'; }, 6500);
 }
@@ -757,7 +766,7 @@ function paintMap() {
     <div class="badges">${s.crew_jobs ? `<span class="badge">🏕 Crew solved ${s.crew_jobs} job${s.crew_jobs === 1 ? '' : 's'}</span>` : ''}
       ${s.crew_words ? `<span class="badge">✍ ${s.crew_words} words from the crew</span>` : ''}
       ${s.scout_jobs ? `<span class="badge">🦊 Scout answered ${s.scout_jobs}</span>` : ''}
-      <span class="note" style="align-self:center">since this camp opened</span></div>`;
+      ${s.crew_jobs || s.scout_jobs ? '<span class="note" style="align-self:center">since this camp opened</span>' : ''}</div>`;
 }
 // ---- gear ---------------------------------------------------------------
 function paintGear() {
@@ -782,14 +791,13 @@ function paintGear() {
       Say “ask the crew” or “just you, Scout” to steer it.</div></div>
     <div class="card" style="margin-top:14px"><b>Settings</b><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
       <button class="btn alt" id="set-theme" onclick="toggleTheme()"></button><button class="btn alt" id="set-motion" onclick="toggleCalm()"></button>
-      <button class="btn alt" onclick="newChat();showTab('chat')">Start a new chat</button></div></div>`;
+      <button class="btn alt" id="set-newchat" onclick="newChat();showTab('chat')">Start a new chat</button></div></div>`;
   applyLook();
 }
 """
 
 HEADER = r"""
-<div class="demo" style="display:none">DEMO DATA — devices, camps and counts on this page are made up</div>
-<header class="top"><div class="wrap">
+<header class="top"><div class="demo" style="display:none">DEMO DATA — devices, camps and counts on this page are made up</div><div class="wrap">
   <div class="mark">No Data Centers,<br><b>Just Friends</b></div>
   <div class="spacer"></div>
   <span class="pulse" id="pulse" aria-live="polite"><i></i>…</span>
@@ -921,7 +929,10 @@ function say(s, cls) {
   else if (plain.startsWith('GPU device lost') || plain.startsWith('worker stopped')) { step('ready', 'err'); setFox('surprised', 'anim-oops'); }
   if (plain.startsWith('screen kept on')) $('#awake').textContent = '☀ screen stays on';
   else if (plain.includes('keep this screen on') || plain.includes('could not keep the screen on')) $('#awake').textContent = 'screen may sleep';
-  if (!plain.startsWith('<-') && !plain.startsWith('forward #')) $('#nowline').textContent = plain;
+  const err = document.querySelector('#steps li.err');
+  if (plain.startsWith('host gone') || plain.startsWith('lost touch')) $('#nowline').textContent = 'Lost touch with the camp. Reconnecting by itself; keep this tab open.';
+  else if (plain.startsWith('GPU device lost') || plain.startsWith('worker stopped')) $('#nowline').textContent = 'This device hit a problem running its slice (' + plain + '). It will retry with a smaller load.';
+  else if (!err && !/^<-|^forward #|screen kept on|keep this screen on|keep the screen on/.test(plain)) $('#nowline').textContent = plain;
 }
 let page = null;
 function go() {
@@ -944,6 +955,12 @@ $('#rename').addEventListener('click', (ev) => {
 // asks first. The tap also lets iOS grant the screen wake lock.
 let joined = false;
 try { joined = !!(localStorage.getItem('ndc_joined') || localStorage.getItem('qm_dev')); } catch (e) {}
-if (joined) go();
+if (!new URLSearchParams(location.search).get('token')) {
+  // the host only accepts devices that came through its invite link (?token=...)
+  $('#consent').style.display = 'none';
+  $('#nowline').innerHTML = '<b>This join link is missing its invite code.</b> Open the join link the host shared ' +
+    '(it ends in <code>?token=…</code>), or ask whoever runs the camp to send it again.';
+  step('connect', 'err'); setFox('surprised', 'anim-oops');
+} else if (joined) go();
 else { $('#consent').style.display = 'block'; $('#joinbtn').onclick = go; }
 </script></body></html>""")

@@ -1,0 +1,824 @@
+[
+ {
+  "section": "desktop: first load",
+  "name": "greeting shown",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first load",
+  "name": "hero fox loaded (image decoded)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first load",
+  "name": "hero fox animating (wave)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first load",
+  "name": "DEMO banner visible on demo data",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first load",
+  "name": "friends pulse shows live count",
+  "ok": true,
+  "detail": "4 friends"
+ },
+ {
+  "section": "desktop: first load",
+  "name": "composer focusable + empty",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first load",
+  "name": "no Light/Heavy switch anywhere",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first load",
+  "name": "all fox images on page load",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: composer",
+  "name": "empty send does nothing",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: composer",
+  "name": "shift+enter adds newline, does not send",
+  "ok": true,
+  "detail": "\"line one\\nline two\""
+ },
+ {
+  "section": "desktop: composer",
+  "name": "typing pauses the fox (body.typing)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: composer",
+  "name": "fox resumes after typing stops",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout",
+  "name": "user bubble appears",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout",
+  "name": "composer clears after send",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout",
+  "name": "hero collapses once chatting",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout",
+  "name": "Scout thinking state or answer shows",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout",
+  "name": "Scout answer streams in",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout",
+  "name": "answer labeled as Scout + model",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout",
+  "name": "routing reason shown",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout",
+  "name": "fox switches to happy (talking) as words arrive",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout",
+  "name": "no crew card for Scout answer",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "crew card appears",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "\"Calling in the crew!\" shown at escalation",
+  "ok": true,
+  "detail": "Calling in the crew!"
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "fox whistles (calling pose + whistle)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "reason on card",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "Call off button visible + reachable",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "then \"The crew is working…\" + map pose",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "server: 3 devices active during crew answer",
+  "ok": true,
+  "detail": "{\"online\":4,\"contributing\":3,\"active\":3}"
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "crew text streams into card",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "done: \"The crew figured it out!\"",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "fox cheers (complete pose)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "Call off hidden when done",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "toast pops",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "toast sits below the header, not over it",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "toast click hides it",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "server: crew job counted in since-open stats",
+  "ok": true,
+  "detail": "{\"opened\":1795225013.275757,\"crew_jobs\":1,\"crew_words\":26,\"scout_jobs\":1}"
+ },
+ {
+  "section": "desktop: deep request -> crew",
+  "name": "server: active back to 0 after answer",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: call off",
+  "name": "card shows \"Called off.\"",
+  "ok": true,
+  "detail": "Called off."
+ },
+ {
+  "section": "desktop: call off",
+  "name": "server: job cancelled",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: call off",
+  "name": "no toast for a called-off job",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: steering in plain words",
+  "name": "\"ask the crew\" -> crew",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: steering in plain words",
+  "name": "\"just you, Scout\" -> Scout even with \"plan\"",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: Scout keeps chatting while the crew works",
+  "name": "Scout answers while crew still working",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: Scout keeps chatting while the crew works",
+  "name": "crew card flags it answers an earlier question",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: Scout keeps chatting while the crew works",
+  "name": "only the newest Scout message animates",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: no flicker while polling",
+  "name": "message nodes reused across polls (not rebuilt)",
+  "ok": true,
+  "detail": "n=18"
+ },
+ {
+  "section": "desktop: no flicker while polling",
+  "name": "older bubbles not re-animating",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: queue position",
+  "name": "fifth crew job waits in line with its place",
+  "ok": true,
+  "detail": "Your friends are on it! (#1 in line)"
+ },
+ {
+  "section": "desktop: queue position",
+  "name": "header + tabs stay visible after scrolling (desktop)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: queue position",
+  "name": "it runs once a slot frees",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: failures + retry",
+  "name": "crew failure -> \"The trail got bumpy\"",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: failures + retry",
+  "name": "real error text shown (not hidden by playful copy)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: failures + retry",
+  "name": "crew error detail sits inside its card",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: failures + retry",
+  "name": "fox looks surprised",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: failures + retry",
+  "name": "Try again button reachable",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: failures + retry",
+  "name": "Try again succeeds after the fault clears",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: failures + retry",
+  "name": "Try again button gone after success",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: failures + retry",
+  "name": "crew down -> Scout answers alone, says why",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: failures + retry",
+  "name": "Scout off -> crew takes it, says why",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: failures + retry",
+  "name": "both down -> clear error + Try again",
+  "ok": true,
+  "detail": "ScoutCall offStarted before your later messages; it answers the earlier question.Scout’s thinking… The trail got bumpy. Scout's own model is off on this host (start it with --light)Try again"
+ },
+ {
+  "section": "desktop: failures + retry",
+  "name": "retry works once both are back",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: failures + retry",
+  "name": "Scout failure shows error + retry",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: reload keeps the conversation",
+  "name": "all messages restored after reload",
+  "ok": true,
+  "detail": "32"
+ },
+ {
+  "section": "desktop: reload keeps the conversation",
+  "name": "in-flight crew job resumes and finishes",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "Map tab shows map + table",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "composer hidden on Map",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "URL remembers tab",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "privacy: small camp masked",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "camp rings animate",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "badges show real since-open counts",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "deep link #map opens Map",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "Gear shows 4 device cards + host",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "eligibility card: host can use crew",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "verified work shown",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "monochrome applies",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "button label flips",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "theme persists across reload",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "back to full color",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "calm mode stops animations",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "animations back on",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "\"Start a new chat\" clears chat and returns to Chat",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: tabs",
+  "name": "Chat tab: composer back",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: keyboard only",
+  "name": "Tab reaches tabs, composer and Send",
+  "ok": true,
+  "detail": "chat > map > gear > prompt > BUTTON > chat > map > gear"
+ },
+ {
+  "section": "desktop: keyboard only",
+  "name": "focus ring visible (element or its composer)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: keyboard only",
+  "name": "message box focus shows a ring",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: keyboard only",
+  "name": "Enter on a focused tab opens it",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: reduced motion (system setting)",
+  "name": "system reduced-motion stops the fox",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: reduced motion (system setting)",
+  "name": "no console errors on desktop pages (503 = designed \"nothing can answer\" test)",
+  "ok": true,
+  "detail": "log: Failed to load resource: the server responded with a status of 503 (Service Unavailable) http://127.0.0.1:8790/jobs"
+ },
+ {
+  "section": "not-yet-contributing device (opened by LAN address)",
+  "name": "deep request -> Scout answers alone, tells them to join",
+  "ok": true,
+  "detail": "Scout · Qwen3-1.7B (DEMO)Call offStarted before your later messages; it answers the earlier question.Scout’s thinking… Scout answered alone (join the crew to use the shared network)Try again"
+ },
+ {
+  "section": "not-yet-contributing device (opened by LAN address)",
+  "name": "Gear: can't use crew yet + Join button",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "not-yet-contributing device (opened by LAN address)",
+  "name": "joined but no work yet -> waiting message",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "not-yet-contributing device (opened by LAN address)",
+  "name": "this device highlighted on its card",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "not-yet-contributing device (opened by LAN address)",
+  "name": "contributing device -> can use crew",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "not-yet-contributing device (opened by LAN address)",
+  "name": "...and its deep request goes to the crew",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "not-yet-contributing device (opened by LAN address)",
+  "name": "server never sends device ids to pages",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "empty host (nothing connected, no models, no fake data)",
+  "name": "no DEMO banner on real (empty) data",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "empty host (nothing connected, no models, no fake data)",
+  "name": "pulse says 0 friends",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "empty host (nothing connected, no models, no fake data)",
+  "name": "message explains nothing can answer + Try again",
+  "ok": true,
+  "detail": "ScoutCall offStarted before your later messages; it answers the earlier question.Scout’s thinking… The trail got bumpy. Scout's own model is off on this host (start it with --light)Try again"
+ },
+ {
+  "section": "empty host (nothing connected, no models, no fake data)",
+  "name": "map: one honest camp, area not set, masked counts",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "empty host (nothing connected, no models, no fake data)",
+  "name": "map: no demo trail lines",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "empty host (nothing connected, no models, no fake data)",
+  "name": "map: no orphan \"since\" label without badges",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "empty host (nothing connected, no models, no fake data)",
+  "name": "gear: \"No devices in the crew yet\"",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "empty host (nothing connected, no models, no fake data)",
+  "name": "gear: models say off/not ready",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "empty host (nothing connected, no models, no fake data)",
+  "name": "no console errors on empty host (503 = designed \"nothing can answer\")",
+  "ok": true,
+  "detail": "log: Failed to load resource: the server responded with a status of 503 (Service Unavailable) http://127.0.0.1:8791/jobs"
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "no sideways scrolling",
+  "ok": true,
+  "detail": "390/390"
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "bottom tab bar visible",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "composer sits above tab bar (no overlap)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "tap Send works",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "crew card on phone",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "crew card fits the screen",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "Call off tappable",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "done on phone",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "phone toast is one line and fits the screen",
+  "ok": true,
+  "detail": "{\"x\":63.84375,\"y\":112,\"width\":262.3125,\"height\":61.734375,\"top\":112,\"right\":326.15625,\"bottom\":173.734375,\"left\":63.84375}"
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "phone toast below the header",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "last message not hidden behind composer",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "tap Map tab",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "toast still clear of the header after changing tabs",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "map fits phone width",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "tap Gear tab",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "gear bottom content not hidden by tab bar",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "tap theme toggle",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone (390x844, touch)",
+  "name": "phone: tap targets at least 32px",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "link without invite code: clear message, no join attempt",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "new device sees consent + Join button first",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "nothing starts before consent",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "six steps listed",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "rename asks for a name and saves it",
+  "ok": true,
+  "detail": "Name this device (e.g. iPhone 11 Pro, iPad 8):"
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "tapping Join starts the engine (step 1 active)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "consent hides after joining",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "device name shown",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "joined device remembered",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "engine status lines appear in Details",
+  "ok": true,
+  "detail": "connecting as Test Phone\nconnected to coordinator\ncoordinator closed the connection\nhost gone; reloading as soon as it is back\nscreen kept on (wake lock + video"
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "a red step always comes with a plain explanation",
+  "ok": true,
+  "detail": "Lost touch with the camp. Reconnecting by itself; keep this tab open."
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "Remove saved layers reports back",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "returning device rejoins without asking",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "chat works on the Join page too",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: Join the crew page",
+  "name": "no console errors on phone pages",
+  "ok": true,
+  "detail": ""
+ }
+]

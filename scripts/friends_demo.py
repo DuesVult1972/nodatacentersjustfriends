@@ -31,13 +31,19 @@ class FakeTok:
         return list(range(len(text.split())))
 
 
+FAIL = {"crew": False, "scout": False}     # /demo/set?crew=fail: the next answers raise
+
+
 class FakeModel:
-    def __init__(self, delay):
+    def __init__(self, delay, kind="crew"):
         self.tokenizer = FakeTok()
         self.delay = delay
+        self.kind = kind
 
     def generate_ids(self, ids, max_tokens, temperature, on_token):
         for i, w in enumerate(WORDS[:max_tokens]):
+            if FAIL[self.kind] and i == 3:
+                raise RuntimeError(f"DEMO: the {self.kind} model failed on purpose")
             time.sleep(self.delay)
             on_token(i, w + " ")
 
@@ -46,7 +52,7 @@ class FakeLight:
     name, state, error = "Qwen3-1.7B (DEMO)", "ready", ""
 
     def __init__(self):
-        self.coord = FakeModel(0.06)
+        self.coord = FakeModel(0.06, "scout")
 
     def run(self, messages, max_tokens, emit):
         self.coord.generate_ids([], max_tokens, 0.0, lambda _t, w: emit(w))
@@ -81,6 +87,13 @@ class FakeFleet:
             {"name": "iPhone XR", "kind": "ios-webgl", "layers": None, "state": "standby"}]}
 
 
+def make_empty_state():
+    """--empty: a real host's view with nothing connected and no models (no fake data)."""
+    state = HostState("models/Qwen3-14B", 5120, "demo")
+    friends.attach(state)
+    return state
+
+
 def make_state():
     state = HostState("models/Qwen3-14B (DEMO)", 5120, "demo")
     state.demo = True
@@ -100,14 +113,31 @@ def make_state():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8790)
+    ap.add_argument("--bind", default="127.0.0.1",
+                    help="0.0.0.0 lets a page opened by LAN address act as a non-host device")
+    ap.add_argument("--empty", action="store_true", help="nothing connected, no models, no DEMO data")
     args = ap.parse_args()
-    base = make_handler(make_state())
+    state = make_empty_state() if args.empty else make_state()
+    saved = {"coordinator": state.coordinator, "light": state.light}
+    base = make_handler(state)
 
     class Demo(base):
         def do_GET(self):  # noqa: N802
             # /demo/seed?to=/&conv=<url-encoded JSON>&theme=..&mode=..: pre-fill the
             # page's saved conversation (localStorage), then open the real page.
             # Screenshots only; the DEMO banner still shows on the page.
+            if self.path.startswith("/demo/set"):
+                # /demo/set?crew=up|down|fail&scout=up|down|fail : drive failure states
+                from urllib.parse import parse_qs, urlparse
+                q = parse_qs(urlparse(self.path).query)
+                for kind, attr in (("crew", "coordinator"), ("scout", "light")):
+                    v = (q.get(kind) or [""])[0]
+                    if v:
+                        FAIL[kind] = v == "fail"
+                        setattr(state, attr, None if v == "down" else saved[attr])
+                self._send(200, json.dumps({"fail": FAIL, "crew": state.coordinator is not None,
+                                            "scout": state.light is not None}).encode(), "application/json")
+                return
             if self.path.startswith("/demo/seed"):
                 from urllib.parse import parse_qs, urlparse
                 q = parse_qs(urlparse(self.path).query)
@@ -122,7 +152,7 @@ def main():
                 return
             super().do_GET()
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Demo)
+    server = ThreadingHTTPServer((args.bind, args.port), Demo)
     print(f"DEMO friends pages: http://127.0.0.1:{args.port}/  and  /worker", flush=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
