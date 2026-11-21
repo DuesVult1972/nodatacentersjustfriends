@@ -67,7 +67,7 @@ export async function launch({ port = 9400 + Math.floor(Math.random() * 500), w 
     const b = await s.box(sel);
     if (!b) throw new Error('no element ' + sel);
     if (!b.visible) throw new Error('not visible ' + sel);
-    if (!b.hit) throw new Error(`covered: ${sel} (pointer lands on ${b.atDesc})`);
+    if (!b.hit) throw new Error(`covered: ${sel} (pointer lands on ${b.atDesc} at ${Math.round(b.x)},${Math.round(b.y)})`);
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: b.x, y: b.y });
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: b.x, y: b.y, button: 'left', clickCount: 1 });
     await sleep(60);
@@ -78,7 +78,7 @@ export async function launch({ port = 9400 + Math.floor(Math.random() * 500), w 
   s.tap = async (sel) => {
     const b = await s.box(sel);
     if (!b) throw new Error('no element ' + sel);
-    if (!b.hit) throw new Error(`covered: ${sel} (finger lands on ${b.atDesc})`);
+    if (!b.hit) throw new Error(`covered: ${sel} (finger lands on ${b.atDesc} at ${Math.round(b.x)},${Math.round(b.y)})`);
     if (b.w < 32 || b.h < 32) s.smallTargets = (s.smallTargets || []).concat(`${sel} ${Math.round(b.w)}x${Math.round(b.h)}`);
     await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.x, y: b.y }] });
     await sleep(60);

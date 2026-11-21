@@ -222,7 +222,8 @@ def code_version() -> str:
 
     from .webbk import ENGINE_JS, SHADER
 
-    return hashlib.sha1((SHADER + ENGINE_JS + WORKER_PAGE).encode()).hexdigest()[:12]
+    from .friends_ui import APP_PAGE   # devices run the friends app now
+    return hashlib.sha1((SHADER + ENGINE_JS + WORKER_PAGE + APP_PAGE).encode()).hexdigest()[:12]
 
 
 def make_handler(state: HostState):
@@ -360,7 +361,17 @@ document.getElementById('go').onclick=async()=>{
                 end = int(query.get("end", ["1"])[0])
                 from .shard import get_shard
 
-                manifest, blob = get_shard(state.model_path, start, end, bits=state.bits)
+                # ?model=<Scout's small model>: slices for Scout running on a device
+                # (always 4-bit); anything else is the crew model
+                path, bits = state.model_path, state.bits
+                want = (query.get("model") or [""])[0]
+                light = getattr(getattr(state, "light", None), "path", None)
+                if want and light and want == Path(light).name:
+                    path, bits = light, 4
+                elif want and want != Path(state.model_path).name:
+                    self._send(404, b'{"error":"no such model on this camp"}', "application/json")
+                    return
+                manifest, blob = get_shard(path, start, end, bits=bits)
                 if query.get("meta"):
                     self._send(200, json.dumps(manifest).encode(), "application/json")
                 else:

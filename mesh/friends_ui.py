@@ -1,0 +1,1417 @@
+"""No Data Centers, Just Friends -- the app page (V3, 2026-11-21).
+
+One page, several screens (hash routes):
+
+    #welcome      first visit: Scout checks this device and loads its layers (the
+                  real engine, keyed off its real status lines); the host Mac sees
+                  "this Mac runs the camp" instead
+    #home         "let me gather some information about what you want to do today"
+    #chats        every chat, grouped under projects (stored on this device only)
+    #chat/<id>    one chat: Scout answers quick things; crew-sized requests go
+                  through the prompt-builder (clarifying questions -> a brief the
+                  user can edit -> the crew queue, with every step explained)
+    #map  #gear   camps, devices, settings
+
+Scout is a fox in the corner with word bubbles. Model text is always set with
+textContent, never innerHTML. Pose art is placeholder until the redraw.
+"""
+
+CSS = r"""
+:root, [data-theme="frontier"] {
+  --cream: #fff1d4; --paper: #fff8e8; --orange: #f47a27; --green: #2d7b4c; --mustard: #f6c84a;
+  --sky: #63b9e7; --coral: #f58e89; --ink: #202020; --muted: #5d5346; --white: #fff;
+  --bg: var(--cream); --card: var(--paper); --accent: var(--orange); --accent-ink: var(--ink);
+  --ok: var(--green); --bad: #c0392b; --bw: 3px; --r: 18px; --pop: 4px 4px 0 var(--ink);
+  --display: "Rockwell", "Rockwell Nova", "Roboto Slab", "American Typewriter", Georgia, serif;
+  --sans: -apple-system, "Segoe UI", system-ui, sans-serif;
+}
+[data-theme="mono"] {
+  --cream: #fff; --paper: #fff; --orange: #111; --green: #111; --mustard: #e9e9e9; --sky: #f2f2f2;
+  --coral: #ddd; --ink: #0a0a0a; --muted: #666; --bg: #fff; --card: #fff; --accent: #0a0a0a;
+  --accent-ink: #fff; --ok: #1d7a4f; --bad: #b42318; --bw: 1.5px; --r: 12px; --pop: none;
+  --display: -apple-system, "Helvetica Neue", system-ui, sans-serif;
+}
+[data-theme="mono"] .fox { filter: grayscale(1) contrast(1.1); }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--sans); }
+html { overflow-x: hidden; }   /* not on body: that breaks the sticky header */
+body { min-height: 100vh; background-image: radial-gradient(rgba(120, 80, 20, .06) 1px, transparent 1px); background-size: 6px 6px; }
+[data-theme="mono"] body { background-image: none; }
+button, a.btn, select, input, textarea { font: inherit; color: inherit; }
+button, a.btn { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--sky); outline-offset: 2px; }
+h1, h2, h3, .display { font-family: var(--display); font-weight: 800; letter-spacing: -.01em; }
+.wrap { max-width: 800px; margin: 0 auto; padding: 0 16px; }
+.demo { background: var(--mustard); color: var(--ink); text-align: center; font: 700 12px var(--sans);
+  letter-spacing: .06em; padding: 4px; border-bottom: var(--bw) solid var(--ink); }
+header.top { position: sticky; top: 0; z-index: 6; background: var(--bg); border-bottom: var(--bw) solid var(--ink); }
+header.top .wrap { display: flex; align-items: center; gap: 10px; height: 60px; max-width: 1040px; }
+header.top .btn, header.top .mark, nav.tabs button { white-space: nowrap; }
+@media (min-width: 641px) and (max-width: 900px) { .pulse { display: none; } }
+.mark { font-family: var(--display); font-weight: 900; font-size: 18px; line-height: 1.05; background: none; border: 0; padding: 4px; text-align: left; }
+.mark b { color: var(--orange); }
+.spacer { flex: 1; }
+.pulse { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700;
+  border: var(--bw) solid var(--ink); border-radius: 99px; padding: 4px 10px; background: var(--card); white-space: nowrap; }
+.pulse i { width: 9px; height: 9px; border-radius: 50%; background: #999; position: relative; }
+.pulse i.on { background: var(--green); }
+.pulse i.on::after { content: ""; position: absolute; inset: -4px; border-radius: 50%;
+  border: 2px solid var(--green); animation: ping 1.8s ease-out infinite; }
+@keyframes ping { from { transform: scale(.6); opacity: 1; } to { transform: scale(1.8); opacity: 0; } }
+nav.tabs { display: flex; gap: 6px; }
+nav.tabs button { border: var(--bw) solid var(--ink); background: var(--card); border-radius: 12px;
+  padding: 6px 12px; font-weight: 800; font-family: var(--display); box-shadow: var(--pop); transition: transform .08s; }
+nav.tabs button[aria-selected="true"] { background: var(--mustard); }
+nav.tabs button:active, .btn:active { transform: translate(3px, 3px); box-shadow: none; }
+.btn { border: var(--bw) solid var(--ink); background: var(--accent); color: var(--accent-ink);
+  border-radius: 14px; padding: 10px 18px; font-weight: 800; font-family: var(--display);
+  box-shadow: var(--pop); text-decoration: none; display: inline-block; transition: transform .08s; }
+.btn.alt { background: var(--card); color: var(--ink); }
+.btn.green { background: var(--green); color: #fff; }
+.btn.small { padding: 5px 12px; font-size: 14px; border-radius: 11px; }
+.btn:disabled { opacity: .5; cursor: default; }
+.link { background: none; border: 0; padding: 6px 2px; text-decoration: underline; color: var(--muted); font-weight: 700; cursor: pointer; }
+.card { background: var(--card); border: var(--bw) solid var(--ink); border-radius: var(--r); box-shadow: var(--pop); padding: 14px 16px; }
+.note { font-size: 13px; color: var(--muted); }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.view[hidden] { display: none !important; }
+.view { padding-bottom: 40px; }
+.view.enter { animation: enter .26s ease-out; }
+@keyframes enter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@media (max-width: 640px) {
+  nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 7; background: var(--bg);
+    border-top: var(--bw) solid var(--ink); padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); justify-content: space-around; }
+  nav.tabs button { flex: 1; padding: 6px 4px; }
+  .mark { font-size: 15px; }
+  footer.composer { bottom: 62px !important; }
+  .view { padding-bottom: 90px; }
+  #clippy { bottom: 178px !important; right: 6px; }
+  #clippy:not(.talking) { display: none !important; }   /* phones: Scout pops up only to say something */
+  #thread { padding-bottom: 280px; }
+  .item { flex-wrap: wrap; } .item .open { flex-basis: 100%; } .item .acts { width: 100%; justify-content: flex-start; }
+  .pulse .long { display: none; }
+  .mark { font-size: 14px; }
+  header.top .wrap { gap: 8px; }
+  #clippy.low { bottom: 76px !important; }
+}
+/* ---- the fox (placeholder art; gentle motion until the redraw) ------------ */
+.fox { display: block; user-select: none; -webkit-user-drag: none; transform-origin: 50% 100%; }
+.anim-idle { animation: idle 3.2s ease-in-out infinite; }
+.anim-pop { animation: pop .35s ease-out; }
+.anim-think { animation: think 2.4s ease-in-out infinite; }
+@keyframes idle { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@keyframes think { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(-3deg); } }
+@keyframes pop { from { transform: scale(.85); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+body.typing .fox { animation-play-state: paused !important; }
+html.calm *, html.calm *::before, html.calm *::after { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+/* ---- word bubbles ------------------------------------------------------- */
+.say { position: relative; background: var(--card); border: var(--bw) solid var(--ink); border-radius: 20px;
+  padding: 12px 16px; box-shadow: var(--pop); }
+.say::before { content: ""; position: absolute; left: -13px; top: 18px; width: 18px; height: 18px; background: var(--card);
+  border-left: var(--bw) solid var(--ink); border-bottom: var(--bw) solid var(--ink); transform: rotate(45deg); }
+.say.big h1 { font-size: 27px; line-height: 1.15; margin: 0 0 6px; }
+.say.big p { margin: 0; color: var(--muted); }
+.hero { display: flex; align-items: center; gap: 18px; padding: 26px 0 10px; }
+.hero .fox { width: 150px; flex: none; }
+@media (max-width: 520px) { .hero { gap: 12px; } .hero .fox { width: 104px; } .say.big h1 { font-size: 21px; } }
+/* ---- home + chats -------------------------------------------------------- */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.chip { border: var(--bw) solid var(--ink); background: var(--white); border-radius: 99px; padding: 6px 14px;
+  font-weight: 700; font-size: 14px; cursor: pointer; transition: transform .08s, background .15s; min-height: 36px; }
+.chip:hover { background: var(--mustard); }
+.chip:active { transform: translate(2px, 2px); }
+.chip.picked { background: var(--mustard); }
+.chip:disabled { opacity: .55; cursor: default; }
+.chip:disabled.picked { opacity: 1; }
+h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center; gap: 8px; }
+.list { display: flex; flex-direction: column; gap: 8px; }
+.item { display: flex; align-items: center; gap: 10px; background: var(--card); border: var(--bw) solid var(--ink);
+  border-radius: 14px; padding: 8px 12px; }
+.item .open { flex: 1; min-width: 0; background: none; border: 0; text-align: left; padding: 6px 0; cursor: pointer; }
+.item .open b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .open .note { display: block; }
+.item .acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.item input, .item select, .proj input, .proj textarea { border: 2px solid var(--ink); border-radius: 10px; padding: 6px 8px; background: var(--white); }
+.proj { margin-top: 14px; }
+.proj > .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.proj > .head h3 { margin: 0; font-size: 18px; }
+.proj .list { margin: 8px 0 0 14px; padding-left: 12px; border-left: 3px dashed rgba(32,32,32,.25); }
+.empty { color: var(--muted); font-style: italic; padding: 4px 0; }
+.chathead { display: flex; align-items: center; gap: 10px; padding: 12px 0 0; }
+.chathead h2 { margin: 0; font-size: 19px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag { display: inline-block; font-size: 11px; font-weight: 800; border: 2px solid var(--ink); border-radius: 99px; padding: 1px 8px; margin-right: 4px; background: var(--white); }
+.tag.on { background: var(--green); color: #fff; } .tag.wait { background: var(--mustard); }
+/* ---- thread ------------------------------------------------------------- */
+#thread { padding: 16px 0 200px; display: flex; flex-direction: column; gap: 14px; }
+.msg.new { animation: rise .3s ease-out; }
+@keyframes rise { from { transform: translateY(10px); opacity: 0; } to { transform: none; opacity: 1; } }
+.msg.user { align-self: flex-end; max-width: 86%; background: var(--sky); border: var(--bw) solid var(--ink);
+  border-radius: 18px 18px 4px 18px; padding: 10px 14px; white-space: pre-wrap; font-weight: 500; }
+[data-theme="mono"] .msg.user { background: #f2f2f2; }
+.msg.bot { display: flex; gap: 14px; align-items: flex-start; max-width: 96%; }
+.av { width: 54px; flex: none; }
+.av .fox { width: 54px; }
+.msg.bot > .col { min-width: 0; flex: 1; }
+.who { font-size: 12px; color: var(--muted); font-weight: 700; margin-bottom: 3px; }
+.body { white-space: pre-wrap; }
+.say .step { font-size: 12px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.say .q { font-family: var(--display); font-weight: 800; font-size: 18px; line-height: 1.25; }
+.say .sub { color: var(--muted); font-size: 14px; margin-top: 4px; }
+.building { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; color: var(--muted); }
+.dots i { display: inline-block; width: 7px; height: 7px; margin: 0 2px; border-radius: 50%; background: var(--ink); animation: bounce 1s infinite; }
+.dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes bounce { 0%, 80%, 100% { transform: translateY(0); } 40% { transform: translateY(-6px); } }
+.brief { border: var(--bw) dashed var(--ink); border-radius: var(--r); background: var(--white); padding: 12px 14px; }
+.brief h3 { margin: 0 0 6px; font-size: 16px; }
+.brief textarea { width: 100%; min-height: 130px; border: 2px solid var(--ink); border-radius: 10px; padding: 8px 10px;
+  background: var(--paper); resize: vertical; line-height: 1.45; }
+.brief textarea[readonly] { background: transparent; border-color: transparent; resize: none; padding: 0; }
+.crew { border-radius: var(--r); border: var(--bw) solid var(--ink); background: var(--card); box-shadow: var(--pop); overflow: hidden; }
+.crew .band { background: repeating-linear-gradient(-45deg, var(--mustard) 0 12px, #f8d978 12px 24px);
+  border-bottom: var(--bw) solid var(--ink); padding: 8px 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+[data-theme="mono"] .crew .band { background: #f2f2f2; }
+.crew .band.ready { background: var(--green); color: #fff; }
+.crew .band.failed, .crew .band.cancelled { background: var(--coral); }
+.crew .st { font-family: var(--display); font-weight: 900; font-size: 17px; }
+.crew .inner { padding: 10px 14px 12px; }
+.track { list-style: none; margin: 4px 0 8px; padding: 0; display: flex; gap: 4px; flex-wrap: wrap; }
+.track li { flex: 1; min-width: 92px; font-size: 12px; font-weight: 800; text-align: center; padding: 6px 4px;
+  border: 2px solid var(--ink); border-radius: 10px; background: var(--white); color: var(--muted); transition: background .3s; }
+.track li.done { background: var(--green); color: #fff; }
+.track li.now { background: var(--mustard); color: var(--ink); }
+details.why summary { cursor: pointer; font-weight: 700; font-size: 14px; }
+details.why p { margin: 6px 0 0; font-size: 14px; color: var(--muted); }
+footer.composer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; padding: 20px 0 12px;
+  background: linear-gradient(transparent, var(--bg) 26%); }
+form.ask { display: flex; gap: 8px; background: var(--white); border: var(--bw) solid var(--ink);
+  border-radius: 20px; padding: 6px; box-shadow: var(--pop); }
+form.ask:focus-within { outline: 3px solid var(--sky); outline-offset: 3px; }
+form.ask textarea { flex: 1; border: 0; background: transparent; resize: none; font: inherit; color: var(--ink);
+  padding: 9px 10px; min-height: 46px; max-height: 160px; outline: none; }
+/* ---- Scout in the corner ------------------------------------------------ */
+#clippy { position: fixed; right: 14px; bottom: 96px; z-index: 8; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: none; }
+#clippy.low { bottom: 16px; }
+#clippy .fox { width: 74px; pointer-events: auto; cursor: pointer; background: none; border: 0; padding: 0; }
+#clippy .fox img { width: 74px; display: block; }
+#clip-b { pointer-events: auto; max-width: min(260px, calc(100vw - 28px)); background: var(--white); border: var(--bw) solid var(--ink);
+  border-radius: 18px 18px 4px 18px; padding: 10px 30px 10px 12px; box-shadow: var(--pop); font-weight: 600; font-size: 14px;
+  position: relative; margin-right: 30px; animation: pop .25s ease-out; }
+#clip-b[hidden] { display: none; }
+#clip-x { position: absolute; top: 2px; right: 2px; width: 28px; height: 28px; border: 0; background: none; font-size: 18px; line-height: 1; cursor: pointer; }
+@media (max-width: 520px) { #clippy .fox, #clippy .fox img { width: 56px; } }
+#toast { position: fixed; left: 50%; top: 74px; z-index: 30; max-width: calc(100vw - 24px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 15px; display: none; align-items: center; gap: 10px;
+  transform: translateX(-50%); background: var(--green); color: #fff; border: var(--bw) solid var(--ink);
+  border-radius: 18px; padding: 8px 16px 8px 8px; font-family: var(--display); font-weight: 900; box-shadow: var(--pop); cursor: pointer; }
+#toast img { width: 40px; }
+/* ---- welcome / device check -------------------------------------------- */
+.steps { list-style: none; padding: 0; margin: 14px 0 0; display: flex; flex-direction: column; gap: 9px; }
+.steps li { display: flex; gap: 10px; align-items: center; color: var(--muted); font-weight: 600; }
+.steps .ic { width: 26px; height: 26px; border-radius: 50%; border: var(--bw) solid var(--ink); background: var(--white);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 12px; flex: none; font-weight: 900; transition: background .3s; }
+.steps li.done { color: var(--ink); } .steps li.done .ic { background: var(--green); color: #fff; }
+.steps li.now { color: var(--ink); } .steps li.now .ic { background: var(--mustard); }
+.steps li.err { color: var(--bad); } .steps li.err .ic { background: var(--coral); }
+.bar { height: 14px; border: var(--bw) solid var(--ink); border-radius: 99px; overflow: hidden; margin-top: 6px; background: var(--white); }
+.bar i { display: block; height: 100%; width: 0; transition: width .4s;
+  background: repeating-linear-gradient(-45deg, var(--orange) 0 10px, #f79a55 10px 20px); }
+.big-cta { font-size: 20px; padding: 14px 26px; }
+#setup-strip { position: sticky; top: 63px; z-index: 5; display: flex; align-items: center; gap: 8px; width: 100%; border: 0;
+  border-bottom: var(--bw) solid var(--ink); background: var(--mustard); padding: 6px 16px; font-weight: 800; font-size: 14px;
+  text-align: left; overflow: hidden; min-height: 40px; }
+#setup-strip[hidden] { display: none; }
+#setup-strip .gearspin { width: 34px; height: 24px; }
+#setup-strip #strip-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#setup-strip .strip-more { text-decoration: underline; font-weight: 700; font-size: 13px; }
+#setup-strip #strip-bar { position: absolute; left: 0; bottom: 0; height: 4px; background: var(--orange); transition: width .4s; }
+#setup-strip.done { background: var(--green); color: #fff; } #setup-strip.done .gearspin { display: none; }
+#setup-strip.err { background: var(--coral); } #setup-strip.err .gearspin { display: none; }
+#setup-strip.paused { background: var(--sky); } #setup-strip.paused .gearspin .g1, #setup-strip.paused .gearspin .g2 { animation-play-state: paused; }
+#clippy .confetti { left: auto; right: 40px; top: auto; bottom: 60px; }
+.gearspin { width: 54px; height: 37px; flex: none; }
+.gearspin path, .gearspin circle { fill: var(--mustard); stroke: var(--ink); stroke-width: 1.6; stroke-linejoin: round; }
+.gearspin circle { fill: var(--card); }
+.gearspin .g1 { transform-origin: 23.5px 20.5px; } .gearspin .g2 { transform-origin: 48px 30px; }
+.gearspin.on .g1 { animation: spin 2.4s linear infinite; } .gearspin.on .g2 { animation: spin 1.6s linear infinite reverse; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.hero { position: relative; }
+.confetti { position: absolute; left: 70px; top: 60px; width: 0; height: 0; pointer-events: none; }
+.confetti i { position: absolute; width: 9px; height: 13px; border-radius: 2px; animation: burst 1.6s cubic-bezier(.2,.7,.4,1) forwards; }
+@keyframes burst { 0% { transform: translate(0, 0) rotate(0); opacity: 1; } 70% { opacity: 1; }
+  100% { transform: translate(var(--dx), calc(var(--dy) + 260px)) rotate(var(--r)); opacity: 0; } }
+.anim-hooray { animation: hooray .7s ease-out 2; }
+@keyframes hooray { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(-16px); } }
+html.calm .confetti { display: none; }
+@media (prefers-reduced-motion: reduce) { .confetti { display: none; } }
+details.log pre { background: var(--white); border: 2px solid var(--ink); border-radius: 10px; padding: 10px;
+  font-size: 12px; white-space: pre-wrap; max-height: 240px; overflow: auto; }
+/* ---- map + gear ---------------------------------------------------------- */
+.pagehead { display: flex; align-items: flex-end; gap: 10px; padding: 18px 0 8px; }
+.pagehead .fox { width: 96px; } .pagehead h2 { margin: 0; font-size: 26px; }
+svg.map { width: 100%; height: auto; display: block; border: var(--bw) solid var(--ink); border-radius: var(--r); background: #bfe3f2; box-shadow: var(--pop); }
+[data-theme="mono"] svg.map { background: #f4f4f4; }
+.land { fill: #f3dfae; stroke: var(--ink); stroke-width: 3; stroke-linejoin: round; }
+[data-theme="mono"] .land { fill: #fff; }
+.grid { stroke: rgba(32, 32, 32, .12); stroke-dasharray: 3 7; }
+.trail { fill: none; stroke: var(--orange); stroke-width: 3; stroke-dasharray: 8 8; animation: march 1.6s linear infinite; }
+@keyframes march { to { stroke-dashoffset: -32; } }
+.camp-ring { fill: none; stroke: var(--green); stroke-width: 3; transform-box: fill-box; transform-origin: center; animation: camp 2.2s ease-out infinite; }
+@keyframes camp { from { transform: scale(.4); opacity: 1; } to { transform: scale(2.2); opacity: 0; } }
+table.regions { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 14px; }
+table.regions th, table.regions td { text-align: left; padding: 7px 6px; border-bottom: 2px dashed rgba(32, 32, 32, .2); }
+.badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.badge { border: var(--bw) solid var(--ink); border-radius: 99px; padding: 5px 12px; background: var(--mustard); font-weight: 800; font-size: 13px; }
+.gears { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.gear h3 { margin: 0 0 4px; font-size: 17px; }
+.gear.this { background: #fff3c4; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+"""
+
+JS = r"""
+const $ = (s) => document.querySelector(s);
+const fox = (pose) => '/static/fox/' + pose + '.webp';
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+};
+const devId = () => { try { return localStorage.getItem('qm_dev') || ''; } catch (e) { return ''; } };   // read fresh: created on first join
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const uid = () => Math.random().toString(36).slice(2, 10);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function el(tag, cls, parent, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; if (parent) parent.appendChild(e); return e; }
+function ago(t) { const s = Math.max(0, (Date.now() - t) / 1000); if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + ' min ago'; if (s < 86400) return Math.floor(s / 3600) + ' h ago'; return Math.floor(s / 86400) + ' d ago'; }
+async function post(url, body) {
+  const hd = { 'Content-Type': 'application/json', 'X-NDC-Device': devId() };
+  if (typeof WK !== 'undefined' && WK.started && !isOnline() && WK.cls !== 'err') hd['X-NDC-Joining'] = '1';   // setup still running
+  const r = await fetch(url, { method: 'POST', headers: hd, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+// ---- look -----------------------------------------------------------------
+function applyLook() {
+  document.documentElement.dataset.theme = store.get('ndc_theme', 'frontier');
+  document.documentElement.classList.toggle('calm', !!store.get('ndc_calm', false));
+  const t = $('#set-theme'); if (t) t.textContent = store.get('ndc_theme', 'frontier') === 'frontier' ? 'Switch to monochrome' : 'Switch to full color';
+  const m = $('#set-motion'); if (m) m.textContent = store.get('ndc_calm', false) ? 'Turn animations on' : 'Calm mode (no animations)';
+}
+window.toggleTheme = () => { store.set('ndc_theme', store.get('ndc_theme', 'frontier') === 'frontier' ? 'mono' : 'frontier'); applyLook(); };
+window.toggleCalm = () => { store.set('ndc_calm', !store.get('ndc_calm', false)); applyLook(); };
+applyLook();
+// ---- saved chats + projects (this device only) ------------------------------
+let DB = store.get('ndc_db', null);
+if (!DB) {
+  DB = { chats: {}, projects: {} };
+  const old = store.get('ndc_conv2', null);   // V2's single chat becomes the first chat
+  if (old && old.msgs && old.msgs.length) {
+    const first = old.msgs.find((m) => m.role === 'user');
+    DB.chats[old.id || uid()] = { id: old.id || uid(), title: first ? first.content.slice(0, 48) : 'Earlier chat', project: null,
+      created: Date.now(), updated: Date.now(), version: old.version || 0, build: null,
+      msgs: old.msgs.map((m) => m.role === 'user' ? { kind: 'user', content: m.content } : Object.assign({}, m, { kind: m.mode === 'heavy' ? 'crew' : 'scout' })) };
+  }
+}
+for (const c of Object.values(DB.chats)) c.msgs.forEach((m) => { if (!m.key) m.key = uid(); });
+const save = () => store.set('ndc_db', DB);
+const chatsSorted = (proj) => Object.values(DB.chats).filter((c) => proj === undefined || (c.project || null) === proj).sort((a, b) => b.updated - a.updated);
+function newChat(project) {
+  const c = { id: uid(), title: 'New chat', project: project || null, created: Date.now(), updated: Date.now(), version: 0, build: null, msgs: [] };
+  DB.chats[c.id] = c; save(); return c;
+}
+const touch = (c) => { c.updated = Date.now(); save(); };
+// ---- status -----------------------------------------------------------------
+let ST = null;
+async function refresh() {
+  try { ST = await (await fetch('/friends/status?dev=' + encodeURIComponent(devId()), { cache: 'no-store' })).json(); }
+  catch (e) { ST = null; }
+  paintPulse();
+  if (ST && ST.demo) document.querySelectorAll('.demo').forEach((d) => { d.style.display = 'block'; });
+  paintMap(); paintGear(); if (VIEW === 'welcome') paintWelcome();
+}
+setInterval(refresh, 4000);
+function paintPulse() {
+  const c = ST && ST.counts, p = $('#pulse'); if (!p) return;
+  const html = c ? `<i class="${c.online ? 'on' : ''}"></i>${c.online} friend${c.online === 1 ? '' : 's'}${isOnline() ? '<span class="long"> · you’re helping</span>' : ''}` : '<i></i>offline';
+  if (p.dataset.html !== html) { p.dataset.html = html; p.innerHTML = html; }
+}
+// ---- Scout in the corner ------------------------------------------------------
+let clipLast = null;
+function clip(text, pose = 'front', ms = 7000, force) {
+  const b = $('#clip-b'), img = $('#clip-img');
+  // in a chat on a narrow screen Scout is already talking in the thread; a corner bubble would cover it
+  if (!force && VIEW === 'chat' && innerWidth < 1200) return;
+  clipLast = { text, pose };
+  $('#clip-t').textContent = text; b.hidden = false; $('#clippy').classList.add('talking');
+  b.style.animation = 'none'; void b.offsetWidth; b.style.animation = '';
+  if (!img.src.endsWith('/' + pose + '.webp')) img.src = fox(pose);
+  clearTimeout(clip.h); if (ms) clip.h = setTimeout(() => { b.hidden = true; $('#clippy').classList.remove('talking'); }, ms);
+}
+const TIPS = [
+  'Quick questions I answer myself. Big jobs go to the crew, and I’ll help you build the prompt first.',
+  'Say “ask the crew” to send something to the crew, or “just you, Scout” for a quick answer.',
+  'The crew is friends’ devices pooled together. No data center anywhere.',
+  'Your chats live on this device only. Projects keep related chats together.',
+];
+function clipTap() { clip(clipLast && !$('#clip-b').hidden ? TIPS[Math.floor(Math.random() * TIPS.length)] : (clipLast ? clipLast.text : TIPS[0]), 'happy', 7000, true); }
+// ---- screens ------------------------------------------------------------------
+let VIEW = null, CUR = null;
+function go(hash) { if (location.hash === '#' + hash) route(); else location.hash = hash; }
+window.go = go;
+function route() {
+  let h = (location.hash || '').slice(1);
+  if (h.startsWith('chat/')) { const c = DB.chats[h.slice(5)]; if (c) { CUR = c; h = 'chat'; } else h = 'home'; }
+  if (!['welcome', 'home', 'chats', 'chat', 'map', 'gear'].includes(h)) h = 'home';
+  const changed = VIEW !== h; VIEW = h;
+  // a tip belongs to the screen it was said on: clear it when the screen changes
+  if (changed || (h === 'chat' && innerWidth < 1200)) { $('#clip-b').hidden = true; $('#clippy').classList.remove('talking'); clearTimeout(clip.h); }
+  for (const v of document.querySelectorAll('main.view')) {
+    const on = v.id === 'v-' + h; v.hidden = !on;
+    if (on && changed) { v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter'); }
+  }
+  const tab = h === 'chat' ? 'chats' : h;
+  for (const b of document.querySelectorAll('nav.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+  $('nav.tabs').style.display = h === 'welcome' ? 'none' : '';
+  $('footer.composer').style.display = (h === 'home' || h === 'chat') ? '' : 'none';
+  $('#clippy').classList.toggle('low', !(h === 'home' || h === 'chat'));
+  $('#clippy').style.display = h === 'welcome' ? 'none' : '';
+  $('#prompt').placeholder = h === 'chat' && CUR && CUR.build && CUR.build.phase === 'asking' ? 'Answer Scout, or tap a choice' : h === 'chat' ? 'Message Scout' : 'Tell Scout what you want to do today';
+  if (changed || h === 'chat') window.scrollTo(0, h === 'chat' ? document.body.scrollHeight : 0);
+  if (h === 'home') paintHome(); if (h === 'chats') paintChats(); if (h === 'chat') { paintChatHead(); render(true); }
+  if (h === 'welcome') paintWelcome(); paintMap(); paintGear(); paintStrip();
+}
+window.addEventListener('hashchange', route);
+// ---- home ---------------------------------------------------------------------
+const IDEAS = ['Plan a weekend trip for my family', 'Write a friendly email to a new customer', 'What’s a good name for a puppy?', 'Compare two phones for me'];
+function paintHome() {
+  const box = $('#homebox'); if (!box || VIEW !== 'home') return;
+  const recent = chatsSorted().slice(0, 5), projs = Object.values(DB.projects).sort((a, b) => b.created - a.created);
+  box.innerHTML = '';
+  const chips = el('div', 'chips', box);
+  for (const t of IDEAS) { const b = el('button', 'chip', chips, t); b.type = 'button'; b.onclick = () => { const ta = $('#prompt'); ta.value = t; ta.focus(); grow(); }; }
+  const h = el('h2', 'sec', box, 'Recent chats');
+  const all = el('button', 'link', h, recent.length ? 'see all' : ''); all.onclick = () => go('chats');
+  const list = el('div', 'list', box);
+  if (!recent.length) el('div', 'empty', list, 'No chats yet. Type below and we’ll start one.');
+  for (const c of recent) chatItem(list, c, false);
+  const hp = el('h2', 'sec', box, 'Projects');
+  const np = el('button', 'btn alt small', hp, '+ New project'); np.id = 'home-newproj'; np.onclick = () => { go('chats'); setTimeout(() => startNewProject(), 50); };
+  const pl = el('div', 'list', box);
+  if (!projs.length) el('div', 'empty', pl, 'Projects keep related chats together, with notes Scout passes to the crew.');
+  for (const p of projs) {
+    const it = el('div', 'item', pl), o = el('button', 'open', it);
+    el('b', '', o, '📁 ' + p.name); el('span', 'note', o, chatsSorted(p.id).length + ' chat' + (chatsSorted(p.id).length === 1 ? '' : 's'));
+    o.onclick = () => { OPENPROJ = p.id; go('chats'); };
+  }
+}
+// ---- chats + projects ------------------------------------------------------------
+let OPENPROJ = null, EDIT = null;   // EDIT = {kind, id} for an inline rename / confirm
+function chatItem(parent, c, actions) {
+  const it = el('div', 'item', parent); it.dataset.chat = c.id;
+  if (EDIT && EDIT.kind === 'rename-chat' && EDIT.id === c.id) {
+    const f = el('form', 'row', it); f.style.flex = '1';
+    const inp = el('input', '', f); inp.value = c.title; inp.setAttribute('aria-label', 'Chat name'); inp.style.flex = '1';
+    el('button', 'btn small', f, 'Save').type = 'submit';
+    f.onsubmit = (ev) => { ev.preventDefault(); c.title = inp.value.trim().slice(0, 60) || c.title; EDIT = null; save(); paintChats(); paintChatHead(); };
+    setTimeout(() => inp.focus(), 0); return it;
+  }
+  const o = el('button', 'open', it); el('b', '', o, c.title);
+  const live = c.msgs.some((m) => m.kind === 'crew' && (m.status === 'queued' || m.status === 'processing'));
+  el('span', 'note', o, (live ? '🏕 crew working · ' : '') + ago(c.updated) + (c.project && DB.projects[c.project] && !actions ? ' · 📁 ' + DB.projects[c.project].name : ''));
+  o.onclick = () => go('chat/' + c.id);
+  if (!actions) return it;
+  const a = el('div', 'acts', it);
+  if (EDIT && EDIT.kind === 'del-chat' && EDIT.id === c.id) {
+    const y = el('button', 'btn small', a, 'Delete it'); y.onclick = () => { delete DB.chats[c.id]; EDIT = null; save(); paintChats(); };
+    const n = el('button', 'btn alt small', a, 'Keep'); n.onclick = () => { EDIT = null; paintChats(); };
+    return it;
+  }
+  const sel = el('select', '', a); sel.setAttribute('aria-label', 'Move to project');
+  sel.innerHTML = '<option value="">No project</option>' + Object.values(DB.projects).map((p) => `<option value="${esc(p.id)}">📁 ${esc(p.name)}</option>`).join('');
+  sel.value = c.project || '';
+  sel.onchange = () => { c.project = sel.value || null; save(); paintChats(); };
+  const r = el('button', 'btn alt small', a, 'Rename'); r.onclick = () => { EDIT = { kind: 'rename-chat', id: c.id }; paintChats(); };
+  const d = el('button', 'btn alt small', a, 'Delete'); d.onclick = () => { EDIT = { kind: 'del-chat', id: c.id }; paintChats(); };
+  return it;
+}
+function startNewProject() { EDIT = { kind: 'new-proj' }; paintChats(); }
+window.startNewProject = startNewProject;
+function paintChats() {
+  const box = $('#chatsbox'); if (!box || VIEW !== 'chats') return;
+  box.innerHTML = '';
+  const top = el('div', 'row', box);
+  const nc = el('button', 'btn', top, '+ New chat'); nc.id = 'chats-newchat'; nc.onclick = () => go('chat/' + newChat().id);
+  const np = el('button', 'btn alt', top, '+ New project'); np.id = 'chats-newproj'; np.onclick = startNewProject;
+  if (EDIT && EDIT.kind === 'new-proj') {
+    const f = el('form', 'card proj', box);
+    el('b', '', f, 'New project');
+    const inp = el('input', '', f); inp.placeholder = 'Project name (e.g. Garden plans)'; inp.setAttribute('aria-label', 'Project name');
+    inp.style.cssText = 'display:block;width:100%;margin:8px 0';
+    const note = el('textarea', '', f); note.placeholder = 'Optional notes Scout passes to the crew (e.g. “we live in South Carolina, two kids”)';
+    note.setAttribute('aria-label', 'Project notes'); note.style.cssText = 'display:block;width:100%;min-height:60px;margin-bottom:8px';
+    const r = el('div', 'row', f); el('button', 'btn small', r, 'Create project').type = 'submit';
+    const x = el('button', 'btn alt small', r, 'Cancel'); x.type = 'button'; x.onclick = () => { EDIT = null; paintChats(); };
+    f.onsubmit = (ev) => { ev.preventDefault(); const name = inp.value.trim(); if (!name) { inp.focus(); return; }
+      const p = { id: uid(), name: name.slice(0, 40), note: note.value.trim().slice(0, 600), created: Date.now() }; DB.projects[p.id] = p; OPENPROJ = p.id; EDIT = null; save(); paintChats(); };
+    setTimeout(() => inp.focus(), 0);
+  }
+  for (const p of Object.values(DB.projects).sort((a, b) => b.created - a.created)) {
+    const sec = el('section', 'proj', box); sec.dataset.proj = p.id;
+    const head = el('div', 'head', sec);
+    if (EDIT && EDIT.kind === 'edit-proj' && EDIT.id === p.id) {
+      const f = el('form', 'card', sec); f.style.width = '100%';
+      const inp = el('input', '', f); inp.value = p.name; inp.setAttribute('aria-label', 'Project name'); inp.style.cssText = 'display:block;width:100%;margin-bottom:8px';
+      const note = el('textarea', '', f); note.value = p.note || ''; note.setAttribute('aria-label', 'Project notes'); note.placeholder = 'Notes Scout passes to the crew';
+      note.style.cssText = 'display:block;width:100%;min-height:60px;margin-bottom:8px';
+      const r = el('div', 'row', f); el('button', 'btn small', r, 'Save').type = 'submit';
+      const del = el('button', 'btn alt small', r, 'Delete project'); del.type = 'button';
+      del.onclick = () => { EDIT = { kind: 'del-proj', id: p.id }; paintChats(); };
+      f.onsubmit = (ev) => { ev.preventDefault(); p.name = inp.value.trim().slice(0, 40) || p.name; p.note = note.value.trim().slice(0, 600); EDIT = null; save(); paintChats(); };
+      sec.removeChild(head); sec.prepend(f); continue;
+    }
+    el('h3', '', head, '📁 ' + p.name);
+    if (p.note) el('span', 'note', head, '· has notes for the crew');
+    el('span', 'spacer', head);
+    if (EDIT && EDIT.kind === 'del-proj' && EDIT.id === p.id) {
+      el('span', 'note', head, 'Its chats stay, outside any project.');
+      const y = el('button', 'btn small', head, 'Delete project'); y.onclick = () => { for (const c of chatsSorted(p.id)) c.project = null; delete DB.projects[p.id]; EDIT = null; save(); paintChats(); };
+      const n = el('button', 'btn alt small', head, 'Keep'); n.onclick = () => { EDIT = null; paintChats(); };
+    } else {
+      const nc2 = el('button', 'btn small', head, '+ Chat here'); nc2.onclick = () => go('chat/' + newChat(p.id).id);
+      const ed = el('button', 'btn alt small', head, 'Edit'); ed.onclick = () => { EDIT = { kind: 'edit-proj', id: p.id }; paintChats(); };
+    }
+    const list = el('div', 'list', sec);
+    const cs = chatsSorted(p.id);
+    if (!cs.length) el('div', 'empty', list, 'No chats in this project yet.');
+    for (const c of cs) chatItem(list, c, true);
+    if (OPENPROJ === p.id) { setTimeout(() => sec.scrollIntoView({ block: 'start' }), 0); OPENPROJ = null; }
+  }
+  el('h2', 'sec', box, Object.keys(DB.projects).length ? 'Other chats' : 'Chats');
+  const list = el('div', 'list', box);
+  const loose = chatsSorted(null);
+  if (!loose.length) el('div', 'empty', list, 'Nothing here yet.');
+  for (const c of loose) chatItem(list, c, true);
+}
+// ---- one chat -----------------------------------------------------------------------
+function paintChatHead() {
+  if (!CUR) return;
+  $('#chat-title').textContent = CUR.title;
+  const p = CUR.project && DB.projects[CUR.project];
+  $('#chat-proj').textContent = p ? '📁 ' + p.name : '';
+  $('#chat-proj').style.display = p ? '' : 'none';
+}
+function crewTrack(m) {
+  const s = m.status, live = s === 'queued' || s === 'processing';
+  const stage = s === 'ready' ? 4 : s === 'processing' ? 3 : s === 'queued' ? 2 : 1;
+  if (s === 'waiting') return [['Prompt built', 'done'], ['Your device joins', 'now'], ['In line', ''], ['Crew working', ''], ['Answer ready', '']];
+  return [['Prompt built', 1], [m.queue_position ? `In line (#${m.queue_position})` : 'In line', 2], ['Crew working', 3], ['Answer ready', 4]]
+    .map(([t, i]) => [t, i < stage || (i === 4 && s === 'ready') ? 'done' : i === stage && live ? 'now' : '']);
+}
+function crewText(m) {
+  if (m.status === 'waiting') return 'Waiting for your device to finish joining, then it goes';
+  const age = (Date.now() - (m.t0 || 0)) / 1000, live = m.status === 'queued' || m.status === 'processing';
+  if (live && age < 2.5) return 'Firing up the crew!';
+  if (m.status === 'queued') return 'Waiting for a free crew' + (m.queue_position ? ` (#${m.queue_position} in line)` : '');
+  if (m.status === 'processing') return 'The crew is working on it…';
+  if (m.status === 'ready') return 'The crew figured it out!';
+  if (m.status === 'failed') return 'The trail got bumpy.';
+  if (m.status === 'cancelled') return 'Called off.';
+  return m.status || '';
+}
+const nodes = new Map();
+function botShell(m, pose) {
+  const p = { el: el('div', 'msg bot') };
+  p.av = el('div', 'av', p.el); p.img = el('img', 'fox', p.av); p.img.alt = 'Scout the fox'; p.img.src = fox(pose);
+  p.col = el('div', 'col', p.el);
+  return p;
+}
+function setPose(p, pose) { if (p.pose !== pose) { p.pose = pose; p.img.src = fox(pose); p.img.alt = 'Scout the fox, ' + pose; } }
+const show = (e, on) => { e.style.display = on ? '' : 'none'; };
+const BUILD = {
+  user(m) { const p = { el: el('div', 'msg user') }; p.up = () => { if (p.el.textContent !== m.content) p.el.textContent = m.content; }; return p; },
+  fox(m) {   // Scout talking: a word bubble, maybe a question with choices
+    const p = botShell(m, m.pose || 'front');
+    p.say = el('div', 'say', p.col);
+    p.up = () => {
+      setPose(p, m.pose || 'front');
+      p.say.innerHTML = '';
+      if (m.step) el('div', 'step', p.say, m.step);
+      if (m.pending) { const b = el('div', 'building', p.say); el('span', '', b, m.text); el('span', 'dots', b).innerHTML = '<i></i><i></i><i></i>'; return; }
+      el('div', m.q ? 'q' : 'body', p.say, m.text);
+      if (m.sub) el('div', 'sub', p.say, m.sub);
+      if (m.choices || m.q) {
+        const chips = el('div', 'chips' + (m.q && !m.answer ? ' live' : ''), p.say);
+        for (const c of m.choices || []) {
+          const b = el('button', 'chip' + (m.answer === c ? ' picked' : ''), chips, c); b.type = 'button'; b.disabled = !!m.answer;
+          b.onclick = () => answer(c);
+        }
+        if (m.q && !m.answer) {
+          const sk = el('button', 'chip', chips, 'Skip'); sk.type = 'button'; sk.onclick = () => answer('skip');
+          const en = el('button', 'chip', chips, 'That’s enough, build it'); en.type = 'button'; en.dataset.act = 'enough'; en.onclick = () => enough();
+        }
+      }
+      if (m.action === 'join' && !(ST && ST.me && ST.me.eligible)) { const b = el('button', 'btn green small', p.say, 'Join the crew'); b.style.marginTop = '8px'; b.onclick = () => go('welcome'); }
+    };
+    return p;
+  },
+  brief(m) {   // the brief Scout built; editable until it's sent
+    const p = botShell(m, 'clever');
+    const card = el('div', 'brief', p.col);
+    el('h3', '', card, m.sent ? 'The brief the crew got' : 'The brief for the crew');
+    p.ta = el('textarea', '', card); p.ta.setAttribute('aria-label', 'Brief for the crew');
+    p.ta.oninput = () => { m.text = p.ta.value; save(); };
+    p.row = el('div', 'row', card); p.row.style.marginTop = '8px';
+    const send = el('button', 'btn green', p.row, 'Send to the crew'); send.dataset.act = 'send-brief'; send.onclick = () => sendBrief(m);
+    const over = el('button', 'btn alt small', p.row, 'Start over'); over.dataset.act = 'start-over'; over.onclick = () => startOver(m);
+    p.up = () => {
+      if (p.ta.value !== m.text && document.activeElement !== p.ta) p.ta.value = m.text;
+      p.ta.readOnly = !!m.sent; show(p.row, !m.sent);
+      if (!p.sized) { p.sized = true; requestAnimationFrame(() => { p.ta.style.height = 'auto'; p.ta.style.height = Math.min(320, p.ta.scrollHeight + 6) + 'px'; }); }
+      card.querySelector('h3').textContent = m.sent ? 'The brief the crew got' : 'The brief for the crew';
+      if (m.sent) { p.ta.style.height = 'auto'; p.ta.style.height = p.ta.scrollHeight + 'px'; }
+    };
+    return p;
+  },
+  scout(m) {   // Scout's own answer (a job on Scout's model)
+    const p = botShell(m, 'thinking');
+    p.who = el('div', 'who', p.col);
+    p.say = el('div', 'say', p.col);
+    p.think = el('div', 'building', p.say); p.think.innerHTML = 'Scout’s thinking <span class="dots"><i></i><i></i><i></i></span>';
+    p.body = el('div', 'body', p.say);
+    p.note = el('div', 'note', p.col);
+    p.err = el('div', 'note', p.col);
+    p.acts = el('div', 'row', p.col); p.acts.style.marginTop = '6px';
+    p.retry = el('button', 'btn alt small retry', p.acts, 'Try again'); p.retry.onclick = () => retry(m);
+    p.crew = el('button', 'link', p.acts, 'Ask the crew instead'); p.crew.dataset.act = 'ask-crew'; p.crew.onclick = () => askCrewInstead(m);
+    p.up = () => {
+      const live = m.status === 'queued' || m.status === 'processing';
+      setPose(p, m.status === 'failed' ? 'surprised' : live && !m.content ? 'thinking' : 'happy');
+      p.who.textContent = 'Scout' + (m.model ? ' · ' + m.model : '');
+      show(p.think, live && !m.content);
+      if (p.body.textContent !== (m.content || '')) p.body.textContent = m.content || '';
+      show(p.body, !!m.content);
+      p.note.textContent = m.note || ''; show(p.note, m.status === 'ready' && !!m.note);
+      p.err.textContent = m.status === 'failed' ? 'The trail got bumpy. ' + (m.error || '') : ''; show(p.err, m.status === 'failed');
+      show(p.retry, m.status === 'failed');
+      show(p.crew, m.status === 'ready' && !!(ST && ST.me && ST.me.eligible && ST.crew && ST.crew.available) && !m.escalated);
+    };
+    return p;
+  },
+  crew(m) {   // a crew job: the queue, explained
+    const p = botShell(m, 'calling');
+    p.who = el('div', 'who', p.col);
+    p.card = el('div', 'crew', p.col);
+    p.band = el('div', 'band', p.card); p.st = el('span', 'st', p.band);
+    p.dots = el('span', 'dots', p.band); p.dots.innerHTML = '<i></i><i></i><i></i>';
+    el('span', 'spacer', p.band);
+    p.bell = el('button', 'btn alt small', p.band, '🔔 Ping me'); p.bell.dataset.act = 'ping';
+    p.bell.onclick = () => askPing(m);
+    p.off = el('button', 'btn alt small', p.band, 'Call off'); p.off.dataset.act = 'call-off';
+    p.off.onclick = () => { if (m.status === 'waiting') { m.status = 'cancelled'; upd(CUR); return; } fetch('/jobs/' + m.job + '/cancel', { method: 'POST' }); };
+    p.inner = el('div', 'inner', p.card);
+    p.track = el('ol', 'track', p.inner);
+    p.why = el('details', 'why', p.inner);
+    el('summary', '', p.why, 'Why the wait?');
+    el('p', '', p.why, 'There’s no data center here. The crew is friends’ phones, tablets and computers, each carrying a slice of one big model. ' +
+      'They take big jobs one at a time, so a job may wait in line. That’s why Scout helps build a sharp prompt first: one good answer beats five retries.');
+    p.body = el('div', 'body', p.inner); p.body.style.marginTop = '8px';
+    p.err = el('div', 'note', p.inner);
+    p.retry = el('button', 'btn alt small retry', p.col, 'Try again'); p.retry.style.marginTop = '6px'; p.retry.onclick = () => retry(m);
+    p.up = () => {
+      const live = m.status === 'queued' || m.status === 'processing';
+      const age = Date.now() - (m.t0 || 0);
+      setPose(p, m.status === 'failed' ? 'surprised' : live && age < 2500 ? 'calling' : live ? 'map' : m.status === 'ready' ? 'complete' : 'clever');
+      p.who.textContent = 'The crew' + (m.model ? ' · ' + m.model : '') + ' · Preview';
+      p.band.className = 'band ' + (m.status || ''); p.st.textContent = crewText(m);
+      show(p.dots, live || m.status === 'waiting'); show(p.off, live || m.status === 'waiting');
+      show(p.bell, live && 'Notification' in window && !m.ping);
+      const tr = crewTrack(m), sig = JSON.stringify(tr);
+      if (p.trackSig !== sig) { p.trackSig = sig; p.track.innerHTML = ''; for (const [t, c] of tr) el('li', c, p.track, t); }
+      show(p.why, live);
+      if (p.body.textContent !== (m.content || '')) p.body.textContent = m.content || '';
+      show(p.body, !!m.content);
+      p.err.textContent = m.status === 'failed' ? (m.error || '') : ''; show(p.err, m.status === 'failed');
+      show(p.retry, m.status === 'failed');
+    };
+    return p;
+  },
+};
+function render(scroll) {
+  const th = $('#thread'); if (!th || !CUR) return;
+  const keep = new Set();
+  if (th.dataset.chat !== CUR.id) { th.innerHTML = ''; th.dataset.chat = CUR.id; nodes.clear(); }
+  $('#chat-empty').style.display = CUR.msgs.length ? 'none' : '';
+  CUR.msgs.forEach((m, i) => {
+    if (!m.key) m.key = uid();
+    keep.add(m.key);
+    let p = nodes.get(m.key);
+    if (!p) { p = (BUILD[m.kind] || BUILD.fox)(m); if (render.ready) p.el.classList.add('new'); nodes.set(m.key, p); }
+    if (th.children[i] !== p.el) th.insertBefore(p.el, th.children[i] || null);
+    p.up();
+  });
+  for (const [k, p] of nodes) if (!keep.has(k)) { p.el.remove(); nodes.delete(k); }
+  render.ready = true;
+  if (scroll) window.scrollTo(0, document.body.scrollHeight);
+}
+function pushMsg(c, m) { m.key = uid(); c.msgs.push(m); touch(c); if (CUR === c && VIEW === 'chat') render(true); return m; }
+function upd(c) { save(); if (CUR === c && VIEW === 'chat') render(); }
+// ---- jobs ---------------------------------------------------------------------------
+function toast(text, c, m) {
+  const t = $('#toast');
+  t.innerHTML = `<img src="${fox('complete')}" alt="">` + esc(text); t.style.display = 'flex';
+  t.style.top = Math.max(8, document.querySelector('header.top').getBoundingClientRect().bottom + 8) + 'px';
+  t.onclick = () => { t.style.display = 'none'; go('chat/' + c.id); setTimeout(() => { const p = nodes.get(m.key); if (p) p.el.scrollIntoView({ behavior: 'smooth' }); }, 100); };
+  clearTimeout(toast.h); toast.h = setTimeout(() => { t.style.display = 'none'; }, 6500);
+}
+const baseTitle = document.title;
+document.addEventListener('visibilitychange', () => { if (!document.hidden) document.title = baseTitle; });
+function announceReady(c, m) {
+  // on that chat: Scout says it; anywhere else: a toast that takes you there
+  const here = VIEW === 'chat' && CUR === c;
+  if (here && innerWidth >= 1200) clip('Your crew answer is ready! It’s right here.', 'complete', 9000);
+  else toast(here ? 'Your crew answer is ready!' : 'Crew answer ready! Tap to open', c, m);
+  if (document.hidden) document.title = '● Answer ready · ' + baseTitle;
+  if (m.ping && 'Notification' in window && Notification.permission === 'granted' && document.hidden) {
+    try { new Notification('Your crew answer is ready', { body: c.title, icon: fox('complete') }); } catch (e) {}
+  }
+}
+async function askPing(m) {
+  try { const r = await Notification.requestPermission(); m.ping = r === 'granted'; } catch (e) { m.ping = false; }
+  clip(m.ping ? 'I’ll ping you here when the answer is ready. Keep this tab open.' : 'No pings allowed in this browser, so I’ll show it here when it’s ready.', 'front');
+  save(); render();
+}
+const POLLING = new Set();   // in memory only: a saved flag would block polling after a reload
+async function poll(c, m) {
+  if (POLLING.has(m.job)) return; POLLING.add(m.job);
+  for (;;) {
+    let j;
+    try {
+      const r = await fetch('/jobs/' + m.job, { cache: 'no-store' });
+      if (r.status === 404) { m.status = 'failed'; m.error = 'The host restarted and lost this job.'; break; }
+      j = await r.json();
+    } catch (e) { await sleep(2000); continue; }
+    const was = m.status, wasPos = m.queue_position;
+    Object.assign(m, { status: j.status, content: j.text, model: j.model || m.model, error: j.error, queue_position: j.queue_position });
+    if (m.kind === 'crew' && j.status === 'processing' && was === 'queued') clip('Your spot came up! The crew is working on it now.', 'map');
+    else if (m.kind === 'crew' && j.status === 'queued' && wasPos && j.queue_position < wasPos) clip(`Moving up: you’re #${j.queue_position} in line.`, 'map');
+    upd(c); if (m.kind === 'scout' && CUR === c && VIEW === 'chat') window.scrollTo(0, document.body.scrollHeight);
+    if (['ready', 'failed', 'cancelled'].includes(j.status)) {
+      if (m.kind === 'crew' && j.status === 'ready' && was !== 'ready') announceReady(c, m);
+      if (m.kind === 'crew' && j.status === 'failed') clip('The crew hit a snag. Tap “Try again” and I’ll resend the same brief.', 'surprised');
+      break;
+    }
+    await sleep(m.kind === 'crew' ? 900 : 300);
+  }
+  POLLING.delete(m.job); touch(c); upd(c);
+}
+function pastMsgs(c, upto) {   // what the models see: your words + finished answers
+  return c.msgs.slice(0, upto).filter((m) => m.kind === 'user' || ((m.kind === 'scout' || m.kind === 'crew') && m.status === 'ready' && m.content))
+    .map((m) => ({ role: m.kind === 'user' ? 'user' : 'assistant', content: m.content }));
+}
+async function submit(c, m, mode, messages) {
+  try {
+    const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 400 });
+    Object.assign(m, { job: j.id, model: j.model, status: j.status, note: j.note || m.note, t0: Date.now(), queue_position: j.queue_position });
+    upd(c); poll(c, m);
+  } catch (e) { m.status = 'failed'; m.error = e.message; upd(c); }
+}
+function retry(m) {
+  const c = CUR;
+  Object.assign(m, { status: 'queued', content: '', error: '', t0: Date.now(), queue_position: null }); upd(c);
+  if (m.kind === 'crew') submit(c, m, 'heavy', m.messages);
+  else if (m.local && LOCAL.state === 'ready') { m.status = 'processing'; answerHere(c, m, pastMsgs(c, c.msgs.indexOf(m))); }
+  else { m.local = false; m.model = ''; submit(c, m, 'light', pastMsgs(c, c.msgs.indexOf(m))); }
+}
+// ---- the conversation: Scout answers, or builds a prompt for the crew ----------------------
+function projNote(c) { const p = c.project && DB.projects[c.project]; return p && p.note ? p.note : ''; }
+async function send(text) {
+  const c = CUR; if (!c) return;
+  c.version += 1;
+  if (c.title === 'New chat') { c.title = text.slice(0, 48) + (text.length > 48 ? '…' : ''); paintChatHead(); }
+  const b = c.build;
+  if (b && b.phase === 'asking' && b.pending) { pushMsg(c, { kind: 'user', content: text }); return answer(text, true); }
+  if (b && b.phase === 'review') {
+    pushMsg(c, { kind: 'user', content: text });
+    const brief = c.msgs.find((m) => m.key === b.brief);
+    if (brief) { brief.text += '\n- Also: ' + text; upd(c); }
+    pushMsg(c, { kind: 'fox', pose: 'clever', text: 'Added that to the brief. Anything else, or send it to the crew?' });
+    return;
+  }
+  pushMsg(c, { kind: 'user', content: text });
+  let plan;
+  if (LOCAL.state === 'ready') plan = routeHere(text);   // Scout on this device: the words stay here
+  else {
+    const wait = pushMsg(c, { kind: 'fox', pose: 'thinking', pending: true, text: 'Let me think about who should take this' });
+    try { plan = await post('/scout/plan', { text }); }
+    catch (e) { plan = { do: 'scout', why: 'couldn’t reach the camp to decide' }; }
+    c.msgs.splice(c.msgs.indexOf(wait), 1);
+  }
+  if (plan.do === 'build') return startBuild(c, text, plan.why);
+  if (plan.do === 'none') { pushMsg(c, { kind: 'fox', pose: 'surprised', text: 'I can’t answer right now: ' + plan.why, action: 'join' }); return; }
+  if (plan.blocked === 'not_eligible') {
+    pushMsg(c, { kind: 'fox', pose: 'front', action: 'join',
+      text: `This one’s crew-sized (${plan.why}), but the crew is for friends who help carry it. I’ll give it my best shot meanwhile.`,
+      sub: 'Join from this device and the crew opens up for you.' });
+  } else if (plan.blocked === 'crew_down') {
+    pushMsg(c, { kind: 'fox', pose: 'front', text: `This one’s crew-sized, but the crew isn’t around right now (${plan.blocked_why}). I’ll take it myself.` });
+  }
+  if (LOCAL.state === 'ready') {
+    const m = pushMsg(c, { kind: 'scout', local: true, status: 'processing', content: '', t0: Date.now(), model: LOCAL.model + ' · on this device', note: 'Scout answered on this device: ' + plan.why });
+    return answerHere(c, m, pastMsgs(c, c.msgs.length - 1));
+  }
+  const m = pushMsg(c, { kind: 'scout', status: 'queued', content: '', t0: Date.now(), note: 'Scout answered: ' + plan.why });
+  submit(c, m, 'light', pastMsgs(c, c.msgs.length - 1));
+}
+// The same rule as the host's (mesh/friends.py route), so Scout on a device
+// decides without sending the words anywhere.
+function routeHere(text) {
+  const r = (ST && ST.route) || { min_words: 60, keywords: [] };
+  const eligible = !!(ST && ST.me && ST.me.eligible), crewUp = !!(ST && ST.crew && ST.crew.available);
+  let want = 'scout', why = 'a quick one Scout can handle';
+  if (/\bjust (you|scout)\b|\bquick answer\b|\bno crew\b/i.test(text)) why = 'you asked Scout to answer';
+  else if (/\b(ask|call|get|bring)( in)? the crew\b|\bthink (really )?hard\b/i.test(text)) { want = 'crew'; why = 'you asked for the crew'; }
+  else if (text.split(/\s+/).filter(Boolean).length >= r.min_words) { want = 'crew'; why = `a long request (${text.split(/\s+/).filter(Boolean).length} words)`; }
+  else {
+    const low = text.toLowerCase();
+    const k = r.keywords.find((w) => new RegExp('\\b' + w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(low));
+    if (k) { want = 'crew'; why = `it asks for deeper work (“${k}”)`; }
+  }
+  if (want === 'crew' && eligible && crewUp) return { do: 'build', why };
+  if (want === 'crew') return { do: 'scout', why, blocked: eligible ? 'crew_down' : 'not_eligible', blocked_why: eligible ? ((ST && ST.crew && ST.crew.why) || '') : '' };
+  return { do: 'scout', why };
+}
+async function answerHere(c, m, history) {
+  let stopped = false;
+  m.stop = () => { stopped = true; };
+  try {
+    await LOCAL.scout.generate(history, 400, (piece) => { m.content = (m.content || '') + piece; upd(c); if (CUR === c && VIEW === 'chat') window.scrollTo(0, document.body.scrollHeight); }, () => stopped);
+    m.status = 'ready';
+  } catch (e) { m.status = 'failed'; m.error = 'Scout on this device had a problem: ' + e.message; }
+  delete m.stop; touch(c); upd(c);
+}
+function startBuild(c, goal, why) {
+  c.build = { goal, qa: [], phase: 'asking', pending: null };
+  pushMsg(c, { kind: 'fox', pose: 'calling', text: `Ooh, this one’s crew-sized (${why}). Let me help build the prompt for the crew.`,
+    sub: store.get('ndc_explained', false) ? 'A couple of quick questions first.' :
+      'The crew is friends’ devices pooled together, so big jobs wait in line. A sharp prompt means one great answer instead of five tries, so let’s make it count. A couple of quick questions first.' });
+  store.set('ndc_explained', true);
+  clip('Helping build the prompt for the crew…', 'thinking', 5000);
+  nextQuestion(c);
+}
+async function nextQuestion(c, stop) {
+  const b = c.build; if (!b) return;
+  const wait = pushMsg(c, { kind: 'fox', pose: 'thinking', pending: true, text: 'Helping build the prompt for the crew' });
+  let r;
+  try { r = await post('/scout/clarify', { goal: b.goal, qa: b.qa, note: projNote(c), stop: !!stop }); }
+  catch (e) { r = { done: true, brief: b.goal + (b.qa.length ? '\n\n' + b.qa.filter((x) => x.a !== 'skip').map((x) => '- ' + x.label + ': ' + x.a).join('\n') : '') }; }
+  c.msgs.splice(c.msgs.indexOf(wait), 1);
+  if (c.build !== b) { upd(c); return; }
+  if (r.done || stop) return review(c, r.brief);
+  b.pending = { label: r.label, q: r.question };
+  const m = pushMsg(c, { kind: 'fox', pose: 'thinking', q: true, text: r.question, choices: r.choices, step: `Building the prompt · question ${r.n} of ${r.of}` });
+  b.pending.key = m.key;
+  touch(c);
+  $('#prompt').placeholder = 'Answer Scout, or tap a choice';
+}
+function answer(a, typed) {
+  const c = CUR, b = c && c.build; if (!b || !b.pending) return;
+  const qm = c.msgs.find((m) => m.key === b.pending.key);
+  if (qm) qm.answer = typed ? '—' : a;
+  if (!typed) pushMsg(c, { kind: 'user', content: a === 'skip' ? 'Skip' : a });
+  b.qa.push({ label: b.pending.label, q: b.pending.q, a });
+  b.pending = null; upd(c);
+  nextQuestion(c);
+}
+function enough() {
+  const c = CUR, b = c && c.build; if (!b) return;
+  const qm = b.pending && c.msgs.find((m) => m.key === b.pending.key);
+  if (qm) qm.answer = '—';
+  b.pending = null; pushMsg(c, { kind: 'user', content: 'That’s enough, build it' });
+  nextQuestion(c, true);
+}
+function review(c, brief) {
+  c.build.phase = 'review';
+  pushMsg(c, { kind: 'fox', pose: 'clever', text: 'Here’s the brief I’ll hand the crew. Change anything you like, or type more to add it.' });
+  const m = pushMsg(c, { kind: 'brief', text: brief, sent: false });
+  c.build.brief = m.key; touch(c);
+  $('#prompt').placeholder = 'Add anything else for the crew';
+  clip('The brief is ready. Have a look, then send it to the crew.', 'clever');
+}
+function startOver(m) {
+  const c = CUR; c.build = null; m.sent = true; m.cancelled = true;
+  pushMsg(c, { kind: 'fox', pose: 'front', text: 'No problem, scrapped it. What do you want to do instead?' });
+  $('#prompt').placeholder = 'Message Scout';
+}
+function sendBrief(m) {
+  const c = CUR; if (!c || m.sent) return;
+  m.text = (m.text || '').trim(); if (!m.text) return;
+  m.sent = true; c.build = null;
+  pushMsg(c, { kind: 'fox', pose: 'happy', text: 'The crew has got all it needs to know, be back soon!',
+    sub: 'Firing up the crew to work on this for you. I’ll let you know when your answer is ready, so feel free to keep browsing or start another chat.' });
+  const goalAt = c.msgs.findIndex((x) => x.key === m.key);
+  const messages = pastMsgs(c, goalAt).concat([{ role: 'user', content: m.text }]);
+  const joining = WK.started && !isOnline() && WK.cls !== 'err' && !(ST && ST.me && ST.me.eligible);
+  const job = pushMsg(c, { kind: 'crew', status: joining ? 'waiting' : 'queued', content: '', t0: Date.now(), messages, brief: m.key });
+  $('#prompt').placeholder = 'Message Scout';
+  if (joining) { clip('Your device is still joining. The brief goes to the crew by itself the moment it’s in.', 'map', 8000); return; }
+  clip('Firing up the crew! I’ll let you know when your answer is ready.', 'calling', 7000);
+  submit(c, job, 'heavy', messages);
+}
+function askCrewInstead(m) {
+  const c = CUR; m.escalated = true;
+  const i = c.msgs.indexOf(m), q = [...c.msgs.slice(0, i)].reverse().find((x) => x.kind === 'user');
+  if (!q) return;
+  pushMsg(c, { kind: 'user', content: 'Ask the crew instead' });
+  startBuild(c, q.content, 'you asked for the crew');
+}
+// ---- composer -------------------------------------------------------------------------
+function grow() { const ta = $('#prompt'); ta.style.height = 'auto'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; }
+function wireComposer() {
+  const f = $('#ask'), ta = $('#prompt');
+  let idle;
+  ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); f.requestSubmit(); } });
+  ta.addEventListener('input', () => { grow(); document.body.classList.add('typing'); clearTimeout(idle); idle = setTimeout(() => document.body.classList.remove('typing'), 1200); });
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault(); const t = ta.value.trim(); if (!t) return; ta.value = ''; grow();
+    if (VIEW !== 'chat' || !CUR) { CUR = newChat(); location.hash = 'chat/' + CUR.id; }
+    send(t);
+  });
+}
+// ---- this device: the check + joining the crew (the real engine, /shader.js) -------------------
+// Each stage is keyed off a real line the engine prints (mesh/webbk.py), never a timer.
+const ORDER = ['identify', 'connect', 'speed', 'memory', 'load', 'online'];
+const WK = { phase: '', cls: '', lines: [], layers: '', dl: '', pct: 0, work: '', now: '', awake: '', name: '', started: false,
+  ident: null, speed: '', mem: '', proven: 0, planned: 0, partial: '', cheered: false };
+const isOnline = () => WK.phase === 'online' || WK.phase === 'work';
+// Scout on this device (automatic): the device check decided (its 'Scout can run
+// on this device' line, saved as qm_scout_local); once the crew slice is in,
+// Scout's whole small model loads here in the background. Until it is ready, or
+// if it fails, Scout answers from the network as before.
+const LOCAL = { state: 'off', model: '', why: '', pct: 0, proven: '', scout: null };
+async function startScoutHere() {
+  if (LOCAL.state !== 'off') return;
+  let dec = store.get('qm_scout_local', null);
+  if (!dec || !dec.ok) { LOCAL.why = dec && dec.why ? dec.why : 'not checked yet'; return; }
+  const crashed = store.get('qm_scout_crash', 0);
+  if (crashed && Date.now() - crashed < 24 * 3600e3) { LOCAL.state = 'failed'; LOCAL.why = 'this page was closed while loading Scout last time, so Scout uses the network today'; return; }
+  LOCAL.state = 'loading'; LOCAL.model = dec.model || 'Scout';
+  if (VIEW === 'gear') paintGear();
+  try {
+    const info = await (await fetch('/scout/local/info')).json();
+    if (!info.available) throw new Error(info.why || 'no small model on this camp');
+    const mod = await import('/shader.js');
+    store.set('qm_scout_crash', Date.now());          // cleared when the load finishes: a killed page leaves it
+    LOCAL.scout = await mod.startLocalScout({ info, say });
+    store.set('qm_scout_crash', 0);
+    LOCAL.state = 'ready'; LOCAL.model = LOCAL.scout.model;
+    clip('Scout now runs right on this device. Quick answers never leave it.', 'happy', 8000);
+  } catch (e) {
+    store.set('qm_scout_crash', 0);
+    LOCAL.state = 'failed'; LOCAL.why = (e && e.message ? e.message : String(e)).slice(0, 160);
+  }
+  if (VIEW === 'gear') paintGear();
+}
+function wstep(k, cls) { WK.phase = k; WK.cls = cls || 'now'; }
+function say(s) {
+  const plain = String(s).replace(/<[^>]+>/g, '');
+  WK.lines.push(plain); if (WK.lines.length > 60) WK.lines.shift();
+  let m;
+  if (plain.startsWith('scout: ')) {         // Scout loading on this device (after the crew slice)
+    if ((m = plain.match(/downloading (\d+)\/(\d+) MB/))) LOCAL.pct = +m[2] ? Math.round(100 * m[1] / m[2]) : 0;
+    else if ((m = plain.match(/layer \d+ proven \((\d+) of (\d+)\)/))) LOCAL.proven = `${m[1]} of ${m[2]}`;
+    if (VIEW === 'gear') paintGear();
+    return;
+  }
+  if ((m = plain.match(/^Scout can run on this device \(([^,]+), about (\d+) ms per word\)/))) WK.scoutLocal = { ok: true, model: m[1], ms: +m[2] };
+  else if ((m = plain.match(/^Scout will use the network: (.*)$/))) WK.scoutLocal = { ok: false, why: m[1] };
+  if (plain.startsWith('connecting as')) wstep('connect');
+  else if (plain === 'connected to coordinator') wstep('connect');
+  else if (plain.startsWith('measuring this device')) wstep('speed');
+  else if ((m = plain.match(/^this looks like: (.*)$/))) { if (!WK.ident) WK.ident = { label: m[1] }; }
+  else if ((m = plain.match(/^memory test: (\d+) MB (ok|held)/))) { wstep('memory'); if (m[2] === 'held') WK.mem = m[1]; }
+  else if (plain.startsWith('memory test was cut off')) wstep('memory');
+  else if ((m = plain.match(/^speed: ([\d.]+) ms per layer(?:, memory (\d+) MB)?/))) { WK.speed = m[1]; if (m[2]) WK.mem = m[2]; wstep('load'); }
+  else if ((m = plain.match(/^assigned "([^"]*)" — layers (\d+):(\d+)/))) { wstep('load'); WK.layers = `${m[2]}–${m[3]}`; WK.proven = 0; WK.planned = m[3] - m[2]; WK.dl = ''; WK.pct = 0; }
+  else if ((m = plain.match(/^layer (\d+) proven \((\d+) of (\d+)\)/))) { wstep('load'); WK.proven = +m[2]; WK.planned = +m[3]; WK.partial = ''; }
+  else if ((m = plain.match(/^stopped at layer (\d+): (.*)\. This device holds (\d+)/))) {
+    WK.partial = `Stopped before trouble at layer ${m[1]} (${m[2]}). This device holds ${m[3]} layer${m[3] === '1' ? '' : 's'}; the camp is re-planning around that.`; }
+  else if (plain.startsWith('checking saved layers')) wstep('load');
+  else if ((m = plain.match(/^downloading (\d+)\/(\d+) MB/))) { wstep('load'); WK.dl = `${m[1]} / ${m[2]} MB`; WK.pct = +m[2] ? Math.min(100, 100 * m[1] / m[2]) : 0; }
+  else if (plain.startsWith('using saved layers')) { wstep('load'); WK.dl = 'already packed on this device'; WK.pct = 100; }
+  else if (/^layers \d+:\d+ ready on this device/.test(plain)) { wstep('online'); WK.pct = 100; setTimeout(startScoutHere, 300); }
+  else if (/^forward #\S+ done/.test(plain)) { if (isOnline()) WK.phase = 'work'; WK.work = 'working now'; }
+  else if (plain.startsWith('no free seat')) { wstep('load'); WK.layers = ''; WK.now = 'The crew is full right now, so you’re on standby. I’ll check again shortly.'; }
+  else if (plain.startsWith('tab backgrounded')) { WK.work = 'paused: this tab is in the background'; WK.paused = true; }
+  else if (plain.startsWith('host gone') || plain.startsWith('lost touch')) wstep('connect', 'err');
+  else if (plain.startsWith('GPU device lost') || plain.startsWith('worker stopped')) wstep(WK.phase && WK.phase !== 'work' ? WK.phase : 'load', 'err');
+  if (!plain.startsWith('tab backgrounded') && WK.paused && !/^<-/.test(plain)) WK.paused = false;
+  if (plain.startsWith('screen kept on')) WK.awake = '☀ screen stays on';
+  else if (plain.includes('keep this screen on') || plain.includes('could not keep the screen on')) WK.awake = 'screen may sleep';
+  if (plain.startsWith('host gone') || plain.startsWith('lost touch')) WK.now = 'Lost touch with the camp. Reconnecting by itself; keep this tab open.';
+  else if (plain.startsWith('GPU device lost') || plain.startsWith('worker stopped')) WK.now = 'This device hit a problem (' + plain + '). It will try again with a smaller load.';
+  else if (WK.partial && /^stopped at layer/.test(plain)) WK.now = WK.partial;
+  else if (WK.cls !== 'err' && !/^<-|^forward #|screen kept on|keep this screen on|keep the screen on/.test(plain)) WK.now = plain;
+  if (isOnline() && !WK.cheered) {
+    WK.cheered = true;
+    if (!WK.quiet) { if (VIEW === 'welcome') paintWelcome(); cheer(); }   // a returning device rejoins without a party
+    afterOnline();
+  }
+  paintWelcome(); paintPulse(); paintStrip(); if (VIEW === 'gear') paintGear();
+}
+function token() {
+  const t = new URLSearchParams(location.search).get('token');
+  if (t) { store.set('ndc_token', t); return t; }
+  return store.get('ndc_token', '');
+}
+// "Contribute my device": identify it, then hand it to the engine (join the
+// camp, speed + memory test, layers one at a time). quiet = a returning device
+// rejoining in the background (no narration needed).
+async function joinCrew(quiet) {
+  if (WK.started) return; const t = token(); if (!t) return;
+  WK.started = true; WK.quiet = !!quiet; store.set('ndc_joined', '1');
+  if (!new URLSearchParams(location.search).get('token')) history.replaceState(null, '', '?token=' + encodeURIComponent(t) + location.hash);
+  if (!quiet) {
+    wstep('identify'); paintWelcome();
+    const t0 = Date.now();
+    await identifyMe();
+    await sleep(Math.max(0, 900 - (Date.now() - t0)));   // long enough to read the answer
+  }
+  try {
+    const mod = await import('/shader.js');
+    window.clearSaved = () => mod.clearSavedSlices(say);
+    const page = mod.startWorkerPage({ say, reload: () => location.reload() });
+    WK.name = page.name;
+  } catch (e) { say('worker stopped: ' + e.message); }
+  paintWelcome();
+}
+window.startHelping = () => {
+  // 11-21: setup runs in the background; the user starts with Scout right away
+  joinCrew(false);
+  store.set('ndc_seen', true);
+  go('home');
+  setTimeout(() => clip('While I set up your device, tell me what you want to do today. Quick questions I can answer right away.', 'happy', 9000), 500);
+};
+window.clearSaved = () => import('/shader.js').then((m) => m.clearSavedSlices(say));
+// What this device is: the real signature, read from the browser, matched by the
+// host (mesh/devices.py). No download.
+async function identifyMe() {
+  try {
+    const mod = await import('/shader.js');
+    if (!mod.collectSignature) return;
+    const sig = await mod.collectSignature();
+    const r = await fetch('/device/identify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sig) });
+    if (r.ok) { WK.ident = await r.json(); paintWelcome(); }
+  } catch (e) { /* the steps just say "Identify your device" */ }
+}
+window.stopHelping = () => { try { localStorage.removeItem('ndc_joined'); } catch (e) {} location.replace(location.pathname + '#gear'); location.reload(); };
+const a_an = (w) => (/^[AEIOU]/i.test(w) ? 'an ' : 'a ') + w;
+// The setup strip under the header: where the background setup is, tap for the
+// full checklist. Gone a few seconds after the hooray.
+function stageText() {
+  const id = WK.ident;
+  if (WK.cls === 'err') return 'Setup hit a bump: ' + (WK.now || 'tap for details');
+  if (WK.paused) return 'Setup paused while you’re away. It carries on when you come back.';
+  return ({ identify: 'Setting up your device: identifying it…',
+            connect: 'Setting up' + (id ? ` your ${id.confidence === 'exact' || id.confidence === 'confirmed' ? id.label : 'device'}` : '') + ': joining the camp…',
+            speed: 'Setting up: testing speed…', memory: 'Setting up: testing memory…',
+            load: WK.planned ? `Setting up: loading layers, ${WK.proven} of ${WK.planned} proven` : 'Setting up: getting your share of the work…',
+          }[WK.phase]) || 'Setting up your device…';
+}
+function paintStrip() {
+  const st = $('#setup-strip'); if (!st) return;
+  const on = WK.started && (!WK.quiet || WK.cls === 'err') && !(isOnline() && WK.stripDone) && VIEW !== 'welcome';
+  st.hidden = !on; if (!on) return;
+  st.className = isOnline() ? 'done' : WK.cls === 'err' ? 'err' : WK.paused ? 'paused' : '';
+  const t = isOnline() ? 'Hooray! You’re online and contributing.' : stageText();
+  if ($('#strip-t').textContent !== t) $('#strip-t').textContent = t;
+  const pct = isOnline() ? 100 : Math.round(100 * (Math.max(0, ORDER.indexOf(WK.phase)) + (WK.phase === 'load' && WK.planned ? WK.proven / WK.planned : 0)) / ORDER.length);
+  $('#strip-bar').style.width = pct + '%';
+  const hp = $('#home-h1');
+  if (hp) {
+    const setting = WK.started && !isOnline();
+    const h = setting ? 'While I set up your device, tell me what you want to do today.' : 'Hey friend! Let me gather some information about what you want to do today.';
+    const p = setting ? 'Setup takes a minute. Quick questions I can answer right away, and we can build a prompt for the crew while your device finishes joining.'
+                      : 'Type it below. Quick things I’ll answer myself. For big jobs I’ll ask a couple of questions and build a prompt for the crew.';
+    if (hp.textContent !== h) hp.textContent = h;
+    if ($('#home-p').textContent !== p) $('#home-p').textContent = p;
+  }
+}
+function afterOnline() {
+  setTimeout(() => { WK.stripDone = true; paintStrip(); }, 5000);
+  setTimeout(sendWaitingBriefs, 600);       // briefs held for the device to finish joining
+}
+// A brief sent before this device finished joining waits here, then goes by itself.
+async function sendWaitingBriefs() {
+  if (!(ST && ST.me && ST.me.eligible)) { await refresh(); }
+  if (!(ST && ST.me && ST.me.eligible)) { setTimeout(sendWaitingBriefs, 2000); return; }
+  for (const c of Object.values(DB.chats)) for (const m of c.msgs) {
+    if (m.kind === 'crew' && m.status === 'waiting') {
+      m.status = 'queued'; m.t0 = Date.now(); upd(c);
+      clip('Your device is in! Sending your brief to the crew now.', 'calling', 6000);
+      submit(c, m, 'heavy', m.messages);
+    }
+  }
+}
+function stepsHTML() {
+  const i = ORDER.indexOf(WK.phase === 'work' ? 'online' : WK.phase);
+  const id = WK.ident;
+  const labels = {
+    identify: 'Identify your device' + (id ? ' · ' + id.label : ''),
+    connect: 'Join the camp',
+    speed: 'Speed test' + (WK.speed ? ` · ${WK.speed} ms per layer` : ''),
+    memory: 'Memory test' + (WK.mem ? ` · ${WK.mem} MB held` : ''),
+    load: 'Load and prove your layers' + (WK.layers ? ` · layers ${WK.layers}` : '') + (WK.planned ? ` · ${WK.proven} of ${WK.planned} proven` : '') + (WK.dl && WK.pct < 100 ? ' · ' + WK.dl : ''),
+    online: 'Online and contributing' + (WK.work ? ' · ' + WK.work : '') };
+  return ORDER.map((k, j) => {
+    const cls = j < i || (k === 'online' && isOnline()) ? 'done' : j === i ? WK.cls : '';
+    return `<li data-k="${k}" class="${cls}"><span class="ic">${cls === 'done' ? '✓' : j + 1}</span><span style="flex:1">${esc(labels[k])}` +
+      (k === 'load' && WK.dl && WK.pct < 100 ? `<div class="bar"><i style="width:${WK.pct}%"></i></div>` : '') + '</span></li>';
+  }).join('');
+}
+function cheer() {   // the hooray: confetti from Scout (big on the setup screen, in the corner elsewhere)
+  const onWelcome = VIEW === 'welcome';
+  if (!onWelcome) {
+    clip('Hooray! You’re online and contributing!' + (WK.scoutLocal && WK.scoutLocal.ok ? ' I’m loading myself onto this device too.' : ''), 'complete', 8000, true);
+    $('#clippy').classList.add('talking');
+  }
+  const box = onWelcome ? $('#welcomebox .hero') : $('#clippy'); if (!box) return;
+  const c = el('div', 'confetti', box); c.setAttribute('aria-hidden', 'true');
+  const colors = ['#f47a27', '#2d7b4c', '#f6c84a', '#63b9e7', '#f58e89'];
+  for (let n = 0; n < 28; n++) {
+    const b = el('i', '', c);
+    b.style.cssText = `--dx:${(Math.random() * 2 - 1) * 220}px;--dy:${-80 - Math.random() * 160}px;--r:${Math.random() * 720 - 360}deg;background:${colors[n % 5]};animation-delay:${Math.random() * .15}s`;
+  }
+  setTimeout(() => c.remove(), 2200);
+  clearTimeout(cheer.h);
+  if (onWelcome) cheer.h = setTimeout(() => { if (VIEW === 'welcome') finishWelcome(); }, 3800);
+}
+// Built once per mode, then updated in place: replacing the buttons on every engine
+// line could swallow a tap that landed mid-redraw, and wiped the rename box.
+function paintWelcome() {
+  const box = $('#welcomebox'); if (!box || VIEW !== 'welcome') return;
+  const isHost = !!(ST && ST.me && ST.me.host), t = token();
+  const ready = isOnline(), err = WK.started && WK.cls === 'err', id = WK.ident;
+  let pose = 'front', h1 = 'Hey friend! This runs on friends, not data centers.',
+    p = 'To use the crew, you lend it a little of this device’s power while this page is open. Everyone who pitches in can ask the crew for big jobs. Ready to help?';
+  if (isHost) { pose = 'rally'; h1 = 'This Mac runs the camp.'; p = 'It hosts the crew, so it doesn’t join as a device. Here’s how the camp looks right now.'; }
+  else if (err) { pose = 'surprised'; h1 = 'Hmm, a bump on the trail.'; p = WK.now; }
+  else if (ready) { pose = 'complete'; h1 = 'Hooray! You’re online and contributing!';
+    p = 'Thanks for pitching in. The crew is stronger with you in it.' + (WK.scoutLocal && WK.scoutLocal.ok ? ' This device is quick enough to run Scout itself too, so quick answers will stay right here.' : '') + ' Taking you home…'; }
+  else if (WK.started) {
+    const nm = id && id.confidence !== 'unknown' ? (id.confidence === 'narrowed' ? 'one of: ' + id.label : a_an(id.label)) : 'this device';
+    ({ identify: () => { pose = 'thinking'; h1 = 'Identifying your device…'; p = 'Reading what this device says about itself.'; },
+       connect: () => { pose = 'front'; h1 = id ? `Ooh, ${nm.length > 48 ? 'nice' : nm}! Saying hi to the camp…` : 'Saying hi to the camp…'; p = 'Connecting this device to the crew.'; },
+       speed: () => { pose = 'thinking'; h1 = 'Testing your speed…'; p = 'Timing a quick job on the graphics chip.'; },
+       memory: () => { pose = 'thinking'; h1 = 'Testing your memory…'; p = 'Reserving graphics memory in small steps, starting carefully for this kind of device.'; },
+       load: () => { pose = 'map'; h1 = WK.planned ? 'Loading your share, one layer at a time…' : 'Getting your share of the work…';
+         p = WK.partial || (WK.planned ? `${WK.proven} of ${WK.planned} layers proven. Each one is tested before the next downloads.` : (WK.now || 'The camp is deciding which layers fit this device.')); },
+    }[WK.phase] || (() => { pose = 'thinking'; h1 = 'Getting started…'; p = ''; }))();
+  }
+  else if (!t) { pose = 'surprised'; h1 = 'I need the camp’s invite link to join.'; p = 'Open the join link whoever runs the camp shared (it ends in ?token=…). You can still look around first.'; }
+  const mode = isHost ? 'host' : 'device';
+  if (box.dataset.mode !== mode) {
+    box.dataset.mode = mode;
+    box.innerHTML = `<section class="hero"><img class="fox" id="joinfox" alt="Scout the fox"><div class="say big"><h1 id="wl-h1"></h1><p id="wl-p"></p></div></section>` + (isHost
+      ? `<div class="card"><ol class="steps" id="hoststeps"></ol><div class="row" style="margin-top:14px"><button class="btn" id="wl-go" onclick="finishWelcome()">Let’s go</button></div></div>`
+      : `<div class="row" style="margin:6px 0 14px"><button class="btn green big-cta" id="joinbtn" onclick="startHelping()">Contribute my device</button>
+        <button class="link" id="wl-look" onclick="finishWelcome()"></button></div>
+      <p class="note" id="wl-cost" style="margin:-6px 0 14px">Uses this device’s graphics chip and downloads a few hundred MB of model layers, only while this page is open. Leave any time by closing the tab.</p>
+      <div class="card" id="wl-card"><div class="row"><b id="me"></b><button class="link" id="rename" onclick="renameDev()">rename</button><span class="spacer"></span><span class="note" id="awake"></span>
+        <svg class="gearspin" id="wl-gears" viewBox="0 0 64 44" aria-hidden="true"><g class="g1"><path d="M22 4l3 0 1 5 4 2 4-3 2 2-3 4 2 4 5 1 0 3-5 1-2 4 3 4-2 2-4-3-4 2-1 5-3 0-1-5-4-2-4 3-2-2 3-4-2-4-5-1 0-3 5-1 2-4-3-4 2-2 4 3 4-2z"/><circle cx="23.5" cy="20.5" r="5"/></g>
+          <g class="g2"><path d="M47 18l2 0 1 3 2 1 3-2 1 1-2 3 1 2 3 1 0 2-3 1-1 2 2 3-1 1-3-2-2 1-1 3-2 0-1-3-2-1-3 2-1-1 2-3-1-2-3-1 0-2 3-1 1-2-2-3 1-1 3 2 2-1z"/><circle cx="48" cy="30" r="3.4"/></g></svg></div>
+      <div id="renamebox"></div><ol class="steps" id="steps"></ol>
+      <a class="note" id="identfix" target="_blank" rel="noopener">Not your device? Tell Scout what it is</a>
+      <p class="note" id="nowline" aria-live="polite" style="margin:12px 0 0"></p>
+      <div class="row" style="margin-top:14px"><button class="btn" id="wl-go" onclick="finishWelcome()">Go to home now →</button>
+        <button class="btn alt small" id="wl-bg" onclick="finishWelcome()">Keep going in the background</button></div>
+      <details class="log" style="margin-top:10px"><summary class="note">Details</summary><pre id="log"></pre></details></div>`);
+  }
+  const img = $('#joinfox');
+  if (img.dataset.pose !== pose) { img.dataset.pose = pose; img.src = fox(pose); img.className = 'fox ' + (pose === 'complete' ? 'anim-hooray' : pose === 'thinking' || pose === 'map' ? 'anim-think' : 'anim-idle'); }
+  const set = (sel, v) => { const e = $(sel); if (e && e.textContent !== v) e.textContent = v; };
+  set('#wl-h1', h1); set('#wl-p', p);
+  if (isHost) {
+    const html = `<li class="done"><span class="ic">✓</span><span>Camp open</span></li>
+      <li class="${ST.crew.available ? 'done' : 'now'}"><span class="ic">${ST.crew.available ? '✓' : '2'}</span><span>Crew model: ${esc(ST.crew.model)} · ${ST.crew.available ? 'ready' : esc(ST.crew.why)}</span></li>
+      <li class="${ST.scout.available ? 'done' : 'now'}"><span class="ic">${ST.scout.available ? '✓' : '3'}</span><span>Scout’s model: ${esc(ST.scout.model || 'off')} · ${ST.scout.available ? 'ready' : esc(ST.scout.why)}</span></li>
+      <li class="${ST.counts.online ? 'done' : ''}"><span class="ic">${ST.counts.online ? '✓' : '4'}</span><span>${ST.counts.online} friend device${ST.counts.online === 1 ? '' : 's'} connected</span></li>`;
+    const hs = $('#hoststeps'); if (hs.dataset.html !== html) { hs.dataset.html = html; hs.innerHTML = html; }
+    return;
+  }
+  let nm = WK.name; if (!nm) { try { nm = localStorage.getItem('qm_name') || ''; } catch (e) {} }
+  set('#me', nm || (id && id.confidence === 'exact' ? id.label : 'This device')); set('#awake', WK.awake);
+  const sh = stepsHTML(), st = $('#steps'); if (st.dataset.html !== sh) { st.dataset.html = sh; st.innerHTML = sh; }
+  set('#nowline', WK.started && !ready && !(WK.partial && WK.phase === 'load') ? WK.now : '');   // a stop is explained in Scout's bubble
+  const fix = $('#identfix'); fix.href = '/probe' + (t ? '?token=' + encodeURIComponent(t) : ''); show(fix, !!id && id.confidence !== 'confirmed');
+  show($('#joinbtn'), !WK.started && !!t); show($('#wl-cost'), !WK.started && !!t);
+  show($('#wl-card'), WK.started || !t);
+  show($('#wl-look'), !WK.started); set('#wl-look', t ? 'Not now, just look around' : 'Look around first');
+  $('#wl-look').className = t ? 'link' : 'btn alt';
+  show($('#wl-go'), ready); show($('#wl-bg'), WK.started && !ready && !err);
+  $('#wl-gears').classList.toggle('on', WK.started && !ready && !err);
+  show($('#wl-gears'), WK.started && !ready && !err);
+  set('#log', WK.lines.slice(-40).join('\n') || 'idle');
+
+}
+window.renameDev = () => {
+  const b = $('#renamebox'); if (!b) return;
+  b.innerHTML = '<form class="row" id="renameform" style="margin-top:8px"><input id="rename-in" aria-label="Device name" placeholder="e.g. Butch’s iPad" style="flex:1;border:2px solid var(--ink);border-radius:10px;padding:6px 8px"><button class="btn small" type="submit">Save</button></form>';
+  const inp = $('#rename-in'); try { inp.value = localStorage.getItem('qm_name') || ''; } catch (e) {} inp.focus();
+  $('#renameform').onsubmit = (ev) => { ev.preventDefault(); const v = inp.value.trim().slice(0, 32); if (!v) return;
+    try { localStorage.setItem('qm_name', v); } catch (e) {} if (WK.started && !isOnline()) location.reload(); else { $('#renamebox').innerHTML = ''; paintWelcome(); } };
+};
+window.finishWelcome = () => { clearTimeout(cheer.h); store.set('ndc_seen', true); go('home'); if (!store.get('ndc_greeted', false)) { store.set('ndc_greeted', true); setTimeout(() => clip(TIPS[0], 'happy', 9000), 600); } };
+// ---- map --------------------------------------------------------------------------------
+const SPOTS = { 'na-west': [170, 135], 'na-east': [292, 205], 'sa': [292, 370], 'europe': [500, 115], 'africa': [520, 260], 'asia': [720, 150], 'oceania': [840, 360] };
+function paintMap() {
+  const box = $('#mapbox'); if (!box || VIEW !== 'map') return;
+  if (!ST) { box.innerHTML = '<div class="card">Can’t reach the camp right now. The map needs the host to be running.</div>'; return; }
+  const regs = ST.regions || [];
+  let marks = '', trail = '', rows = '';
+  const placed = regs.map((r, i) => ({ r, xy: SPOTS[r.spot] || [430 + i * 40, 455] }));
+  placed.forEach(({ r, xy }, i) => {
+    const [x, y] = xy;
+    marks += `<g aria-hidden="true"><circle class="camp-ring" cx="${x}" cy="${y}" r="14" style="animation-delay:${i * .4}s"/>` +
+      `<path d="M${x - 16} ${y + 10} L${x} ${y - 16} L${x + 16} ${y + 10} Z" fill="${r.you ? '#f47a27' : '#2d7b4c'}" stroke="#202020" stroke-width="3" stroke-linejoin="round"/>` +
+      `<path d="M${x - 4} ${y + 10} L${x} ${y} L${x + 4} ${y + 10} Z" fill="#202020"/>` +
+      `<text x="${x}" y="${y + 30}" text-anchor="middle" font-family="Rockwell, Georgia, serif" font-weight="800" font-size="15" fill="#202020" stroke="#fff1d4" stroke-width="4" paint-order="stroke">${esc(r.name)}${r.you ? ' (you)' : ''}</text></g>`;
+    rows += `<tr><td>${esc(r.name)}${r.you ? ' <span class="tag on">you</span>' : ''}${SPOTS[r.spot] ? '' : ' <span class="note">(area not set)</span>'}</td><td>${esc(r.online)}</td><td>${esc(r.available)}</td><td>${esc(r.active)}</td></tr>`;
+  });
+  if (ST.demo && placed.length > 1) trail = `<path class="trail" d="${placed.map(({ xy }, i) => (i ? 'L' : 'M') + xy[0] + ' ' + xy[1]).join(' ')}"/>`;
+  const s = ST.since || {};
+  const html = `<svg class="map" viewBox="0 0 1000 500" role="img" aria-label="Map of crew camps; the table below lists the same numbers">
+    ${[100, 200, 300, 400].map((y) => `<line class="grid" x1="0" y1="${y}" x2="1000" y2="${y}"/>`).join('')}
+    ${[200, 400, 600, 800].map((x) => `<line class="grid" x1="${x}" y1="0" x2="${x}" y2="500"/>`).join('')}
+    <path class="land" d="M120,90 C180,58 300,60 335,108 C352,150 300,170 292,210 C282,250 242,262 222,300 C206,280 190,250 160,232 C118,202 88,150 120,90 Z"/>
+    <path class="land" d="M262,302 C302,300 334,332 322,382 C312,430 282,472 266,470 C254,430 240,382 246,340 Z"/>
+    <path class="land" d="M452,88 C492,68 542,78 552,110 C542,140 502,152 472,142 C450,132 440,110 452,88 Z"/>
+    <path class="land" d="M472,170 C532,160 582,190 582,240 C582,300 542,360 516,382 C490,342 470,300 460,250 C450,210 450,180 472,170 Z"/>
+    <path class="land" d="M562,80 C652,50 802,60 882,100 C902,140 852,172 822,200 C782,232 722,222 682,242 C642,252 602,212 582,172 C562,142 546,110 562,80 Z"/>
+    <path class="land" d="M792,330 C832,310 882,320 892,350 C897,380 862,402 822,396 C792,390 776,356 792,330 Z"/>
+    <g transform="translate(935 430)" aria-hidden="true"><circle r="34" fill="#fff1d4" stroke="#202020" stroke-width="3"/>
+      <path d="M0 -28 L7 0 L0 28 L-7 0 Z" fill="#f47a27" stroke="#202020" stroke-width="2"/><text y="-36" text-anchor="middle" font-weight="900" font-size="14">N</text></g>
+    ${trail}${marks}</svg>
+    <table class="regions"><caption class="sr">Camps</caption><thead><tr><th>Camp</th><th>Online</th><th>Available</th><th>Computing</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="note">Camps are coarse areas, never a home address. Counts under 3 show as “fewer than 3” so no single household stands out.
+      Lines between camps appear only when real links exist.</p>
+    <div class="badges">${s.crew_jobs ? `<span class="badge">🏕 Crew solved ${s.crew_jobs} job${s.crew_jobs === 1 ? '' : 's'}</span>` : ''}
+      ${s.crew_words ? `<span class="badge">✍ ${s.crew_words} words from the crew</span>` : ''}
+      ${s.scout_jobs ? `<span class="badge">🦊 Scout answered ${s.scout_jobs}</span>` : ''}
+      ${s.crew_jobs || s.scout_jobs ? '<span class="note" style="align-self:center">since this camp opened</span>' : ''}</div>`;
+  if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; }
+}
+// ---- gear ---------------------------------------------------------------------------------
+function scoutWhere() {
+  if (LOCAL.state === 'ready') return `Scout runs on this device (${LOCAL.model})` + (LOCAL.scout && LOCAL.scout.msPerToken ? `, about ${Math.round(LOCAL.scout.msPerToken)} ms per word` : '') + '. Quick answers never leave it.';
+  if (LOCAL.state === 'loading') return `Scout is loading onto this device (${LOCAL.model})` + (LOCAL.proven ? `: ${LOCAL.proven} layers proven` : LOCAL.pct ? `: ${LOCAL.pct}%` : '') + '. Until then Scout answers from the network.';
+  if (LOCAL.state === 'failed') return 'Scout uses the network: ' + LOCAL.why;
+  const dec = store.get('qm_scout_local', null);
+  return dec && !dec.ok && dec.why ? 'Scout uses the network: ' + dec.why : 'Scout uses the network.';
+}
+function paintGear() {
+  const box = $('#gearbox'); if (!box || VIEW !== 'gear') return;
+  if (!ST) { box.innerHTML = '<div class="card">Can’t reach the camp right now.</div>'; return; }
+  if (!$('#gear-mine')) box.innerHTML = '';
+  const me = ST.me || {};
+  const cards = (ST.gear || []).map((d) => {
+    const tag = d.state === 'serving' ? '<span class="tag on">helping</span>' : d.state === 'standby' ? '<span class="tag wait">standing by</span>' : '<span class="tag">missing</span>';
+    return `<div class="card gear ${d.this ? 'this' : ''}"><h3>${esc(d.name)}${d.this ? ' · this device' : ''}</h3>${tag}` +
+      `<div class="note" style="margin-top:6px">${d.layers ? 'Carries layers ' + d.layers.join('–') + ' of the crew model' : 'No assignment right now'}` +
+      `${d.model ? '<br>' + esc(d.model) : d.kind ? '<br>' + esc(d.kind) : ''}${d.ms_per_layer && d.ms_per_layer < 1e5 ? ' · ' + d.ms_per_layer + ' ms per layer' : ''}` +
+      `${d.memory_mb ? ' · held ' + d.memory_mb + ' MB in its memory test' : ''}` +
+      `<br>Verified work: ${d.work || 0} piece${d.work === 1 ? '' : 's'}</div></div>`;
+  }).join('');
+  const mine = WK.started ? `<div class="card" style="margin-bottom:14px"><b>This device</b> <span class="tag ${isOnline() ? 'on' : WK.cls === 'err' ? '' : 'wait'}">${isOnline() ? 'helping' : WK.cls === 'err' ? 'problem' : 'joining'}</span>
+      <div class="note">${esc(WK.now)}</div><div class="row" style="margin-top:8px"><button class="btn alt small" onclick="go('welcome')">See the steps</button>
+      <button class="btn alt small" id="clear-saved" onclick="clearSaved()">Remove saved layers</button><button class="btn alt small" id="stop-help" onclick="stopHelping()">Stop helping</button></div></div>` : '';
+  // two parts, each redrawn only when it changes: the joining device's card
+  // updates with every engine line; the rest (settings buttons) must stay put
+  if (!$('#gear-mine')) box.innerHTML = '<div id="gear-mine"></div><div id="gear-rest"></div>';
+  const gm = $('#gear-mine'); if (gm.dataset.html !== mine) { gm.dataset.html = mine; gm.innerHTML = mine; }
+  const html = `<div class="card" style="margin-bottom:14px"><b>${me.eligible ? 'You can use the crew' : 'You can’t use the crew yet'}</b>
+      <div class="note">${esc(me.why || '')}</div>
+      ${me.eligible || me.host || WK.started ? '' : '<button class="btn green" id="gear-join" style="margin-top:10px" onclick="go(\'welcome\')">Join the crew</button>'}</div>
+    <div class="gears">${cards || '<div class="card">No devices in the crew yet.</div>'}
+      ${ST.host_layers ? `<div class="card gear"><h3>Host Mac</h3><span class="tag on">helping</span><div class="note" style="margin-top:6px">Carries ${ST.host_layers} layers and runs the camp</div></div>` : ''}</div>
+    <div class="card" style="margin-top:14px"><b>Models</b><div class="note" id="scout-where">${esc(scoutWhere())}</div><div class="note">Scout on the network: ${esc(ST.scout.model || 'off')} — ${ST.scout.available ? 'ready' : esc(ST.scout.why)}<br>
+      Crew: ${esc(ST.crew.model)} (Preview; the 235B is the goal, not live yet) — ${ST.crew.available ? 'ready' : esc(ST.crew.why)}<br>
+      Scout builds a prompt with you for requests of ${ST.route.min_words}+ words or ones asking for deeper work (${esc(ST.route.keywords.slice(0, 6).join(', '))}…).
+      Say “ask the crew” or “just you, Scout” to steer it.</div></div>
+    <div class="card" style="margin-top:14px"><b>Settings</b><div class="row" style="margin-top:8px">
+      <button class="btn alt" id="set-theme" onclick="toggleTheme()"></button><button class="btn alt" id="set-motion" onclick="toggleCalm()"></button></div></div>`;
+  const rest = $('#gear-rest');
+  if (rest.dataset.html === html) return;   // unchanged: keep the buttons under the user's finger
+  rest.dataset.html = html; rest.innerHTML = html;
+  applyLook();
+}
+// ---- boot ---------------------------------------------------------------------------------
+(async () => {
+  wireComposer();
+  $('#clip-x').onclick = () => { $('#clip-b').hidden = true; $('#clippy').classList.remove('talking'); };
+  $('#clip-fox').onclick = clipTap;
+  await refresh();
+  identifyMe();
+  if (store.get('ndc_joined', false) && token() && !(ST && ST.me && ST.me.host)) joinCrew(true);   // returning device: rejoin quietly
+  const first = !store.get('ndc_seen', false);
+  if (location.pathname === '/worker' || (first && !location.hash)) location.hash = 'welcome';
+  route();
+  for (const c of Object.values(DB.chats)) for (const m of c.msgs) {
+    if (m.local && (m.status === 'queued' || m.status === 'processing')) { m.status = 'failed'; m.error = 'The page reloaded while Scout was answering on this device.'; }
+    else if (m.job && (m.status === 'queued' || m.status === 'processing')) poll(c, m);
+  }
+})();
+"""
+
+APP_PAGE = (r"""<!doctype html>
+<html lang="en" data-theme="frontier"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#fff1d4">
+<title>No Data Centers, Just Friends</title><style>""" + CSS + r"""</style></head>
+<body>
+<header class="top"><div class="demo" style="display:none">DEMO DATA — devices, camps, answers and counts on this page are made up</div><div class="wrap">
+  <button class="mark" id="home-btn" onclick="go('home')" aria-label="Home">No Data Centers,<br><b>Just Friends</b></button>
+  <div class="spacer"></div>
+  <span class="pulse" id="pulse" aria-live="polite"><i></i>…</span>
+  <button class="btn small" id="new-btn" onclick="go('chat/' + newChat().id)" aria-label="New chat">+ New</button>
+  <nav class="tabs" aria-label="Sections">
+    <button data-tab="home" onclick="go('home')" aria-selected="true">Home</button>
+    <button data-tab="chats" onclick="go('chats')" aria-selected="false">Chats</button>
+    <button data-tab="map" onclick="go('map')" aria-selected="false">Map</button>
+    <button data-tab="gear" onclick="go('gear')" aria-selected="false">Gear</button>
+  </nav>
+</div></header>
+<button id="setup-strip" hidden onclick="go('welcome')" aria-live="polite"><svg class="gearspin on" viewBox="0 0 64 44" aria-hidden="true"><g class="g1"><path d="M22 4l3 0 1 5 4 2 4-3 2 2-3 4 2 4 5 1 0 3-5 1-2 4 3 4-2 2-4-3-4 2-1 5-3 0-1-5-4-2-4 3-2-2 3-4-2-4-5-1 0-3 5-1 2-4-3-4 2-2 4 3 4-2z"/><circle cx="23.5" cy="20.5" r="5"/></g><g class="g2"><path d="M47 18l2 0 1 3 2 1 3-2 1 1-2 3 1 2 3 1 0 2-3 1-1 2 2 3-1 1-3-2-2 1-1 3-2 0-1-3-2-1-3 2-1-1 2-3-1-2-3-1 0-2 3-1 1-2-2-3 1-1 3 2 2-1z"/><circle cx="48" cy="30" r="3.4"/></g></svg><span id="strip-t"></span><span class="strip-more">details</span><i id="strip-bar"></i></button>
+<div id="toast" role="status" aria-live="polite"></div>
+<main class="view wrap" id="v-welcome" hidden><div id="welcomebox"></div></main>
+<main class="view wrap" id="v-home" hidden>
+  <section class="hero"><img class="fox anim-idle" src="/static/fox/hero.webp" alt="Scout the fox tipping his hat">
+    <div class="say big"><h1 id="home-h1">Hey friend! Let me gather some information about what you want to do today.</h1>
+      <p id="home-p">Type it below. Quick things I’ll answer myself. For big jobs I’ll ask a couple of questions and build a prompt for the crew.</p></div></section>
+  <div id="homebox"></div>
+</main>
+<main class="view wrap" id="v-chats" hidden>
+  <div class="pagehead"><img class="fox anim-idle" src="/static/fox/map.webp" alt="Scout reading a map"><div>
+    <h2>Chats and projects</h2><div class="note">Saved on this device only.</div></div></div>
+  <div id="chatsbox"></div>
+</main>
+<main class="view wrap" id="v-chat" hidden>
+  <div class="chathead"><button class="btn alt small" id="back-home" onclick="go('home')">← Home</button>
+    <h2 id="chat-title"></h2><span class="tag" id="chat-proj"></span>
+    <button class="btn alt small" id="chat-new" onclick="go('chat/' + newChat(CUR && CUR.project).id)">+ New chat</button></div>
+  <div id="chat-empty" class="say" style="margin:18px 0 0 14px">What do you want to do? Ask anything. For big jobs I’ll help you build the prompt for the crew.</div>
+  <div id="thread" aria-live="polite"></div>
+</main>
+<main class="view wrap" id="v-map" hidden>
+  <div class="pagehead"><img class="fox anim-idle" src="/static/fox/map.webp" alt="Scout reading a map"><div>
+    <h2>The Frontier</h2><div class="note">Where the crew is camped right now.</div></div></div>
+  <div id="mapbox"></div>
+</main>
+<main class="view wrap" id="v-gear" hidden>
+  <div class="pagehead"><img class="fox anim-idle" src="/static/fox/rally.webp" alt="Scout rallying friends"><div>
+    <h2>My gear</h2><div class="note">This device, the crew, and settings.</div></div></div>
+  <div id="gearbox"></div>
+</main>
+<footer class="composer"><div class="wrap">
+  <form class="ask" id="ask" autocomplete="off">
+    <label class="sr" for="prompt">Message Scout</label>
+    <textarea id="prompt" rows="1" placeholder="Tell Scout what you want to do today" enterkeyhint="send"></textarea>
+    <button class="btn" type="submit">Send</button>
+  </form>
+</div></footer>
+<div id="clippy"><div id="clip-b" role="status" aria-live="polite" hidden><span id="clip-t"></span><button id="clip-x" aria-label="Hide Scout's tip">×</button></div>
+  <button class="fox" id="clip-fox" aria-label="Scout: tap for a tip"><img id="clip-img" src="/static/fox/front.webp" alt=""></button></div>
+<script>""" + JS + r"""</script></body></html>""")
+
+
+# ---------------------------------------------------------------------------
+# /probe: what is this device? Open it on each phone/tablet/computer. Nothing
+# downloads; the memory test is optional and stops at the identity's ceiling.
+# Saving ("this is my iPad Air M2") teaches the host this signature.
+PROBE_PAGE = (r"""<!doctype html>
+<html lang="en" data-theme="frontier"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Device check — No Data Centers, Just Friends</title><style>""" + CSS + r"""
+.facts { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }
+.facts td { padding: 5px 4px; border-bottom: 2px dashed rgba(32,32,32,.15); vertical-align: top; }
+.facts td:first-child { font-weight: 700; white-space: nowrap; width: 38%; }
+</style></head><body>
+<header class="top"><div class="wrap"><a class="mark" href="/" style="text-decoration:none;color:inherit">No Data Centers,<br><b>Just Friends</b></a></div></header>
+<main class="wrap" style="padding-bottom:60px">
+  <section class="hero"><img class="fox anim-think" id="pfox" src="/static/fox/thinking.webp" alt="Scout the fox">
+    <div class="say big"><h1 id="ph1">Let me take a look at this device…</h1><p id="pp">Nothing downloads. This only reads what the browser tells me and times a tiny job on the graphics chip.</p></div></section>
+  <div class="card"><b>What I can see</b><table class="facts" id="facts"><tr><td>Reading…</td><td></td></tr></table></div>
+  <div class="card" style="margin-top:14px"><b>Memory test (optional)</b>
+    <p class="note" id="memnote">Reserves graphics memory in small steps up to a careful first step for this device, then frees it.</p>
+    <button class="btn alt" id="memtest">Test memory</button><p class="note" id="memout" aria-live="polite"></p></div>
+  <form class="card" id="saveform" style="margin-top:14px"><b>Which device is this really?</b>
+    <p class="note" style="margin:4px 0 8px">Tell me once and I’ll recognize this kind of device from now on (e.g. “iPad Air 11-inch (M2)”, “Pixel 8”, “Butch’s gaming PC”).</p>
+    <div class="row"><input id="model" aria-label="Device model" style="flex:1;min-width:200px;border:2px solid var(--ink);border-radius:10px;padding:8px 10px;background:var(--white)">
+      <button class="btn green" type="submit" id="savebtn">Save</button></div>
+    <p class="note" id="saveout" aria-live="polite"></p></form>
+  <details class="log" style="margin-top:14px"><summary class="note">Everything the page read (raw)</summary><pre id="raw"></pre></details>
+</main>
+<script type="module">
+import { collectSignature, gpuScore, memorySpike } from '/shader.js';
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const token = new URLSearchParams(location.search).get('token') || (() => { try { return JSON.parse(localStorage.getItem('ndc_token') || '""'); } catch (e) { return ''; } })();
+let sig = null, ident = null, mem = null, adapter = null;
+function paint() {
+  const g = (sig && sig.gpu) || {};
+  const rows = [
+    ['Looks like', ident ? `${ident.label}` : '…'],
+    ['How sure', ident ? ({ exact: 'one match', narrowed: 'one of these', confirmed: 'confirmed by a person', reported: 'from what the browser reports', unknown: 'no match in the table' }[ident.confidence] || ident.confidence) + (ident.how ? ' · ' + ident.how : '') : ''],
+    ['Chip (from specs)', ident && ident.chip ? ident.chip : '—'],
+    ['Memory', ident && ident.ram_gb ? ident.ram_gb + ' GB' + (ident.confidence === 'reported' ? ' or more (browser’s rounded figure)' : ident.confidence === 'narrowed' ? ' (Apple specs; lowest of the matches)' : ' (Apple specs)') : '—'],
+    ['Screen', sig ? `${sig.w} × ${sig.h} points @${sig.dpr}x` : ''],
+    ['Graphics (browser)', g.webgpu ? [g.vendor, g.architecture, g.device, g.description].filter(Boolean).join(' · ') || 'WebGPU (no name given)' : 'no WebGPU'],
+    ['GPU features', g.features ? g.features.length + ': ' + g.features.join(', ') : '—'],
+    ['GPU timing score', sig && sig.gpu_score ? sig.gpu_score + ' (higher is faster)' : '—'],
+    ['WebGL renderer', sig ? sig.webgl_renderer || '—' : ''],
+    ['Processor cores', sig && sig.cores ? sig.cores : 'not reported'],
+    ['Memory hint', sig && sig.memory_gb ? 'at least ' + sig.memory_gb + ' GB (browser’s rounded figure)' : 'not reported (Safari never says)'],
+    ['Memory test starts at', ident ? ident.prior_mb + ' MB (a careful start; the camp raises it as this device proves itself)' : ''],
+    ['Memory held', mem ? `${mem.tested_mb} MB of ${mem.ceiling_mb} (${mem.stop})` : 'not tested yet'],
+  ];
+  $('#facts').innerHTML = rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('');
+  $('#raw').textContent = JSON.stringify({ sig, ident, mem }, null, 1);
+}
+async function look() {
+  try {
+    adapter = navigator.gpu ? await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) : null;
+    sig = await collectSignature(adapter);
+    if (adapter) {
+      const dev = await adapter.requestDevice();
+      try { sig.gpu_score = await gpuScore(dev); } finally { dev.destroy(); }
+    }
+    const r = await fetch('/device/identify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sig) });
+    ident = await r.json();
+    $('#ph1').textContent = ident.confidence === 'exact' || ident.confidence === 'confirmed' ? `This is ${/^[AEIOU]/.test(ident.label) ? 'an' : 'a'} ${ident.label}.`
+      : ident.confidence === 'narrowed' ? `This is one of: ${ident.label}.` : `This looks like: ${ident.label}.`;
+    $('#pp').textContent = ident.confidence === 'narrowed' ? 'Same screen, different insides. Tell me which one below and I’ll remember.' :
+      ident.confidence === 'reported' ? 'I don’t look up Android phones or computers; this is what your browser says about itself.' : 'If that’s wrong, tell me below.';
+    $('#pfox').src = '/static/fox/' + (ident.confidence === 'unknown' ? 'surprised' : 'clever') + '.webp'; $('#pfox').className = 'fox anim-idle';
+    if (ident.confidence === 'exact' || ident.confidence === 'confirmed') $('#model').value = ident.label;
+    $('#memnote').textContent = `Reserves graphics memory in 64 MB steps up to ${ident.prior_mb} MB (a careful first step for this device), then frees it.`;
+  } catch (e) { $('#ph1').textContent = 'I couldn’t read this device: ' + e.message; }
+  paint();
+}
+$('#memtest').onclick = async () => {
+  if (!adapter) { $('#memout').textContent = 'No WebGPU here, so there is no graphics memory test.'; return; }
+  $('#memtest').disabled = true; $('#memout').textContent = 'Testing…';
+  const ad = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });   // an adapter makes one device
+  const dev = await ad.requestDevice({ requiredLimits: { maxBufferSize: ad.limits.maxBufferSize } });
+  try { mem = await memorySpike(dev, ident ? ident.prior_mb : 512, (t) => { $('#memout').textContent = t; }); }
+  catch (e) { $('#memout').textContent = 'Memory test failed: ' + e.message; }
+  finally { dev.destroy(); $('#memtest').disabled = false; }
+  paint();
+};
+$('#saveform').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const model = $('#model').value.trim(); if (!model || !sig) { $('#model').focus(); return; }
+  const r = await fetch('/probe/report', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sig, model, gpu_score: sig.gpu_score, mem, token }) });
+  const j = await r.json();
+  $('#saveout').textContent = r.ok ? `Saved. Next time this kind of device shows up, I’ll know it’s “${model}”.` : (j.error || 'Could not save.');
+  if (r.ok) { ident = j.now; paint(); }
+};
+look();
+</script></body></html>""")

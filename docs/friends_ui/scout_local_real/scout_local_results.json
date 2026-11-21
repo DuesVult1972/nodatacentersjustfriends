@@ -1,0 +1,27 @@
+[
+ {
+  "n": "host offers Scout for devices",
+  "ok": true,
+  "d": "{\"available\":true,\"model\":\"Qwen3-0.6B.q4\",\"path_name\":\"Qwen3-0.6B\",\"layers\":28,\"hidden\":1024,\"vocab\":151936,\"heads\":16,\"kv_heads\":8,\"head_dim\":128,\"intermediate\":3072,\"weights_mb\":336,\"need_mb\":713,\"max_ms_per_token\":125,\"max_ctx\":1024,\"eos\":[151645,151643]}"
+ },
+ {
+  "n": "Scout loads on the device",
+  "ok": true,
+  "d": "2747 ms to load"
+ },
+ {
+  "n": "answers with real words",
+  "ok": true,
+  "d": "The colors of the rainbow are: **Red**, **Orange**, and **Yellow**."
+ },
+ {
+  "n": "speed measured",
+  "ok": true,
+  "d": "10.9 ms per word"
+ },
+ {
+  "n": "no console errors",
+  "ok": true,
+  "d": ""
+ }
+]

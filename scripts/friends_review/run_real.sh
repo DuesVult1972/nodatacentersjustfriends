@@ -11,4 +11,4 @@ trap 'kill $H 2>/dev/null' EXIT
 until grep -q waiting_for_workers "$OUT/host.log"; do sleep 1; done
 ( while kill -0 $H 2>/dev/null; do f=$(memory_pressure | awk '/free percentage/{gsub("%","",$NF);print $NF}');
     echo "free=$f% host_rss=$(( $(ps -o rss= -p $H) / 1024 ))MB" > "$OUT/mem.txt"; [ "$f" -lt 35 ] && kill -9 $H; sleep 1; done ) &
-node scripts/friends_review/e2e_real.mjs "$OUT" | tee "$OUT/e2e_out.txt" | grep -E "^FAIL|passed|CREW ANSWER"
+node scripts/friends_review/e2e_real.mjs "$OUT" | tee "$OUT/e2e_out.txt" | grep -E "^FAIL|passed|CREW ANSWER|SCOUT QUESTION"

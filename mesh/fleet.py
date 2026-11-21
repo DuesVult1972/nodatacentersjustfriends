@@ -88,8 +88,10 @@ class DeviceLimits:
         if not crash or time.time() - entry.get("crash_t", 0) >= CRASH_TTL:
             return None
         # one layer below the crash when it is small (phones: 3 crashed, 2 is
-        # right; halving to 1 wasted half the phone), half when it is large
-        step = crash - 1 if crash <= 4 else crash // 2
+        # right; halving to 1 wasted half the phone), half when it is large.
+        # A precise report (2026-11-21: layer-by-layer loading says exactly
+        # which layer failed) is always one below.
+        step = crash - 1 if (crash <= 4 or entry.get("precise")) else crash // 2
         return max(entry.get("ok_layers", 0), step)
 
     def cap(self, dev: str, model: str, layers: int, kind: str | None = None,
@@ -105,15 +107,23 @@ class DeviceLimits:
             same = dict(self.data.get(f"kind:{kind}", {}).get(model, {})) if kind else {}
         mine = self._rule(own)
         if mine is not None:
-            return max(0, min(layers, mine))
-        # Probe up, carefully: a device that has loaded its full allowance in two
-        # sessions with no crash may try one more layer (Safari's real limit
-        # grows with the phone's RAM; 400 MB was measured on 3-4 GB phones).
-        # A crash at the new size sends it straight back (rule above).
+            # a precise report proved everything below the crash, even past the
+            # starting budget (11-21: a climbing device must not fall back to it)
+            if own.get("precise"):
+                return max(0, mine)
+            return max(0, min(max(layers, own.get("ok_layers", 0)), mine))
+        # Climb, carefully (Butch 11-21: no fixed ceiling; newer iPhones and M-chip
+        # iPads are the pool's best assets). Start from the most this device, or
+        # another device of the SAME model, has proven. A device that has loaded
+        # that much cleanly twice is offered a bit more: one layer, or 1/8 more on
+        # big slices. A crash at the new size sends it back to one below the layer
+        # that killed it (rule above), for a day; then it climbs again.
         ok = own.get("ok_layers", 0)
-        if ok >= layers and own.get("clean", 0) >= 2:
-            return ok + 1
-        layers = max(layers, ok)       # never offer less than it has proven it holds
+        sibling_ok = same.get("ok_layers", 0) if use_kind else 0
+        best = max(ok, sibling_ok)
+        if best >= layers and ok >= best and own.get("clean", 0) >= 2:
+            return best + max(1, best // 8)
+        layers = max(layers, best)     # never offer less than it (or its model) has proven
         crash = same.get("crash_layers")
         if use_kind and crash and time.time() - same.get("crash_t", 0) < CRASH_TTL:
             # a sibling died at `crash` layers: stay just below that (not at what
@@ -161,7 +171,9 @@ class DeviceLimits:
             return True
         return False
 
-    def crashed(self, dev: str, model: str, layers: int) -> None:
+    def crashed(self, dev: str, model: str, layers: int, precise: bool = False) -> None:
+        """`layers` failed (the page was killed or stopped while holding that many).
+        precise: the device said exactly which layer, so layers - 1 is proven."""
         if not dev or layers <= 0:
             return
         with self._lock:
@@ -170,6 +182,8 @@ class DeviceLimits:
                 entry = self._entry(key, model)
                 entry["crash_layers"] = min(entry.get("crash_layers", 10 ** 9), layers)
                 entry["crash_t"] = time.time()
+                if precise:
+                    entry["precise"] = True
                 if entry.get("ok_layers", 0) >= layers:  # it was fine before, not now
                     entry["ok_layers"] = layers - 1
             self._save()
@@ -180,54 +194,32 @@ class DeviceLimits:
 # model, but screen size (points, portrait) and pixel density narrow it to a
 # family of models that share a screen.
 
-MODEL_BY_SCREEN = {
-    ("iphone", "320x568@2"): "iPhone SE (1st)",
-    ("iphone", "375x667@2"): "iPhone SE/8",
-    ("iphone", "414x736@3"): "iPhone 8 Plus",
-    ("iphone", "375x812@3"): "iPhone X/XS/11 Pro/mini",
-    ("iphone", "414x896@2"): "iPhone XR/11",
-    ("iphone", "414x896@3"): "iPhone XS Max/11 Pro Max",
-    ("iphone", "390x844@3"): "iPhone 12/13/14",
-    ("iphone", "428x926@3"): "iPhone 12/13 Pro Max/14 Plus",
-    ("iphone", "393x852@3"): "iPhone 14 Pro/15/16",
-    ("iphone", "430x932@3"): "iPhone 15 Plus/Pro Max/16 Plus",
-    ("iphone", "402x874@3"): "iPhone 16 Pro/17",
-    ("iphone", "440x956@3"): "iPhone 16/17 Pro Max",
-    ("ipad", "768x1024@2"): "iPad 5/6/mini",
-    ("ipad", "810x1080@2"): "iPad 7/8/9",
-    ("ipad", "820x1180@2"): "iPad 10/Air",
-    ("ipad", "834x1112@2"): "iPad Air 3/Pro 10.5",
-    ("ipad", "834x1194@2"): "iPad Pro 11",
-    ("ipad", "834x1210@2"): "iPad Pro 11 (M4)",
-    ("ipad", "744x1133@2"): "iPad mini 6/7",
-    ("ipad", "1024x1366@2"): "iPad Pro 12.9",
-    ("ipad", "1032x1376@2"): "iPad Pro 13 (M4)",
-}
-GENERIC = {"iphone": "iPhone", "ipad": "iPad", "mac": "Mac", "android": "Android",
+GENERIC = {"iphone": "iPhone", "ipad": "iPad", "mac": "Mac", "android": "Android phone",
            "pc": "PC", "device": "device"}
 
 
 def model_name(base: str, screen: str, ua: str = "") -> str:
-    """'iPad 7/8/9' for base 'ipad' and screen '810x1080@2'; a name the page was
-    given explicitly (?name=kitchen-ipad) is kept as is."""
+    """A device's name before it is measured. A name the page was given (typed on
+    the device, or ?name=kitchen-ipad) is kept. An iPhone/iPad whose screen
+    matches exactly one model in Apple's specs is called that (mesh/devices.py);
+    anything else gets its plain type ("iPhone", "Android phone"), never a guess."""
     if base not in GENERIC:
         return base
+    from .devices import identify
+
     try:
         w, rest = screen.split("x", 1)
         h, dpr = rest.split("@", 1)
-        key = f"{int(float(w))}x{int(float(h))}@{round(float(dpr))}"
-    except ValueError:
-        key = ""
-    guess = MODEL_BY_SCREEN.get((base, key), GENERIC[base])
-    # iOS 26 (needed for WebGPU) runs on iPhone 11 and later only
-    import re
-
-    m = re.search(r"OS (\d+)_", ua)
-    if m and int(m.group(1)) >= 26:
-        guess = {"iPhone X/XS/11 Pro/mini": "iPhone 11 Pro/12-13 mini",
-                 "iPhone XR/11": "iPhone 11",
-                 "iPhone XS Max/11 Pro Max": "iPhone 11 Pro Max"}.get(guess, guess)
-    return guess
+        sig = {"ua": ua or ("iPhone" if base == "iphone" else ""), "w": float(w), "h": float(h),
+               "dpr": float(dpr), "touch": 5 if base == "ipad" else 0}
+        if base == "ipad" and "iPad" not in sig["ua"] and "Macintosh" not in sig["ua"]:
+            sig["ua"] = "iPad"
+        ident = identify(sig)
+        if base in ("iphone", "ipad") and ident["confidence"] == "exact":
+            return ident["label"]
+    except (ValueError, KeyError):
+        pass
+    return GENERIC[base]
 
 
 # --------------------------------------------------------------------------
@@ -247,6 +239,7 @@ def _peer_class():
             self.last_seen = time.time()
             self.gone = threading.Event()
             self.kind = None
+            self.ident = None          # mesh/devices.py identity from the probe
             self.joined = time.time()
 
         def _lost(self, why: str) -> None:
@@ -386,10 +379,17 @@ class Fleet:
     def _note_crash(self, dev: str, slice_id: str) -> None:
         try:
             model, span = slice_id.rsplit(":", 1)
+            span, _, at = span.partition("@")       # "@layer": which layer was loading
             start, end = (int(v) for v in span.split("-"))
+            at = int(at) if at else None
         except ValueError:
             return
         if model != self.model_id or end <= start:
+            return
+        if at is not None and start <= at < end:
+            self.limits.crashed(dev, model, at - start + 1, precise=True)
+            log("device_crashed_loading", dev=dev, layers=at - start + 1, held=at - start,
+                note=f"killed while loading layer {at}: this device holds {at - start} from now on")
             return
         self.limits.crashed(dev, model, end - start)
         log("device_crashed_loading", dev=dev, layers=end - start,
@@ -424,7 +424,8 @@ class Fleet:
                                   timeout=120, idle=60)
             result = {"ms_per_layer": float(reply["ms_per_layer"]),
                       "budget_mb": float(reply.get("budget_mb", 400)),
-                      "kind": reply.get("kind")}
+                      "kind": reply.get("kind"),
+                      "mem": reply.get("mem"), "ident": reply.get("ident")}
             # --budget KIND=MB applies to the kind the planner sees
             if result["kind"] in self.budgets:
                 result["budget_mb"] = float(self.budgets[result["kind"]])
@@ -456,11 +457,15 @@ class Fleet:
         if todo:
             with ThreadPoolExecutor(max_workers=len(todo)) as pool:
                 list(pool.map(run, todo))
+        from .devices import kind_key
+
         for peer in peers:
             m = self.measured.get(self._key(peer))
             if m:
                 peer.kind = m.get("kind")
-                self.limits.set_kind(peer.dev, peer.kind)
+                peer.ident = m.get("ident")
+                # crash lessons are shared by same kind AND same model only
+                self.limits.set_kind(peer.dev, kind_key(peer.kind, peer.ident))
         return failed
 
     def _max_layers(self, peer, use_kind: bool = True) -> int:
@@ -553,6 +558,20 @@ class Fleet:
             try:
                 self._load(peer, span)
             except Exception as exc:  # noqa: BLE001
+                import re as _re
+
+                part = _re.search(r"partial:(\d+)", str(exc))
+                if part:
+                    # the device stopped itself before trouble and is still here:
+                    # plan again with what it proved (its layers stay saved on it)
+                    held = int(part.group(1))
+                    self.limits.crashed(peer.dev, self.model_id, held + 1, precise=True)
+                    if held:
+                        self.limits.loaded(peer.dev, self.model_id, held)
+                    log("device_partial", name=peer.name, asked=span[1] - span[0], held=held,
+                        why=str(exc).split(":", 3)[-1].strip())
+                    failed.append(peer.name)
+                    return
                 log("worker_failed", name=peer.name, error=f"{type(exc).__name__}: {exc}")
                 failed.append(peer.name)
                 if self.limits.load_failed(peer.dev, self.model_id, span[1] - span[0]):
@@ -784,6 +803,8 @@ class Fleet:
                                 "state": "serving" if i is not None else "standby",
                                 "ms_per_layer": m.get("ms_per_layer"),
                                 "round_trip_ms": m.get("round_trip_ms"),
+                                "model": (m.get("ident") or {}).get("label"),
+                                "memory_mb": (m.get("mem") or {}).get("tested_mb"),
                                 "max_layers": self._max_layers(p) if m else None})
             for i, p in enumerate(self.seats):
                 if p is None or not p.alive:

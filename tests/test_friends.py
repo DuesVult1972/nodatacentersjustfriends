@@ -118,12 +118,56 @@ class PagesTest(unittest.TestCase):
             return e.code, json.loads(e.read())
 
     def test_pages_serve(self):
-        for path, needle in (("/", "What do we want to compute today?"),
-                             ("/worker", "Join the crew"),
+        for path, needle in (("/", "Let me gather some information"),
+                             ("/worker", "Let me gather some information"),   # same app
                              ("/classic", "<html"), ("/worker/classic", "Contribute this device")):
             status, body = self.get(path)
             self.assertEqual(status, 200, path)
             self.assertIn(needle, body, path)
+
+    def test_device_identify_and_confirm(self):
+        import os
+        import tempfile
+        os.environ["QWENMESH_SIGNATURES"] = os.path.join(tempfile.mkdtemp(), "s.jsonl")
+        import importlib
+
+        import mesh.devices
+        importlib.reload(mesh.devices)
+        status, body = self.get("/probe")
+        self.assertEqual(status, 200)
+        self.assertIn("Which device is this really?", body)
+        sig = {"ua": "Mozilla/5.0 (Macintosh)", "touch": 5, "w": 820, "h": 1180, "dpr": 2}
+        _, ident = self.post("/device/identify", sig)
+        self.assertEqual(ident["confidence"], "narrowed")
+        code, out = self.post("/probe/report", {"sig": sig, "model": "iPad Air 11-inch (M2)"})
+        self.assertEqual(code, 400)                          # no invite code: not saved
+        code, out = self.post("/probe/report", {"sig": sig, "model": "iPad Air 11-inch (M2)", "token": "demo"})
+        self.assertEqual((code, out["now"]["confidence"]), (200, "confirmed"))
+
+    def test_plan_quick_vs_crew_sized(self):
+        _, out = self.post("/scout/plan", {"text": "hi there"})
+        self.assertEqual(out["do"], "scout")
+        _, out = self.post("/scout/plan", {"text": "Plan a weekend trip for my family"})
+        self.assertEqual(out["do"], "build")             # host is eligible + crew up
+
+    def test_clarify_asks_then_finishes(self):
+        goal = "Plan a weekend trip for my family"
+        _, q1 = self.post("/scout/clarify", {"goal": goal, "qa": []})
+        self.assertFalse(q1["done"])
+        self.assertEqual((q1["kind"], q1["n"], q1["of"]), ("plan", 1, 3))
+        self.assertTrue(q1["question"].endswith("?") and q1["choices"])
+        qa = [{"label": "Who", "q": q1["question"], "a": "Family of four"}]
+        _, q2 = self.post("/scout/clarify", {"goal": goal, "qa": qa})
+        self.assertEqual(q2["n"], 2)
+        qa += [{"label": "When", "q": q2["question"], "a": "skip"},
+               {"label": "Limits", "q": "budget?", "a": "Under $500"}]
+        _, done = self.post("/scout/clarify", {"goal": goal, "qa": qa, "note": "We live in SC"})
+        self.assertTrue(done["done"])
+        self.assertIn("- Who: Family of four", done["brief"])
+        self.assertNotIn("When", done["brief"])             # skipped answers stay out
+        self.assertIn("About this project: We live in SC", done["brief"])
+        _, early = self.post("/scout/clarify", {"goal": goal, "qa": qa[:1], "stop": True})
+        self.assertTrue(early["done"])                      # "that's enough, build it"
 
     def test_status_counts_are_distinct(self):
         _, body = self.get("/friends/status")
@@ -177,9 +221,18 @@ class PagesTest(unittest.TestCase):
         self.assertTrue(eligibility(self.state, "", "127.0.0.1")[0])
         self.assertFalse(eligibility(self.state, "", "10.0.0.9")[0])               # not in the crew
         self.assertTrue(eligibility(self.state, "demo-dev-1", "10.0.0.9")[0])      # helping, has work
-        ok, why = eligibility(self.state, "demo-dev-4", "10.0.0.9")                # joined, no work yet
+        ok, why = eligibility(self.state, "demo-dev-4", "10.0.0.9")                # joined, standing by, no layers
         self.assertFalse(ok)
-        self.assertIn("first verified work", why)
+        self.assertIn("finishing setup", why)
+        # 11-21: carrying layers counts as contributing, even before any verified work
+        peer = self.state.fleet.peers[0]
+        old_work, peer.forwards_ok = peer.forwards_ok, 0
+        try:
+            ok, why = eligibility(self.state, "demo-dev-1", "10.0.0.9")            # serving layers 0-3, no work yet
+            self.assertTrue(ok)
+            self.assertIn("carrying layers 0–3", why)
+        finally:
+            peer.forwards_ok = old_work
 
     def test_fox_assets(self):
         with urllib.request.urlopen(self.base + "/static/fox/hero.webp") as r:
@@ -200,6 +253,19 @@ class PagesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BuilderTest(unittest.TestCase):
+    def test_kinds_and_parse(self):
+        from mesh.friends import kind_of, parse_question
+        self.assertEqual(kind_of("write an email to my landlord"), "write")
+        self.assertEqual(kind_of("debug this python script"), "code")
+        self.assertEqual(kind_of("compare two phones"), "compare")
+        self.assertEqual(kind_of("tell me about whales in depth"), "other")
+        self.assertEqual(parse_question("QUESTION: How many people are going?\nCHOICES: 2 | 4 | 6"),
+                         ("How many people are going?", ["2", "4", "6"]))
+        self.assertIsNone(parse_question("Sure! Here is a plan for your trip."))
+        self.assertIsNone(parse_question("QUESTION: no question mark here"))
 
 
 class RouteTest(unittest.TestCase):

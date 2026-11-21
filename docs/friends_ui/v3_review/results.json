@@ -1,0 +1,1118 @@
+[
+ {
+  "section": "desktop: first visit without an invite link",
+  "name": "first visit opens the device check",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first visit without an invite link",
+  "name": "Scout explains it needs the invite link",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first visit without an invite link",
+  "name": "no Join button without an invite code",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first visit without an invite link",
+  "name": "section tabs hidden during the check",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first visit without an invite link",
+  "name": "DEMO banner shows on demo data",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first visit without an invite link",
+  "name": "\"Just look around first\" lands on Home",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first visit without an invite link",
+  "name": "Home greeting: gather information",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: first visit without an invite link",
+  "name": "second visit skips the check and opens Home",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "Scout explains: runs on friends, you lend power to use the crew",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "one big \"Contribute my device\" button",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "what it costs is said before anything starts",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "steps stay hidden until you contribute",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "nothing runs before the tap",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "\"Not now\" is a quiet link, not a second button",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "Contribute -> straight to Home, no waiting screen",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "Scout: while I set up your device, tell me what you want to do",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "setup strip with spinning gears under the header",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "strip names each real stage",
+  "ok": true,
+  "detail": "Setting up your device: joining the camp…"
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "a quick question is answered while setup continues",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "...and setup is still going",
+  "ok": true,
+  "detail": "memory"
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "strip counts layers as they are proven",
+  "ok": true,
+  "detail": "Setting up: loading layers, 0 of 6 proven"
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "tapping the strip shows the full checklist",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "identity shown in stage 1",
+  "ok": true,
+  "detail": "✓Identify your device · Mac · Apple M3"
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "stage 3 + 4 show the measured numbers",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "\"Not your device?\" link to the device check",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "gears spin on the checklist too",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "\"Keep going in the background\" goes back",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "the chat is still there",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "Hooray in the corner when online, chat left alone",
+  "ok": true,
+  "detail": "Hooray! You’re online and contributing!"
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "confetti from the corner Scout",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "still in the chat (no jump to Home)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "strip turns green",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "strip goes away by itself",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "header pulse: you're helping",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "engine lines in Details",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "joined remembered",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "the checklist shows all six stages ticked",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "rename inline (no browser pop-up) and saved",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "tabs back",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: contribute my device (DEMO engine)",
+  "name": "a returning device rejoins quietly (no strip, no second hooray)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: device identity, spike test, layer-by-layer",
+  "name": "a computer is described by what it reports (real GPU name)",
+  "ok": true,
+  "detail": "1Identify your device · Mac · Apple M3"
+ },
+ {
+  "section": "desktop: device identity, spike test, layer-by-layer",
+  "name": "all 6 proven, then online",
+  "ok": true,
+  "detail": "✓Identify your device · Mac · Apple M3✓Join the camp✓Speed test · 21.4 ms per layer✓Memory test · 448 MB held✓Load and prove your layers · layers 0–6 · 6 of 6 proven✓Online and contributing"
+ },
+ {
+  "section": "desktop: device identity, spike test, layer-by-layer",
+  "name": "a device near its limit stops itself and says why",
+  "ok": true,
+  "detail": "Stopped before trouble at layer 3 (layer ran 4.6x slower than the first (DEMO)). This device holds 3 layers; the camp is re-planning around that."
+ },
+ {
+  "section": "desktop: device identity, spike test, layer-by-layer",
+  "name": "...and that it holds 3 layers",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: device identity, spike test, layer-by-layer",
+  "name": "said once, not repeated under the steps",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: device identity, spike test, layer-by-layer",
+  "name": "the camp re-plans it at 3 and it finishes",
+  "ok": true,
+  "detail": "✓Identify your device · Mac · Apple M3✓Join the camp✓Speed test · 21.4 ms per layer✓Memory test · 448 MB held✓Load and prove your layers · layers 0–3 · 3 of 3 proven✓Online and contributing"
+ },
+ {
+  "section": "desktop: device identity, spike test, layer-by-layer",
+  "name": "probe page identifies this device",
+  "ok": true,
+  "detail": "This looks like: Mac · Apple M3."
+ },
+ {
+  "section": "desktop: device identity, spike test, layer-by-layer",
+  "name": "GPU timing score measured",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: device identity, spike test, layer-by-layer",
+  "name": "real memory test runs and frees",
+  "ok": true,
+  "detail": "memory test: 4096 MB held (ceiling)"
+ },
+ {
+  "section": "desktop: device identity, spike test, layer-by-layer",
+  "name": "saving teaches the host this device",
+  "ok": true,
+  "detail": "Saved. Next time this kind of device shows up, I’ll know it’s “Review Mac (headless)”."
+ },
+ {
+  "section": "desktop: Scout on this device (automatic)",
+  "name": "the check decides by itself: Scout can run here",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: Scout on this device (automatic)",
+  "name": "Scout says so in the hooray",
+  "ok": true,
+  "detail": "Hooray! You’re online and contributing! I’m loading myself onto this device too."
+ },
+ {
+  "section": "desktop: Scout on this device (automatic)",
+  "name": "Scout loads on the device after the crew slice",
+  "ok": true,
+  "detail": "ready "
+ },
+ {
+  "section": "desktop: Scout on this device (automatic)",
+  "name": "quick question answered on this device",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: Scout on this device (automatic)",
+  "name": "labeled \"on this device\"",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: Scout on this device (automatic)",
+  "name": "nothing went to the network Scout",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: Scout on this device (automatic)",
+  "name": "Gear: Scout runs on this device",
+  "ok": true,
+  "detail": "Scout runs on this device (Qwen3-0.6B.q4 (DEMO)), about 60 ms per word. Quick answers never leave it."
+ },
+ {
+  "section": "desktop: Scout on this device (automatic)",
+  "name": "crew-sized still builds a prompt for the crew",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: Scout on this device (automatic)",
+  "name": "a device that can't: Scout stays on the network, says why",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: Scout on this device (automatic)",
+  "name": "Gear explains why",
+  "ok": true,
+  "detail": "Scout uses the network: it needs 700 MB and this device held 448 MB (DEMO)"
+ },
+ {
+  "section": "desktop: home",
+  "name": "suggestion chips",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: home",
+  "name": "tapping a suggestion fills the composer",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: home",
+  "name": "empty recent-chats note",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: home",
+  "name": "Home tab selected",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: home",
+  "name": "empty send does nothing",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: home",
+  "name": "× hides Scout's bubble",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: home",
+  "name": "tapping the corner fox brings a tip",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout answers",
+  "name": "sending from Home opens a new chat",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout answers",
+  "name": "chat titled from the first message",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout answers",
+  "name": "user bubble",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout answers",
+  "name": "Scout answer streams in a word bubble",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout answers",
+  "name": "labeled Scout + model",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout answers",
+  "name": "reason shown when done",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout answers",
+  "name": "\"Ask the crew instead\" offered (host can use the crew)",
+  "ok": true,
+  "detail": "{\"me\":{\"eligible\":true,\"why\":\"this is the host camp\",\"host\":false},\"crew\":true,\"n\":1,\"d\":[\"\"]}"
+ },
+ {
+  "section": "desktop: quick question -> Scout answers",
+  "name": "no crew card for a quick answer",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout answers",
+  "name": "← Home works",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout answers",
+  "name": "the chat is in Recent chats",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout answers",
+  "name": "opening it brings the conversation back",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: quick question -> Scout answers",
+  "name": "browser Back goes to the previous screen",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "+ New opens an empty chat",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "Scout says it is crew-sized and why",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "first time: explains why the queue is worth it",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "question 1 of 3 with choices",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "composer asks for an answer",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "tapped choice becomes your reply",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "choice stays highlighted, others locked",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "question 2 follows",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "typed answers work too",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "Skip is a reply",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "after 3 questions: the brief",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "brief has the goal + answers",
+  "ok": true,
+  "detail": "Plan a weekend trip for my family\n\nDetails from my chat with Scout:\n- Who: Family\n- When: Next Saturday and Sunday"
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "skipped question left out of the brief",
+  "ok": true,
+  "detail": "Plan a weekend trip for my family\n\nDetails from my chat with Scout:\n- Who: Family\n- When: Next Saturday and Sunday"
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "brief is editable",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "typing more adds it to the brief",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "edits survive the update",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "\"The crew has got all it needs to know, be back soon!\"",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "\"Firing up the crew… I'll let you know\"",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "crew card: firing up",
+  "ok": true,
+  "detail": "Firing up the crew!"
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "progress track: Prompt built ✓",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "\"Why the wait?\" explainer",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "Call off + Ping me while it runs",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "brief locked once sent",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "host: a crew job is running",
+  "ok": true,
+  "detail": "{\"light\":{\"queued\":0,\"processing\":0},\"heavy\":{\"queued\":0,\"processing\":1}}"
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "crew answer arrives",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "all four track steps done",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "answer text in the card",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "controls gone when done",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the prompt-builder",
+  "name": "crew got the brief as the prompt",
+  "ok": true,
+  "detail": "Plan a weekend trip for my family\n\nDetails from my chat with Scout:\nWe like hiking.\n- Who: Family\n- When: Next Saturday and Sunday\n- Also: No long drives please"
+ },
+ {
+  "section": "desktop: builder shortcuts",
+  "name": "second time: no long explainer",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: builder shortcuts",
+  "name": "\"That's enough, build it\" goes straight to the brief",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: builder shortcuts",
+  "name": "Start over scraps it",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: builder shortcuts",
+  "name": "after Start over, chat is normal again",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: builder shortcuts",
+  "name": "\"Ask the crew instead\" starts the builder on your question",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: builder shortcuts",
+  "name": "\"ask the crew\" routes to the builder",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: builder shortcuts",
+  "name": "\"just you, Scout\" keeps it with Scout",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "Chats screen",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "all chats listed",
+  "ok": true,
+  "detail": "5"
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "project created",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "project shows it has crew notes",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "+ Chat here opens a chat in the project",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "project notes go into the brief",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "+ New chat inside a project stays in it",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "move a chat into a project",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "rename a chat inline",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "delete asks first (Delete it / Keep), no pop-up",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "Keep cancels",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "Delete it removes the chat",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "rename a project",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "no stale Scout tip from another screen",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "deleting a project explains its chats stay",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: chats + projects",
+  "name": "project gone, its chats kept",
+  "ok": true,
+  "detail": "2"
+ },
+ {
+  "section": "desktop: crew answer while you are elsewhere",
+  "name": "chat list marks the crew working",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: crew answer while you are elsewhere",
+  "name": "toast when the answer lands elsewhere",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: crew answer while you are elsewhere",
+  "name": "toast says tap to open",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: crew answer while you are elsewhere",
+  "name": "tapping the toast opens that chat",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: crew answer while you are elsewhere",
+  "name": "reload mid-answer: the crew job resumes and finishes",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: crew answer while you are elsewhere",
+  "name": "Call off stops the crew job",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: when things go wrong",
+  "name": "failed crew job says so, in the card",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: when things go wrong",
+  "name": "the real error is shown",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: when things go wrong",
+  "name": "Try again resends the same brief and works",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: when things go wrong",
+  "name": "crew offline: Scout says so and answers itself",
+  "ok": true,
+  "detail": "Plan a road trip itineraryThis one’s crew-sized, but the crew isn’t around right now (the crew isn't ready: DEMO: 3 devices serving). I’ll take it myself.Scout · Qwen3-1.7B (DEMO)Scout’s thinking Scout answered: it asks for deeper work (“plan”)Try againAsk the crew instead"
+ },
+ {
+  "section": "desktop: when things go wrong",
+  "name": "Scout model off + quick question: plain explanation",
+  "ok": true,
+  "detail": "hiOoh, this one’s crew-sized (Scout's model is off, so this goes to the crew). Let me help build the prompt for the crew.A couple of quick questions first.Building the prompt · question 1 of 3What will you do with the answer? What's the end goal?SkipThat’s enough, build it"
+ },
+ {
+  "section": "desktop: not yet in the crew (non-host device)",
+  "name": "crew-sized but not contributing: told why + Join button",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: not yet in the crew (non-host device)",
+  "name": "Scout still answers",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: not yet in the crew (non-host device)",
+  "name": "no \"Ask the crew instead\" when you can't use it",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: not yet in the crew (non-host device)",
+  "name": "Gear: you can't use the crew yet + Join",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: not yet in the crew (non-host device)",
+  "name": "Join goes to the device check",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: a brief built while the device is still joining",
+  "name": "crew-sized while joining: the prompt-builder starts (not \"join first\")",
+  "ok": true,
+  "detail": "Plan a weekend trip for my familyOoh, this one’s crew-sized (it asks for deeper work (“plan”)). Let me help build the prompt for the crew.The crew is friends’ devices pooled together, so big jobs wait in line. A sharp prompt means one great answer instead of five tries, so let’s make it count. A cou"
+ },
+ {
+  "section": "desktop: a brief built while the device is still joining",
+  "name": "sent before the device is in: \"waiting for your device to finish joining\"",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: a brief built while the device is still joining",
+  "name": "the track shows \"Your device joins\"",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: a brief built while the device is still joining",
+  "name": "...then it goes by itself and the crew answers",
+  "ok": true,
+  "detail": "The crew figured it out!"
+ },
+ {
+  "section": "desktop: a brief built while the device is still joining",
+  "name": "Gear: carrying layers counts as contributing",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the host Mac with nothing connected",
+  "name": "host sees \"This Mac runs the camp\"",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the host Mac with nothing connected",
+  "name": "honest status: crew not ready, Scout off, 0 friends",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the host Mac with nothing connected",
+  "name": "no DEMO banner on real (empty) data",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: the host Mac with nothing connected",
+  "name": "nothing to answer with: Scout explains",
+  "ok": true,
+  "detail": "hiI can’t answer right now: Scout's own model is off on this host (start it with --light)"
+ },
+ {
+  "section": "desktop: map, gear, settings, keyboard",
+  "name": "map draws camps + table",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: map, gear, settings, keyboard",
+  "name": "privacy: small camps masked",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: map, gear, settings, keyboard",
+  "name": "Gear: this device card (rejoined by itself on reload)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: map, gear, settings, keyboard",
+  "name": "Gear: devices listed",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: map, gear, settings, keyboard",
+  "name": "monochrome theme",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: map, gear, settings, keyboard",
+  "name": "calm mode stops animations",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: map, gear, settings, keyboard",
+  "name": "composer shows a focus ring",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: map, gear, settings, keyboard",
+  "name": "shift+enter = new line, no send",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: map, gear, settings, keyboard",
+  "name": "Enter sends",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: map, gear, settings, keyboard",
+  "name": "reduced motion respected",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "desktop: map, gear, settings, keyboard",
+  "name": "no console errors (desktop)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: device check (touch)",
+  "name": "tap Contribute -> Home with the setup strip",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: device check (touch)",
+  "name": "online by itself, hooray in the corner",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: device check (touch)",
+  "name": "strip does not cover the composer or tabs",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: device check (touch)",
+  "name": "bottom tab bar on phones",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: builder by touch",
+  "name": "question 1 shows",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: builder by touch",
+  "name": "the new question is not hidden behind the composer",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: builder by touch",
+  "name": "corner fox stays out of the way in a chat",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: builder by touch",
+  "name": "brief after 3 taps",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: builder by touch",
+  "name": "crew card after tapping send",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: builder by touch",
+  "name": "crew answer + toast on the phone",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: builder by touch",
+  "name": "toast fits on screen",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: chats + gear by touch",
+  "name": "chats by tab",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: chats + gear by touch",
+  "name": "chat titles get the full row width on phones",
+  "ok": true,
+  "detail": "328"
+ },
+ {
+  "section": "phone: chats + gear by touch",
+  "name": "project by touch",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: chats + gear by touch",
+  "name": "gear by tab",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: chats + gear by touch",
+  "name": "theme by tap",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: chats + gear by touch",
+  "name": "logo = Home",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: chats + gear by touch",
+  "name": "phone: every tapped target at least 32px",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "section": "phone: chats + gear by touch",
+  "name": "no console errors (phone)",
+  "ok": true,
+  "detail": ""
+ }
+]

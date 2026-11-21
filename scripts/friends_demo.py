@@ -23,6 +23,73 @@ WORDS = ("Here is a demo answer, typed out word by word so the page can be seen 
          "doing its thing. No model ran to make it. ").split(" ")
 
 
+# DEMO engine for the device check: the same status lines the real engine prints
+# (mesh/webbk.py), on a timer, every one prefixed so the Details log says DEMO.
+FAKE_ENGINE = r"""
+const L = (say, s, ms) => new Promise((r) => setTimeout(() => { say(s); r(); }, ms));
+// the device check (signature, GPU timing, memory test) is the REAL code: it
+// reads this device and downloads nothing
+export { collectSignature, gpuScore, memorySpike } from '/shader-real.js';
+export async function clearSavedSlices(say) { say('all saved layers removed from this device', 'ok'); }
+// DEMO Scout on the device: "loads" in a few steps, then types canned words
+export async function startLocalScout({ say }) {
+  for (let l = 0; l < 4; l++) await L(say, `scout: layer ${l} proven (${l + 1} of 4)`, 250);
+  let busy = false;
+  return { model: 'Qwen3-0.6B.q4 (DEMO)', get busy() { return busy; }, msPerToken: 60,
+    async generate(messages, maxTokens, onText, stop) {
+      busy = true;
+      try {
+        const words = 'This answer was typed on this device by the DEMO Scout. Nothing left the page.'.split(' ');
+        for (const w of words) { if (stop && stop()) break; await new Promise((r) => setTimeout(r, 40)); onText(w + ' '); }
+        return words.length;
+      } finally { busy = false; }
+    } };
+}
+export function startWorkerPage({ say }) {
+  let name = 'device'; try { name = localStorage.getItem('qm_name') || 'Demo phone'; } catch (e) {}
+  // the device counts as in the pool once its layers are in (like the real host)
+  const seated = () => { try { if (!localStorage.getItem('qm_dev')) localStorage.setItem('qm_dev', 'demo-dev-1'); } catch (e) {} };
+  // ?demo_partial=N: the device stops itself after proving N layers (what a phone
+  // near its limit does), then the camp re-plans it at N
+  const stopAt = +new URLSearchParams(location.search).get('demo_partial') || 0;
+  const load = async (n, saved) => {
+    for (let l = 0; l < n; l++) {
+      if (stopAt && !saved && l === stopAt) {
+        await L(say, `stopped at layer ${l}: layer ran 4.6x slower than the first (DEMO). This device holds ${l} layers`, 500);
+        return false;
+      }
+      if (saved) await L(say, 'using saved layers (66 MB, checksum ok)', 150);
+      else for (let mb = 0; mb <= 66; mb += 33) await L(say, `downloading ${l * 66 + mb}/${n * 66} MB`, 220);
+      await L(say, `layer ${l} proven (${l + 1} of ${n})`, 250);
+    }
+    return true;
+  };
+  (async () => {
+    await L(say, 'connecting as ' + name + ' (DEMO engine, nothing downloads)', 300);
+    await L(say, 'connected to coordinator', 700);
+    await L(say, 'measuring this device for the planner…', 500);
+    await L(say, 'memory test: 256 MB ok (DEMO)', 600);
+    await L(say, 'memory test: 448 MB held (ceiling) (DEMO)', 600);
+    // ?demo_local=1: this device is quick enough to run Scout itself
+    const local = !!new URLSearchParams(location.search).get('demo_local');
+    try { localStorage.setItem('qm_scout_local', JSON.stringify(local ? { ok: true, model: 'Qwen3-0.6B.q4 (DEMO)', need_mb: 300, ms_per_token: 60, t: Date.now() }
+      : { ok: false, why: 'it needs 700 MB and this device held 448 MB (DEMO)', t: Date.now() })); } catch (e) {}
+    await L(say, local ? 'Scout can run on this device (Qwen3-0.6B.q4 (DEMO), about 60 ms per word)' : 'Scout will use the network: it needs 700 MB and this device held 448 MB (DEMO)', 300);
+    await L(say, 'speed: 21.4 ms per layer, memory 448 MB (DEMO)', 300);
+    await L(say, 'assigned "' + name + '" — layers 0:6 (DEMO)', 900);
+    if (!(await load(6, false))) {
+      await L(say, 'assigned "' + name + '" — layers 0:' + stopAt + ' (DEMO, re-planned)', 1500);
+      await load(stopAt, true);
+      seated(); await L(say, 'layers 0:' + stopAt + ' ready on this device', 400);
+    } else { seated(); await L(say, 'layers 0:6 ready on this device', 400); }
+    await L(say, 'screen kept on while this page is open', 300);
+    let n = 1; setInterval(() => say('forward #' + (n++) + ' done in 21.4 ms', 'ok'), 5000);
+  })();
+  return { name, go() {} };
+}
+"""
+
+
 class FakeTok:
     def apply_chat_template(self, msgs, **_kw):
         return "\n".join(m["content"] for m in msgs)
@@ -116,6 +183,8 @@ def main():
     ap.add_argument("--bind", default="127.0.0.1",
                     help="0.0.0.0 lets a page opened by LAN address act as a non-host device")
     ap.add_argument("--empty", action="store_true", help="nothing connected, no models, no DEMO data")
+    ap.add_argument("--tls", action="store_true",
+                    help="HTTPS with the host's self-signed cert: phones only expose WebGPU on secure pages")
     args = ap.parse_args()
     state = make_empty_state() if args.empty else make_state()
     saved = {"coordinator": state.coordinator, "light": state.light}
@@ -138,11 +207,26 @@ def main():
                 self._send(200, json.dumps({"fail": FAIL, "crew": state.coordinator is not None,
                                             "scout": state.light is not None}).encode(), "application/json")
                 return
+            if self.path.split("?")[0] == "/scout/local/info" and not args.empty:
+                self._send(200, json.dumps({"available": True, "model": "Qwen3-0.6B.q4 (DEMO)", "path_name": "Qwen3-0.6B",
+                                            "layers": 4, "need_mb": 300, "max_ms_per_token": 125, "max_ctx": 1024,
+                                            "eos": [151645, 151643], "demo": True}).encode(), "application/json")
+                return
+            if self.path.split("?")[0] == "/shader-real.js":
+                from mesh.host import code_version
+                from mesh.webbk import ENGINE_JS, SHADER
+                body = ("window.SHADER_SRC = " + json.dumps(SHADER) + ";\n"
+                        + f"const CODE_VERSION = {json.dumps(code_version())};\n" + ENGINE_JS)
+                self._send(200, body.encode(), "text/javascript; charset=utf-8")
+                return
+            if self.path.split("?")[0] == "/shader.js" and not args.empty:
+                self._send(200, FAKE_ENGINE.encode(), "text/javascript; charset=utf-8")
+                return
             if self.path.startswith("/demo/seed"):
                 from urllib.parse import parse_qs, urlparse
                 q = parse_qs(urlparse(self.path).query)
                 js = "".join(f"localStorage.setItem({json.dumps(k)}, {json.dumps(q[k][0])});"
-                             for k in ("ndc_conv2", "ndc_theme", "ndc_calm", "ndc_joined") if k in q)
+                             for k in ("ndc_conv2", "ndc_db", "ndc_theme", "ndc_calm", "ndc_joined", "ndc_seen", "ndc_token") if k in q)
                 to = q.get("to", ["/"])[0]
                 w = q.get("frame", [""])[0]      # phone width: Chrome windows can't go below 500 px
                 go = (f"document.body.innerHTML='<iframe src=\"'+{json.dumps(to)}+'\" style=\"border:0;width:{int(w)}px;height:100vh\"></iframe>';"
@@ -153,7 +237,12 @@ def main():
             super().do_GET()
 
     server = ThreadingHTTPServer((args.bind, args.port), Demo)
-    print(f"DEMO friends pages: http://127.0.0.1:{args.port}/  and  /worker", flush=True)
+    if args.tls:
+        from mesh.tlscert import ensure_cert, wrap_server
+        cert, key, _ = ensure_cert()
+        wrap_server(server, cert, key)
+    scheme = "https" if args.tls else "http"
+    print(f"DEMO friends pages: {scheme}://127.0.0.1:{args.port}/  (device check: /probe?token=demo)", flush=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         while True:

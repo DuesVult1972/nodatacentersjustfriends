@@ -90,3 +90,81 @@ class LimitsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LayerByLayerTests(unittest.TestCase):
+    """2026-11-21: devices load one layer at a time and say exactly where they stopped."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        self.lim = DeviceLimits(Path(tempfile.mkdtemp()) / "limits.json")
+        self.fleet = SimpleNamespace(model_id="m.q4", limits=self.lim)
+
+    def test_precise_report_is_one_below_even_when_large(self):
+        self.lim.crashed("d", "m", 9, precise=True)       # killed loading its 9th layer
+        self.assertEqual(self.lim.cap("d", "m", 25), 8)   # not halved to 4
+
+    def test_crash_marker_names_the_layer(self):
+        from mesh.fleet import Fleet
+        Fleet._note_crash(self.fleet, "d", "m.q4:10-16@13")   # killed while loading layer 13
+        self.assertEqual(self.lim.cap("d", "m.q4", 6), 3)     # layers 10, 11, 12 held
+        Fleet._note_crash(self.fleet, "e", "m.q4:10-16")      # old page: no layer named
+        self.assertEqual(self.lim.cap("e", "m.q4", 6), 3)     # so it can only halve
+
+    def test_partial_load_replans_without_dropping_the_device(self):
+        from mesh.fleet import Fleet
+
+        class Peer:
+            name, dev, alive = "ipad", "d", True
+            lost = None
+
+            def _lost(self, why):
+                self.lost = why
+
+        peer = Peer()
+
+        def load(_peer, _span):
+            raise RuntimeError("ipad: partial:4: out of GPU memory")
+
+        self.fleet._load = load
+        failed = Fleet._load_all(self.fleet, [(peer, (0, 6))])
+        self.assertEqual(failed, ["ipad"])
+        self.assertIsNone(peer.lost)                         # still connected: it stopped itself
+        self.assertEqual(self.lim.cap("d", "m.q4", 6), 4)    # planned at what it proved
+
+
+class ClimbTests(unittest.TestCase):
+    """No fixed ceiling (Butch 11-21): devices climb as loads come out clean, and
+    devices of the same model start where their siblings proved."""
+
+    def setUp(self):
+        self.lim = DeviceLimits(Path(tempfile.mkdtemp()) / "limits.json")
+        for d in ("a", "b"):
+            self.lim.set_kind(d, "ios|iPhone 16 Pro")
+
+    def test_climbs_past_the_starting_budget(self):
+        start = 4
+        for _ in range(2):
+            self.lim.loaded("a", "m", start)
+        self.assertEqual(self.lim.cap("a", "m", start), 5)      # clean twice: one more
+        for _ in range(2):
+            self.lim.loaded("a", "m", 5)
+        self.assertEqual(self.lim.cap("a", "m", start), 6)
+        for _ in range(2):
+            self.lim.loaded("a", "m", 16)
+        self.assertEqual(self.lim.cap("a", "m", start), 18)     # big slices climb by 1/8
+
+    def test_sibling_of_same_model_starts_where_it_proved(self):
+        self.lim.loaded("a", "m", 8)
+        self.assertEqual(self.lim.cap("b", "m", 4), 8)
+        other = DeviceLimits(self.lim.path)
+        other.set_kind("c", "ios|iPhone 11")                    # different model: no head start
+        self.assertEqual(other.cap("c", "m", 4), 4)
+
+    def test_crash_while_climbing_goes_one_below(self):
+        for _ in range(2):
+            self.lim.loaded("a", "m", 8)
+        self.assertEqual(self.lim.cap("a", "m", 4), 9)
+        self.lim.crashed("a", "m", 9, precise=True)             # killed loading the 9th layer
+        self.assertEqual(self.lim.cap("a", "m", 4), 8)
+        self.assertEqual(self.lim.cap("b", "m", 4), 8)          # its sibling learned too

@@ -752,6 +752,62 @@ fn moe_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   mc_out[i] = acc;
 }
+
+// ---- Scout on a device (11-21): the model's edges ------------------------
+// embed_q4: row `row` of the int4 token-embedding table -> sc_ex (f32, `cols`).
+// Same packing as every Q4 matrix: a little-endian u32 holds 8 weights in
+// nibble order, stored +8; one f32 scale per 64 weights.
+struct ScEmbedP { row: u32, cols: u32, _e0: u32, _e1: u32 };
+@group(0) @binding(0) var<storage, read> sc_ew: array<u32>;
+@group(0) @binding(1) var<storage, read> sc_es: array<f32>;
+@group(0) @binding(2) var<storage, read_write> sc_ex: array<f32>;
+@group(0) @binding(3) var<uniform> sc_ep: ScEmbedP;
+@compute @workgroup_size(64)
+fn embed_q4(@builtin(global_invocation_id) g: vec3<u32>) {
+  let word = g.x;
+  let wpr = sc_ep.cols / 8u;
+  if (word >= wpr) { return; }
+  let p = sc_ew[sc_ep.row * wpr + word];
+  let sc = sc_es[sc_ep.row * (sc_ep.cols / 64u) + (word * 8u) / 64u];
+  for (var k = 0u; k < 8u; k = k + 1u) {
+    sc_ex[word * 8u + k] = (f32((p >> (4u * k)) & 15u) - 8.0) * sc;
+  }
+}
+// argmax_k: index of the largest of n logits (lowest index on ties, like
+// torch.argmax), so only 4 bytes come back to the page per word.
+struct ScArgP { n: u32, _a0: u32, _a1: u32, _a2: u32 };
+@group(0) @binding(0) var<storage, read> sc_av: array<f32>;
+@group(0) @binding(1) var<storage, read_write> sc_aout: array<u32>;
+@group(0) @binding(2) var<uniform> sc_apm: ScArgP;
+var<workgroup> sc_amax: array<f32, 256>;
+var<workgroup> sc_aidx: array<u32, 256>;
+@compute @workgroup_size(256)
+fn argmax_k(@builtin(local_invocation_id) lid: vec3<u32>) {
+  var best = -3.4e38;
+  var bi = 0u;
+  var i = lid.x;
+  loop {
+    if (i >= sc_apm.n) { break; }
+    let v = sc_av[i];
+    if (v > best) { best = v; bi = i; }
+    i = i + 256u;
+  }
+  sc_amax[lid.x] = best; sc_aidx[lid.x] = bi;
+  workgroupBarrier();
+  var s = 128u;
+  loop {
+    if (s == 0u) { break; }
+    if (lid.x < s) {
+      let o = lid.x + s;
+      if (sc_amax[o] > sc_amax[lid.x] || (sc_amax[o] == sc_amax[lid.x] && sc_aidx[o] < sc_aidx[lid.x])) {
+        sc_amax[lid.x] = sc_amax[o]; sc_aidx[lid.x] = sc_aidx[o];
+      }
+    }
+    workgroupBarrier();
+    s = s / 2u;
+  }
+  if (lid.x == 0u) { sc_aout[0] = sc_aidx[0]; }
+}
 """
 
 ENGINE_JS = r"""
@@ -764,8 +820,12 @@ async function loadLayers(shardUrl, opts = {}) {
   const u = new URL(shardUrl, typeof location !== 'undefined' && location.href ? location.href : 'http://host/');
   const start = +u.searchParams.get('start'), end = +u.searchParams.get('end');
   const base = shardUrl.split('?')[0];
+  // keep every other parameter (e.g. ?model= for Scout's small model): 11-21 the
+  // per-layer URLs dropped it and a device was handed the crew model's slices
+  const extra = new URLSearchParams(u.search); extra.delete('start'); extra.delete('end'); extra.delete('meta');
+  const tail = extra.toString() ? '&' + extra.toString() : '';
   const urls = [];
-  for (let l = start; l < end; l++) urls.push(`${base}?start=${l}&end=${l + 1}`);
+  for (let l = start; l < end; l++) urls.push(`${base}?start=${l}&end=${l + 1}${tail}`);
   const init = opts.signal ? { signal: opts.signal } : undefined;
   const metas = await Promise.all(urls.map((x) => fetch(x + '&meta=1', init).then((r) => {
     if (!r.ok) throw new Error('shard manifest: HTTP ' + r.status);
@@ -774,8 +834,11 @@ async function loadLayers(shardUrl, opts = {}) {
   const total = metas.reduce((a, m) => a + m.bytes, 0);
   let done = 0, merged = null;
   for (let i = 0; i < urls.length; i++) {
+    // one layer at a time: each is proven (opts.onLayerDone) before the next downloads
+    if (opts.onLayerStart) await opts.onLayerStart(start + i);
     const { manifest } = await loadSlice(urls[i], { ...opts, manifest: metas[i],
       onProgress: opts.onProgress ? (got) => opts.onProgress(done + got, total) : null });
+    if (opts.onLayerDone) await opts.onLayerDone(start + i, manifest, i + 1, urls.length);
     done += manifest.bytes;
     merged = merged
       ? { ...merged, end: manifest.end, layers: merged.layers + manifest.layers,
@@ -1152,9 +1215,88 @@ export async function createEngine(shardUrl, opts = {}) {
     }
     gpu.set(t.key, { w: wbuf, s: sbuf, rows: t.rows, cols: t.cols, quant: t.quant });
   };
+  // Prove each layer before the next one downloads (2026-11-21): its upload must
+  // not hit out-of-memory, one of its matrices must run and give finite numbers,
+  // and not be far slower than the first layer (a sign the GPU is swapping).
+  // A layer that fails stops the load: the device reports how many it proved
+  // (partial) instead of being killed a few layers deeper.
+  const sayP = opts.onStatus || (() => {});
+  const startLayer = (() => { const u = new URL(shardUrl, typeof location !== 'undefined' && location.href ? location.href : 'http://host/');
+    return +u.searchParams.get('start'); })();
+  const partial = (layer, why) => {
+    const err = new Error(`partial:${layer - startLayer}:${why}`);
+    err.partial = true; err.proven = layer - startLayer; err.why = why;
+    try { for (const g of gpu.values()) { g.w.destroy(); if (g.s) g.s.destroy(); } device.destroy(); } catch (e) {}
+    return err;
+  };
+  let checkPl = null, baseMs = null;
+  const checkLayer = async (layer) => {
+    const mats = [...gpu.entries()].filter(([k, g]) => k.startsWith(layer + '.') && (g.quant === 'int4' || g.quant === 'int8'))
+      .sort((a, b) => b[1].rows * b[1].cols - a[1].rows * a[1].cols);
+    if (!mats.length) return null;
+    const [key, g] = mats[0];
+    if (!checkPl) {
+      const mod = device.createShaderModule({ code: SHADER_SRC });
+      const ro = { type: 'read-only-storage' };
+      const bgl = device.createBindGroupLayout({ entries: [0, 1, 2].map((b) => ({ binding: b, visibility: GPUShaderStage.COMPUTE, buffer: ro }))
+        .concat([{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+                 { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } }]) });
+      const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+      checkPl = { bgl, q4: device.createComputePipeline({ layout, compute: { module: mod, entryPoint: 'matvec_q4' } }),
+                  i8: device.createComputePipeline({ layout, compute: { module: mod, entryPoint: 'matvec_i8' } }) };
+    }
+    const S = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+    const xin = device.createBuffer({ size: Math.max(16, g.cols * 4), usage: S });
+    const y = device.createBuffer({ size: Math.max(16, g.rows * 4), usage: S | GPUBufferUsage.COPY_SRC });
+    const rd = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const un = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const xv = new Float32Array(g.cols); for (let i = 0; i < g.cols; i++) xv[i] = Math.sin(i * 0.37) * 0.5;
+    device.queue.writeBuffer(xin, 0, xv);
+    device.queue.writeBuffer(un, 0, new Uint32Array([g.rows, g.cols, 0, 0]));
+    const pl = g.quant === 'int4' ? checkPl.q4 : checkPl.i8;
+    const bg = device.createBindGroup({ layout: checkPl.bgl, entries: [
+      { binding: 0, resource: { buffer: g.w } }, { binding: 1, resource: { buffer: g.s } },
+      { binding: 2, resource: { buffer: xin } }, { binding: 3, resource: { buffer: y } }, { binding: 4, resource: { buffer: un } }] });
+    const times = [];
+    let finite = true;
+    for (let r = 0; r < 3; r++) {
+      const t = performance.now(), e = device.createCommandEncoder(), p = e.beginComputePass();
+      p.setPipeline(pl); p.setBindGroup(0, bg); p.dispatchWorkgroups(Math.ceil(g.rows / 4)); p.end();
+      if (r === 2) e.copyBufferToBuffer(y, 0, rd, 0, Math.min(256, g.rows * 4));
+      device.queue.submit([e.finish()]);
+      if (r === 2) {
+        await rd.mapAsync(GPUMapMode.READ);
+        const out = new Float32Array(rd.getMappedRange().slice(0));
+        rd.unmap();
+        finite = out.every((v) => Number.isFinite(v));
+      } else await device.queue.onSubmittedWorkDone();
+      times.push(performance.now() - t);
+    }
+    for (const b of [xin, y, rd, un]) b.destroy();
+    return { key, ms: times.sort((a, b) => a - b)[1], finite };
+  };
   const { manifest } = await loadLayers(shardUrl, { ...opts,
     regionsFor: (m) => m.tensors.map((t) => ({ start: t.weight_offset,
-      end: t.weight_offset + t.nbytes, put: (v) => uploadTensor(t, v) })) });
+      end: t.weight_offset + t.nbytes, put: (v) => uploadTensor(t, v) })),
+    onLayerStart: async (layer) => {
+      device.pushErrorScope('out-of-memory');
+      if (opts.onLayerStart) await opts.onLayerStart(layer);
+    },
+    onLayerDone: async (layer, m, n, total) => {
+      await device.queue.onSubmittedWorkDone();
+      const oom = await device.popErrorScope();
+      if (oom) throw partial(layer, 'out of GPU memory');
+      if (lostInfo.why) throw partial(layer, 'GPU lost: ' + lostInfo.why);
+      let chk = null;
+      try { chk = await checkLayer(layer); } catch (e) { throw partial(layer, 'check failed: ' + e.message); }
+      if (chk && !chk.finite) throw partial(layer, 'wrong numbers from ' + chk.key);
+      if (chk) {
+        if (baseMs === null) baseMs = chk.ms;
+        else if (chk.ms > Math.max(4 * baseMs, baseMs + 8)) throw partial(layer, `layer ran ${(chk.ms / baseMs).toFixed(1)}x slower than the first`);
+      }
+      sayP(`layer ${layer} proven (${n} of ${total})`, 'ok');
+      if (opts.onLayerDone) await opts.onLayerDone(layer, m, n, total);
+    } });
   const say = opts.onStatus || (() => {});
   const module = device.createShaderModule({ code: SHADER_SRC });
   const info = await module.getCompilationInfo();
@@ -1312,7 +1454,10 @@ export async function createEngine(shardUrl, opts = {}) {
     return m;
   };
   const dropKv = (m) => { for (const c of m.values()) { c.k.destroy(); c.v.destroy(); } };
+  device.pushErrorScope('out-of-memory');
   let kv = makeKv();
+  await device.queue.onSubmittedWorkDone();
+  if (await device.popErrorScope()) throw partial(manifest.end - 1, 'no room for the conversation memory (KV cache)');
   kvSets.set('chat', kv);
   function useSession(id) {
     id = id || 'chat';
@@ -1591,6 +1736,43 @@ export async function createEngine(shardUrl, opts = {}) {
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
 
   const timing = { n: 0, encode: 0, wait: 0 };
+  // Scout on a device: the edges (token embeddings, also the output layer since
+  // small Qwen3 models tie them, + final norm), uploaded like any slice.
+  let headT = null;
+  if (opts.headUrl) {
+    const hm = await (await fetch(opts.headUrl + (opts.headUrl.includes('?') ? '&' : '?') + 'meta=1',
+                                  opts.signal ? { signal: opts.signal } : undefined)).json();
+    device.pushErrorScope('out-of-memory');
+    await loadSlice(opts.headUrl, { ...opts, manifest: { ...hm, start: 'head', end: 'head' }, onProgress: opts.onHeadProgress || null,
+      regionsFor: (m) => m.tensors.map((t) => ({ start: t.weight_offset, end: t.weight_offset + t.nbytes, put: (v) => uploadTensor(t, v) })) });
+    await device.queue.onSubmittedWorkDone();
+    if (await device.popErrorScope()) throw partial(manifest.end, 'no room for the input/output layers');
+    const E = gpu.get('embed'), FN = gpu.get('final_norm'), V = hm.vocab;
+    const st = (n) => device.createBuffer({ size: Math.max(16, n * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+    const uni = () => device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const embedPl = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'embed_q4' } });
+    const argPl = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'argmax_k' } });
+    const eu = uni(), normU = uni(), lmU = uni(), argU = uni();
+    const hn = st(H), logits = st(V), idxBuf = st(4);
+    const idxRead = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    writeNorm(normU, H, hm.eps || manifest.eps);
+    device.queue.writeBuffer(lmU, 0, new Uint32Array([V, H, 0, 0]));
+    device.queue.writeBuffer(argU, 0, new Uint32Array([V, 0, 0, 0]));
+    headT = { V, eu, hn, logits, idxBuf, idxRead, embedPl, argPl,
+      embedBG: device.createBindGroup({ layout: embedPl.getBindGroupLayout(0), entries: [
+        { binding: 0, resource: { buffer: E.w } }, { binding: 1, resource: { buffer: E.s } },
+        { binding: 2, resource: { buffer: x } }, { binding: 3, resource: { buffer: eu } }] }),
+      normBG: device.createBindGroup({ layout: pipe.rmsnorm.getBindGroupLayout(0), entries: [
+        { binding: 0, resource: { buffer: x } }, { binding: 1, resource: { buffer: FN.w } },
+        { binding: 2, resource: { buffer: hn } }, { binding: 3, resource: { buffer: normU } }] }),
+      lmBG: device.createBindGroup({ layout: mvBGL, entries: [
+        { binding: 0, resource: { buffer: E.w } }, { binding: 1, resource: { buffer: E.s } },
+        { binding: 2, resource: { buffer: hn } }, { binding: 3, resource: { buffer: logits } },
+        { binding: 4, resource: { buffer: lmU } }] }),
+      argBG: device.createBindGroup({ layout: argPl.getBindGroupLayout(0), entries: [
+        { binding: 0, resource: { buffer: logits } }, { binding: 1, resource: { buffer: idxBuf } },
+        { binding: 2, resource: { buffer: argU } }] }) };
+  }
   return {
     manifest,
     dispose() { warm.on = false; try { device.destroy(); } catch (e) {} },
@@ -1635,6 +1817,41 @@ export async function createEngine(shardUrl, opts = {}) {
     },
     stopWarm() { warm.on = false; },
     get warmPasses() { return warm.passes; },
+    // Scout on a device: one token in (looked up on the GPU), all layers, then
+    // final norm + output layer + argmax; returns the next token id (wantNext).
+    async step(tokenId, startPos, wantNext) {
+      if (!headT) throw new Error('this engine has no input/output layers loaded');
+      if (startPos >= MAX_CTX) throw new Error('context longer than ' + MAX_CTX);
+      position = startPos;
+      device.queue.writeBuffer(headT.eu, 0, new Uint32Array([tokenId, H, 0, 0]));
+      const enc = device.createCommandEncoder();
+      let p = enc.beginComputePass();
+      p.setPipeline(headT.embedPl); p.setBindGroup(0, headT.embedBG); p.dispatchWorkgroups(Math.ceil(H / 8 / 64));
+      p.end();
+      for (let l = manifest.start; l < manifest.end; l++) runLayer(l, enc);
+      if (wantNext) {
+        p = enc.beginComputePass();
+        p.setPipeline(pipe.rmsnorm); p.setBindGroup(0, headT.normBG); p.dispatchWorkgroups(1);
+        p.setPipeline(pipe.matvec_q4); p.setBindGroup(0, headT.lmBG); p.dispatchWorkgroups(Math.ceil(headT.V / 4));
+        p.setPipeline(headT.argPl); p.setBindGroup(0, headT.argBG); p.dispatchWorkgroups(1);
+        p.end();
+        enc.copyBufferToBuffer(headT.idxBuf, 0, headT.idxRead, 0, 4);
+      }
+      device.queue.submit([enc.finish()]);
+      position = startPos + 1;
+      if (!wantNext) return -1;
+      await headT.idxRead.mapAsync(GPUMapMode.READ);
+      try { return new Uint32Array(headT.idxRead.getMappedRange(0, 4).slice(0))[0]; }
+      finally { headT.idxRead.unmap(); }
+    },
+    // parity checks: the logits of the last step that asked for the next token
+    async lastLogits() {
+      const rb = device.createBuffer({ size: headT.V * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const e = device.createCommandEncoder(); e.copyBufferToBuffer(headT.logits, 0, rb, 0, headT.V * 4);
+      device.queue.submit([e.finish()]); await rb.mapAsync(GPUMapMode.READ);
+      const out = new Float32Array(rb.getMappedRange().slice(0)); rb.unmap(); rb.destroy(); return out;
+    },
+    get hasHead() { return !!headT; },
     reset(session) { position = 0; if (session && session !== 'chat') endSession(session); },
     truncate(keep) { position = keep; },
     stats() { return { position, layers: manifest.layers, start: manifest.start,
@@ -1838,13 +2055,125 @@ export async function createEngine(shardUrl, opts = {}) {
 // assigned: times one layer's seven int8 matvecs at this model's sizes on random
 // weights (no download needed) with both kernel variants, and reports the
 // layer budget this device can hold.
-export async function probeDevice(d) {
-  const t0 = performance.now();
-  if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-  if (!adapter) throw new Error('no WebGPU adapter');
-  const device = await adapter.requestDevice();
+// ---------------------------------------------------------------------------
+// Which device is this? (2026-11-21) Everything the page can honestly read; the
+// host matches it against Apple's specs for iPhones/iPads (mesh/devices.py) and
+// describes everything else by what the browser reports. Nothing is guessed here.
+export async function collectSignature(adapter) {
+  const nav = typeof navigator !== 'undefined' ? navigator : {};
+  const scr = typeof screen !== 'undefined' ? screen : {};
+  const sig = { ua: (nav.userAgent || '').slice(0, 200), platform: nav.platform || '',
+    touch: nav.maxTouchPoints || 0, cores: nav.hardwareConcurrency || 0,
+    memory_gb: nav.deviceMemory || 0,            // Chrome/Android only, rounded, capped at 8
+    w: scr.width || 0, h: scr.height || 0, dpr: (typeof devicePixelRatio !== 'undefined' && devicePixelRatio) || 1,
+    avail: [scr.availWidth || 0, scr.availHeight || 0], color: scr.colorDepth || 0 };
+  try {   // the notch / Dynamic Island strip (only non-zero in some display modes)
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;top:0;left:0;width:1px;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);visibility:hidden';
+    document.body.appendChild(probe);
+    const cs = getComputedStyle(probe);
+    sig.safe = [parseFloat(cs.paddingTop) || 0, parseFloat(cs.paddingBottom) || 0];
+    probe.remove();
+  } catch (e) {}
   try {
+    const c = document.createElement('canvas'), gl = c.getContext('webgl');
+    if (gl) {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      sig.webgl_renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+      sig.webgl_vendor = ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
+      sig.max_texture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    }
+  } catch (e) {}
+  try {
+    adapter = adapter || (nav.gpu && await nav.gpu.requestAdapter({ powerPreference: 'high-performance' }));
+    if (adapter) {
+      const info = adapter.info || {};
+      const lim = {};
+      for (const k of ['maxBufferSize', 'maxStorageBufferBindingSize', 'maxComputeWorkgroupStorageSize',
+                       'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxStorageBuffersPerShaderStage',
+                       'maxTextureDimension2D', 'maxBindGroups', 'minSubgroupSize', 'maxSubgroupSize']) {
+        if (adapter.limits && adapter.limits[k] !== undefined) lim[k] = adapter.limits[k];
+      }
+      sig.gpu = { webgpu: true, vendor: info.vendor || '', architecture: info.architecture || '',
+        device: info.device || '', description: info.description || '',
+        features: Array.from(adapter.features || []).sort(), limits: lim };
+    } else sig.gpu = { webgpu: false };
+  } catch (e) { sig.gpu = { webgpu: false, error: String(e.message || e).slice(0, 80) }; }
+  return sig;
+}
+
+// A short, fixed GPU workload: a timing fingerprint of the chip generation
+// (higher = faster). Arbitrary units, calibrated by the host from devices a
+// person has confirmed, never compared to a made-up table.
+export async function gpuScore(device) {
+  const code = `@group(0) @binding(0) var<storage, read_write> o: array<vec4<f32>>;
+    @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+      var a = vec4<f32>(f32(g.x) * 1e-6, 0.1, 0.2, 0.3); var b = vec4<f32>(0.999, 1.0001, 0.9997, 1.0003);
+      for (var i = 0u; i < 2048u; i++) { a = fma(a, b, vec4<f32>(1e-7)); b = fma(b, a, vec4<f32>(-1e-7)); }
+      o[g.x] = a + b; }`;
+  const N = 64 * 1024;
+  const buf = device.createBuffer({ size: N * 16, usage: GPUBufferUsage.STORAGE });
+  const pl = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code }), entryPoint: 'main' } });
+  const bg = device.createBindGroup({ layout: pl.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: buf } }] });
+  const run = async () => {
+    const t = performance.now(), e = device.createCommandEncoder(), p = e.beginComputePass();
+    p.setPipeline(pl); p.setBindGroup(0, bg); p.dispatchWorkgroups(N / 64); p.end();
+    device.queue.submit([e.finish()]); await device.queue.onSubmittedWorkDone();
+    return performance.now() - t;
+  };
+  await run();
+  const ts = [await run(), await run(), await run()].sort((a, b) => a - b);
+  buf.destroy();
+  // 2 fma x 4 lanes x 2 flops x 2048 iterations per thread
+  return +((N * 2048 * 16) / (ts[1] * 1e6)).toFixed(1);      // ~GFLOP/s
+}
+
+// How much GPU memory this page can really hold, before any layers download.
+// Steps up 64 MB at a time to `ceilingMb` (from the device's identity), stops at
+// the first out-of-memory report, frees everything after. iOS can kill a page
+// without any report, so a marker is written before every step: if the page is
+// killed, it reopens knowing the exact size that did it and never tries that
+// size again for a day.
+const SPIKE_STEP_MB = 64;
+export async function memorySpike(device, ceilingMb, say) {
+  say = say || (() => {});
+  let cap = ceilingMb;
+  try {
+    const killed = +localStorage.getItem('qm_spike') || 0;          // killed mid-test last time
+    if (killed) {
+      localStorage.removeItem('qm_spike');
+      localStorage.setItem('qm_spike_cap', JSON.stringify({ mb: killed - 2 * SPIKE_STEP_MB, t: Date.now() }));
+      say('memory test was cut off at ' + killed + ' MB last time; staying below that', 'bad');
+    }
+    const old = JSON.parse(localStorage.getItem('qm_spike_cap') || 'null');
+    if (old && Date.now() - old.t < 24 * 3600e3) cap = Math.min(cap, old.mb);
+  } catch (e) {}
+  const bufs = [];
+  let ok = 0, stop = 'ceiling';
+  const t0 = performance.now();
+  try {
+    while (ok + SPIKE_STEP_MB <= cap) {
+      try { localStorage.setItem('qm_spike', String(ok + SPIKE_STEP_MB)); } catch (e) {}
+      device.pushErrorScope('out-of-memory');
+      const b = device.createBuffer({ size: SPIKE_STEP_MB * 1048576, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const e = device.createCommandEncoder(); e.clearBuffer(b); device.queue.submit([e.finish()]);   // make it real
+      await device.queue.onSubmittedWorkDone();
+      const err = await device.popErrorScope();
+      if (err) { b.destroy(); stop = 'out of memory'; break; }
+      bufs.push(b); ok += SPIKE_STEP_MB;
+      if (ok % 256 === 0) say(`memory test: ${ok} MB ok`, 'muted');
+    }
+  } finally {
+    for (const b of bufs) b.destroy();
+    try { localStorage.removeItem('qm_spike'); } catch (e) {}
+  }
+  say(`memory test: ${ok} MB held (${stop})`, 'ok');
+  return { tested_mb: ok, ceiling_mb: cap, stop, ms: Math.round(performance.now() - t0) };
+}
+
+// Time one layer of a model with dims d on this GPU (ms): the matvecs a layer
+// runs, best kernel each, +12% for norms/rope/attention/adds.
+export async function timeLayerOn(device, d) {
     const module = device.createShaderModule({ code: SHADER_SRC });
     const ro = { type: 'read-only-storage' };
     const bgl = device.createBindGroupLayout({ entries: [
@@ -1894,7 +2223,29 @@ export async function probeDevice(d) {
       total += best;
     }
     // norms, rope, attention, adds: ~12% on top of the matvecs in our profiles
-    const msPerLayer = total * 1.12;
+    for (const b of [w, sc, xin, yout, un]) b.destroy();   // free before the memory test runs
+    return total * 1.12;
+}
+
+export async function probeDevice(d) {
+  const t0 = performance.now();
+  if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) throw new Error('no WebGPU adapter');
+  const lim0 = adapter.limits || {};
+  const device = await adapter.requestDevice({ requiredLimits: { maxBufferSize: lim0.maxBufferSize,
+    maxStorageBufferBindingSize: lim0.maxStorageBufferBindingSize } });
+  try {
+    // who am I (host matches the signature), then a timing fingerprint
+    const sig = await collectSignature(adapter);
+    try { sig.gpu_score = await gpuScore(device); } catch (e) { sig.gpu_score = 0; }
+    let ident = null;
+    try {
+      const r = await fetch('/device/identify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sig) });
+      if (r.ok) ident = await r.json();
+    } catch (e) {}
+    if (d.say) d.say('this looks like: ' + (ident ? ident.label : 'an unknown device'), 'muted');
+    const msPerLayer = await timeLayerOn(device, d);
     const ua = navigator.userAgent || '';
     const ios = /iPhone|iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
     // At the end of a load the slice briefly exists several times over (page
@@ -1905,8 +2256,32 @@ export async function probeDevice(d) {
     // (3 layers) kills the page, both before (11-16) and after (11-17) weights
     // streamed tensor by tensor, so the limit is GPU memory, not page memory.
     // A crash still teaches the host per device (mesh/fleet.py).
-    const budgetMb = d.budget_mb || (ios ? 400 : (d.desktop_budget_mb || 1500));
-    return { ms_per_layer: +msPerLayer.toFixed(2), budget_mb: budgetMb,
+    // 2026-11-21: no fixed per-kind number any more. Test the memory for real,
+    // up to what this device's identity says is sensible, and plan on 80% of
+    // what the GPU accepted (the rest is KV cache, activations, the page).
+    const ceiling = Math.min(d.spike_max_mb || 8192, (ident && ident.prior_mb) || (ios ? 512 : 2048));
+    const mem = await memorySpike(device, ceiling, d.say);
+    // Scout on this device (automatic, 11-21): if it holds Scout's whole small
+    // model with room to spare and runs it fast enough, it will run Scout itself;
+    // that memory is set aside so the crew plan does not count on it.
+    let scoutLocal = null;
+    try {
+      const inf = await (await fetch('/scout/local/info')).json();
+      if (inf.available) {
+        const msL = await timeLayerOn(device, { ...d, hidden: inf.hidden, heads: inf.heads, kv_heads: inf.kv_heads,
+                                                head_dim: inf.head_dim, intermediate: inf.intermediate, bits: 4 });
+        const msTok = Math.round(msL * inf.layers * 1.1);
+        const why = mem.tested_mb < inf.need_mb ? `it needs ${inf.need_mb} MB and this device held ${mem.tested_mb} MB`
+                  : msTok > inf.max_ms_per_token ? `about ${msTok} ms per word here; Scout needs ${inf.max_ms_per_token} or less` : '';
+        scoutLocal = { ok: !why, why, need_mb: inf.need_mb, ms_per_token: msTok, model: inf.model };
+        if (d.say) d.say(scoutLocal.ok ? `Scout can run on this device (${inf.model}, about ${msTok} ms per word)`
+                                       : `Scout will use the network: ${why}`, scoutLocal.ok ? 'ok' : 'muted');
+      }
+    } catch (e) { scoutLocal = null; }
+    try { localStorage.setItem('qm_scout_local', JSON.stringify(scoutLocal ? { ...scoutLocal, t: Date.now() } : { ok: false, why: 'no small model on this camp' })); } catch (e) {}
+    const reserve = scoutLocal && scoutLocal.ok ? scoutLocal.need_mb : 0;
+    const budgetMb = d.budget_mb || Math.max(0, Math.floor(mem.tested_mb * 0.8) - reserve);
+    return { ms_per_layer: +msPerLayer.toFixed(2), budget_mb: budgetMb, mem, ident, sig_key: ident && ident.key, scout_local: scoutLocal,
              kind: ios ? 'ios' : 'desktop', probe_ms: Math.round(performance.now() - t0) };
   } finally {
     device.destroy();
@@ -2376,7 +2751,10 @@ export async function createCpuEngine(shardUrl, opts = {}) {
     }
     return m;
   };
+  device.pushErrorScope('out-of-memory');
   let kv = makeKv();
+  await device.queue.onSubmittedWorkDone();
+  if (await device.popErrorScope()) throw partial(manifest.end - 1, 'no room for the conversation memory (KV cache)');
   kvSets.set('chat', kv);
   function useSession(id) {
     id = id || 'chat';
@@ -2668,6 +3046,52 @@ export async function pruneOldSlices(say) {
     if (removed) say('removed ' + removed + ' saved slice(s) unused for a day', 'muted');
   } catch (e) { /* no Cache API here */ }
 }
+// Scout running on this device (automatic, 11-21): Scout's whole small model +
+// its input/output layers on this GPU, the tokenizer in the page, greedy
+// decoding like Scout on the host. Words never leave the device.
+export async function startLocalScout({ info, say, onProgress, signal }) {
+  say = say || (() => {});
+  const tokMod = await import('/scout/tokenizer.js');
+  const tok = tokMod.makeTokenizer(await (await fetch('/scout/tokenizer.json', signal ? { signal } : undefined)).json());
+  const name = encodeURIComponent(info.path_name);
+  const engine = await createEngine(`/shard?model=${name}&start=0&end=${info.layers}`,
+    { onStatus: (m, c) => say('scout: ' + m, c), onProgress, signal, maxCtx: info.max_ctx, maxSessions: 1,
+      headUrl: `/shard/head?model=${name}` });
+  let busy = false, tokens = 0, ms = 0;
+  return {
+    model: info.model,
+    get busy() { return busy; },
+    get msPerToken() { return tokens ? ms / tokens : null; },
+    // messages: [{role, content}]; onText(delta) as words arrive; stop() -> true to stop
+    async generate(messages, maxTokens, onText, stop) {
+      if (busy) throw new Error('Scout is busy on this device');
+      busy = true;
+      try {
+        let msgs = messages.slice(-12), ids = tok.encode(tokMod.chatPrompt(msgs));
+        while (ids.length > info.max_ctx - maxTokens - 4 && msgs.length > 1) {   // drop the oldest turns
+          msgs = msgs.slice(1); ids = tok.encode(tokMod.chatPrompt(msgs));
+        }
+        if (ids.length > info.max_ctx - maxTokens - 4) ids = ids.slice(-(info.max_ctx - maxTokens - 4));
+        engine.reset();
+        for (let i = 0; i < ids.length - 1; i++) await engine.step(ids[i], i, false);
+        let next = await engine.step(ids[ids.length - 1], ids.length - 1, true);
+        const dec = tok.decoder();
+        let pos = ids.length, n = 0;
+        while (!info.eos.includes(next) && n < maxTokens && !(stop && stop())) {
+          const t = performance.now();
+          const piece = dec(next);
+          if (piece) onText(piece);
+          next = await engine.step(next, pos++, true);
+          ms += performance.now() - t; tokens += 1; n += 1;
+        }
+        return n;
+      } finally { busy = false; }
+    },
+    engine,
+    tokenizer: tok,
+  };
+}
+
 export async function clearSavedSlices(say) {
   try {
     await caches.delete('qwenmesh-shards-v1');
@@ -2896,11 +3320,13 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
         if (header.op === 'probe') {
           say('measuring this device for the planner…', 'muted');
           const be = await pickBackend();
-          const r = be === 'webgpu' ? await probeDevice(header)
+          const r = be === 'webgpu' ? await probeDevice({ ...header, say })
                   : be === 'webgl' ? await probeWebGL(header) : await probeCpu(header);
           // the host can set a memory limit per kind of device (e.g. ios-webgl)
           if (header.budgets && header.budgets[r.kind]) r.budget_mb = header.budgets[r.kind];
-          reportDiag(`probe: ${r.ms_per_layer} ms/layer, budget ${r.budget_mb} MB, ${r.kind}${r.renderer ? ' (' + r.renderer + ')' : ''}, ${r.probe_ms} ms`);
+          reportDiag(`probe: ${r.ms_per_layer} ms/layer, budget ${r.budget_mb} MB, ${r.kind}${r.renderer ? ' (' + r.renderer + ')' : ''}, ${r.probe_ms} ms` +
+                     (r.mem ? `; memory held ${r.mem.tested_mb} of ${r.mem.ceiling_mb} MB (${r.mem.stop})` : '') + (r.ident ? '; ' + r.ident.label : ''));
+          if (r.ms_per_layer) say(`speed: ${r.ms_per_layer} ms per layer` + (r.mem ? `, memory ${r.mem.tested_mb} MB` : ''), 'ok');
           ws.send(encodeFrame({ op: 'probe', ok: true, id: header.id, ...r }, new Uint8Array(0)));
           return;
         }
@@ -2940,12 +3366,24 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus }) {
             engine = await make(
               `${shardUrl}?start=${header.start}&end=${header.end}`,
               { onStatus: say, signal: loadAbort.signal,
+                // the crash marker names the layer being loaded: if the page is
+                // killed, the host learns the exact count it held (layer - start)
+                onLayerStart: (layer) => { try { localStorage.setItem('qm_loading', `${sliceId}@${layer}`); } catch (e) {} },
                 onProgress: (got, total) => {
                   lastGot = got; lastTotal = total;
                   say(`downloading ${(got / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB`);
                 } });
           } catch (e) {
             try { localStorage.removeItem('qm_loading'); } catch (e2) {}   // a load error, not a crash
+            if (e && e.partial) {
+              // stopped on purpose before trouble: tell the host what it holds
+              clearInterval(keepalive);
+              engine = null;
+              say(`stopped at layer ${header.start + e.proven}: ${e.why}. This device holds ${e.proven} layer${e.proven === 1 ? '' : 's'}`, 'bad');
+              ws.send(encodeFrame({ op: 'hello', ok: false, id: header.id, partial: true, proven: e.proven,
+                                    error: `partial:${e.proven}: ${e.why}` }, new Uint8Array(0)));
+              return;
+            }
             throw e;
           } finally {
             clearInterval(keepalive);
