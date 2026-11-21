@@ -179,6 +179,14 @@ try {
   section = 'desktop: home';
   await step('home', async () => {
     check('no suggestion chips (home kept simple)', (await s.ev(`document.querySelectorAll('#homebox .chip').length`)) === 0);
+    check('idle quotes: 20+ documented lines, Gear can turn them off', await s.ev(`QUOTES.length >= 20 && QUOTES.every((q) => q[0] && q[1])`));
+    check('quotes include Jefferson’s tree of liberty and Augustine', await s.ev(`QUOTES.some((q) => /tree of liberty/.test(q[0])) && QUOTES.some((q) => /Augustine/.test(q[1]))`));
+    check('mint is the default background', (await s.ev(`document.documentElement.dataset.bg`)) === 'mint');
+    check('crew card on Home says the crew is ready (demo)', await s.waitFor(`${txt('#crewcard')}.includes('Crew ready')`, 6000), await s.ev(txt('#crewcard')));
+    await s.click('#why-btn');
+    check('why? opens a bubble with the reasons', await s.ev(visible('#why-pop')) && (await s.ev(txt('#why-pop'))).includes('data centers'));
+    await s.click('#homebox');
+    check('a tap elsewhere closes the why bubble', await s.waitFor(`document.getElementById('why-pop').hidden`, 1000));
     check('no yellow keep-screen-on bar in the app', !(await s.ev(`[...document.querySelectorAll('button')].some((b) => /keep this screen on/i.test(b.textContent))`)));
     check('Scout gets only the recent part of a long chat (fits 1,024 tokens)', await s.ev(`(() => {
       const long = 'word '.repeat(900);
@@ -604,6 +612,7 @@ try {
     check('Undo by touch', Object.keys((await DB(s)).chats).length === nP);
     await s.tap('nav.tabs button[data-tab=gear]');
     check('gear by tab', await s.waitFor(`${view} === 'v-gear'`, 2000));
+    await s.tap('#set-quotes'); check('quotes off by tap', (await s.ev(`JSON.parse(localStorage.getItem('ndc_quotes'))`)) === false); await s.tap('#set-quotes');
     await s.tap('#set-theme'); check('theme by tap', (await s.ev(`document.documentElement.dataset.theme`)) === 'mono'); await s.tap('#set-theme');
     await s.shot(SHOTS + '/p09_gear.png');
     await s.tap('nav.tabs button[data-tab=home]');

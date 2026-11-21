@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 import struct
 from pathlib import Path
 
@@ -232,6 +233,27 @@ def shard_paths(cache_dir: Path, model: str, start: int, end: int) -> tuple[Path
     return cache_dir / f"{base}.json", cache_dir / f"{base}.bin"
 
 
+_BUILD_LOCK = threading.Lock()
+
+
+def get_manifest(model_dir: str | Path, start: int, end: int,
+                 cache_dir: str | Path = "shards", bits: int = 8) -> dict:
+    """Just the description of a slice. Devices ask for it before every layer, and
+    one that already saved the layer needs nothing else: answer from the kept
+    .json instead of cutting the layer again (11-21: a 30B reload would re-cut
+    41 layers, ~8 minutes, only to describe them)."""
+    name = Path(model_dir).name + (".q4" if bits == 4 else "")
+    meta, _ = shard_paths(Path(cache_dir), name, start, end)
+    if meta.exists():
+        try:
+            m = json.loads(meta.read_text())
+            if m.get("start") == start and m.get("end") == end and m.get("bits", 8) == bits and m.get("sha256"):
+                return m
+        except (OSError, ValueError):
+            pass
+    return get_shard(model_dir, start, end, cache_dir=cache_dir, bits=bits)[0]
+
+
 def get_shard(model_dir: str | Path, start: int, end: int,
               cache_dir: str | Path = "shards", bits: int = 8) -> tuple[dict, bytes]:
     """Quantise once, reuse afterwards (a 28-layer 0.6B shard takes ~10 s)."""
@@ -248,8 +270,29 @@ def get_shard(model_dir: str | Path, start: int, end: int,
             except OSError:
                 pass
             return manifest, blob_path.read_bytes()
-    manifest, blob = build_shard(model_dir, start, end, bits=bits)
-    _save_bounded(Path(cache_dir), meta, blob_path, manifest, blob)
+    # one cut at a time: cutting a big layer (30B: 128 experts) needs a few GB
+    # of working memory, and many devices asking at once used to cut many in
+    # parallel (11-21: the Mac fell to 20% free and the watchdog stopped the host)
+    with _BUILD_LOCK:
+        # and only with room for it: wait, or tell the device the host is short,
+        # instead of pushing the Mac past the watchdog line
+        from . import memguard
+        try:
+            from .host import _layer_params
+            from .qwen3 import load_config
+            need = int(5 * _layer_params(load_config(model_dir)[0]) * 0.5625 * (end - start))
+            memguard.wait_for(need, f"cutting layers {start}-{end}",
+                              log=lambda e: print(json.dumps(e), flush=True))
+        except memguard.NoRoom:
+            raise
+        except Exception:  # noqa: BLE001 - an estimate must never block serving
+            pass
+        if meta.exists() and blob_path.exists():           # another request just cut it
+            manifest = json.loads(meta.read_text())
+            if manifest.get("start") == start and manifest.get("end") == end and manifest.get("bits", 8) == bits:
+                return manifest, blob_path.read_bytes()
+        manifest, blob = build_shard(model_dir, start, end, bits=bits)
+        _save_bounded(Path(cache_dir), meta, blob_path, manifest, blob)
     return manifest, blob
 
 
@@ -276,11 +319,10 @@ def _save_bounded(cache_dir: Path, meta: Path, blob_path: Path, manifest: dict,
     while bins and total + len(blob) > cap:
         _, size, old = bins.pop(0)
         total -= size
-        for path in (old, old.with_name(old.name[:-4] + ".json")):
-            try:
-                path.unlink()
-            except OSError:
-                pass
+        try:
+            old.unlink()        # the tiny .json stays: a device with a saved copy only needs that
+        except OSError:
+            pass
     try:
         meta.write_text(json.dumps(manifest))
         blob_path.write_bytes(blob)

@@ -100,3 +100,21 @@ class NamingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DiscreteCardTest(unittest.TestCase):
+    """11-21: a named desktop card starts its memory test near its own memory size."""
+
+    def test_big_card_starts_high_laptop_chip_stays_careful(self):
+        from mesh.devices import identify
+        win = {"ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0 Safari/537.36",
+               "platform": "Win32", "memory": 8, "cores": 16}
+        a4500 = identify(dict(win, webgl_renderer="ANGLE (NVIDIA, NVIDIA RTX A4500 (0x00002232) Direct3D11 vs_5_0 ps_5_0, D3D11)"))
+        self.assertEqual(a4500["vram_gb"], 20)
+        self.assertEqual(a4500["prior_mb"], 16384)                 # 80% of 20 GB
+        r4090 = identify(dict(win, webgl_renderer="ANGLE (NVIDIA, NVIDIA GeForce RTX 4090 Direct3D11 vs_5_0 ps_5_0, D3D11)"))
+        self.assertEqual(r4090["prior_mb"], 16384)                 # capped at 16 GB
+        iris = identify(dict(win, webgl_renderer="ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"))
+        self.assertNotIn("vram_gb", iris)
+        self.assertLessEqual(iris["prior_mb"], 4096)
+

@@ -12,6 +12,15 @@
 #   https://*.trycloudflare.com quick tunnel. Cloudflare carries the encrypted
 #   traffic and can see it decrypted either way.
 # - memory watchdog: stops the host if free memory drops below 30%
+# - QWENMESH_LAN=1: devices on the home Wi-Fi can also open https://<this Mac>:8800
+#   (self-signed certificate, the invite code is still required) and fetch layers
+#   at Wi-Fi speed instead of twice through the internet uplink. The tunnel then
+#   talks HTTPS to the host. QWENMESH_MAC_MAX_LAYERS caps the Mac's share of a big
+#   crew model (the rest must come from devices).
+#   30B on the CAD PC + Mac (11-21):
+#     QWENMESH_LAN=1 QWENMESH_MAC_MAX_LAYERS=13 QWENMESH_DEVICE_SCOUT=0 QWENMESH_MAC_MS=2.2 \
+#       bash scripts/go_online.sh models/Qwen3-30B-A3B-2507-AWQ
+#   (the Mac measures its own free memory and may take fewer: mesh/memguard.py)
 set -e
 cd "$(dirname "$0")/.."
 NEW=0; [ "$1" = "--new-invite" ] && { NEW=1; shift; }
@@ -25,16 +34,25 @@ TOKEN=$(cat "$RUN/invite_token")
 # 4-bit crew slices (half the download of 8-bit), the Mac holds its crew layers in 4-bit too
 # (--mac-int8 with --bits 4; without it a 1.7B crew sat in fp32 on the GPU, ~10 GB wired, 11-21)
 # and ~2/3 of the measured 23.7 Mbps uplink
+BIND=127.0.0.1; TLS=""; ORIGIN=http
+[ "${QWENMESH_LAN:-0}" = 1 ] && { BIND=0.0.0.0; TLS="--tls"; ORIGIN=https; }
+EXTRA=""; [ -n "${QWENMESH_MAC_MAX_LAYERS:-}" ] && EXTRA="--mac-max-layers $QWENMESH_MAC_MAX_LAYERS"
 QWENMESH_PUBLIC=1 QWENMESH_UPLOAD_MBPS="${QWENMESH_UPLOAD_MBPS:-16}" PYTHONPATH=. ./.venv/bin/python -u -m mesh.cli host \
-  --model "$CREW" --host 127.0.0.1 --port 8800 --token "$TOKEN" --workers 1 --chat --plan auto --light "$SCOUT" --bits 4 --mac-int8 \
-  > "$RUN/host.log" 2>&1 & H=$!
+  --model "$CREW" --host $BIND --port 8800 --token "$TOKEN" --workers 1 --chat --plan auto --light "$SCOUT" --bits 4 --mac-int8 \
+  $TLS $EXTRA > "$RUN/host.log" 2>&1 & H=$!
 CONF="$RUN/tunnel.yml"
 if [ -f "$CONF" ]; then
   URL="https://$(awk '/hostname:/{print $NF; exit}' "$CONF")"
-  cloudflared tunnel --no-autoupdate --config "$CONF" run > "$RUN/tunnel.log" 2>&1 & T=$!
+  RUNCONF="$CONF"
+  if [ "$ORIGIN" = https ]; then      # host speaks HTTPS (self-signed): same routes, no certificate check on loopback
+    RUNCONF="$RUN/tunnel_tls.yml"
+    sed -e 's#service: http://127.0.0.1:8800#service: https://127.0.0.1:8800\n    originRequest:\n      noTLSVerify: true#' "$CONF" \
+      | awk '{gsub(/\\n/,"\n"); print}' > "$RUNCONF"
+  fi
+  cloudflared tunnel --no-autoupdate --config "$RUNCONF" run > "$RUN/tunnel.log" 2>&1 & T=$!
 else
   URL=""
-  cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8800 > "$RUN/tunnel.log" 2>&1 & T=$!
+  cloudflared tunnel --no-autoupdate --url $ORIGIN://127.0.0.1:8800 ${TLS:+--no-tls-verify} > "$RUN/tunnel.log" 2>&1 & T=$!
 fi
 trap 'kill $H $T 2>/dev/null' EXIT
 ( while kill -0 $H 2>/dev/null; do f=$(memory_pressure | awk '/free percentage/{gsub("%","",$NF);print $NF}');
@@ -50,5 +68,6 @@ else
 fi
 echo "$URL/?token=$TOKEN" > "$RUN/invite_link.txt"
 echo "ONLINE: $URL"
+[ "$ORIGIN" = https ] && echo "HOME WI-FI: https://$(ipconfig getifaddr en0 2>/dev/null || echo '<this Mac>'):8800 (accept the certificate warning once, then the code)"
 echo "INVITE (secret): code in $RUN/invite_token, link in $RUN/invite_link.txt"
 wait $H

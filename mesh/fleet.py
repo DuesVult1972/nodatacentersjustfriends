@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -555,7 +556,8 @@ class Fleet:
             # layers ~2.7x faster (11-18: check 8.9 ms, real 3.25 ms per 14B layer)
             if os.environ.get("QWENMESH_MAC_MS"):
                 ms = float(os.environ["QWENMESH_MAC_MS"])
-            cap = self.mac_max_layers or mac_layer_budget(self.cfg, dtype)
+            fit = mac_layer_budget(self.cfg, dtype)      # measured free memory (mesh/memguard.py)
+            cap = min(self.mac_max_layers, fit) if self.mac_max_layers else fit
             self._mac_cache = (ms, min(cap, self.cfg.layers), dtype)
         return self._mac_cache
 
@@ -697,7 +699,13 @@ class Fleet:
                     return
                 log("worker_failed", name=peer.name, error=f"{type(exc).__name__}: {exc}")
                 failed.append(peer.name)
-                if self.limits.load_failed(peer.dev, model_id, span[1] - span[0]):
+                # the host's own trouble is not the device's limit (11-21: a Cloudflare
+                # timeout while the host cut layers, HTTP 524, was learned as the PC
+                # "crashing" at 35 layers and held it back afterwards)
+                host_side = re.search(r"HTTP 5\d\d|shard manifest|short of memory", str(exc))
+                if host_side:
+                    log("load_failed_host_side", name=peer.name, note="not counted against the device")
+                elif self.limits.load_failed(peer.dev, model_id, span[1] - span[0]):
                     log("device_limit_learned", name=peer.name, layers=span[1] - span[0],
                         note="failed twice at this size: fewer layers from now on")
                 if peer.alive:

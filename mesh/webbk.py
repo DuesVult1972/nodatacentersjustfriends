@@ -827,19 +827,25 @@ async function loadLayers(shardUrl, opts = {}) {
   const urls = [];
   for (let l = start; l < end; l++) urls.push(`${base}?start=${l}&end=${l + 1}${tail}`);
   const init = opts.signal ? { signal: opts.signal } : undefined;
-  const metas = await Promise.all(urls.map((x) => fetch(x + '&meta=1', init).then((r) => {
+  // each layer's description is asked for right before that layer downloads, not
+  // all up front: describing a layer makes the host cut it, and 11-21 asking for all
+  // 35 layers of a 30B at once made the host cut them all in memory together
+  // (the Mac ran out and the request timed out at Cloudflare, HTTP 524)
+  const metaOf = (x) => fetch(x + '&meta=1', init).then((r) => {
     if (!r.ok) throw new Error('shard manifest: HTTP ' + r.status);
     return r.json();
-  })));
-  const total = metas.reduce((a, m) => a + m.bytes, 0);
-  let done = 0, merged = null;
+  });
+  let total = 0, done = 0, merged = null;
   for (let i = 0; i < urls.length; i++) {
     // one layer at a time: each is proven (opts.onLayerDone) before the next downloads
     if (opts.onLayerStart) await opts.onLayerStart(start + i);
-    const { manifest } = await loadSlice(urls[i], { ...opts, manifest: metas[i],
-      onProgress: opts.onProgress ? (got) => opts.onProgress(done + got, total) : null });
+    const meta = await metaOf(urls[i]);
+    if (!total) total = meta.bytes * urls.length;            // estimate, refined as layers arrive
+    const { manifest } = await loadSlice(urls[i], { ...opts, manifest: meta,
+      onProgress: opts.onProgress ? (got) => opts.onProgress(done + got, Math.max(total, done + got)) : null });
     if (opts.onLayerDone) await opts.onLayerDone(start + i, manifest, i + 1, urls.length);
     done += manifest.bytes;
+    total = Math.round(done + (urls.length - i - 1) * (done / (i + 1)));
     merged = merged
       ? { ...merged, end: manifest.end, layers: merged.layers + manifest.layers,
           tensors: merged.tensors.concat(manifest.tensors), bytes: merged.bytes + manifest.bytes }
@@ -1175,7 +1181,7 @@ function q4Pipelines(device, layout) {
 
 export async function createEngine(shardUrl, opts = {}) {
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  const adapter = await gpuAdapter();
   if (!adapter) throw new Error('no WebGPU adapter');
   const adapterInfo = adapter.info || {};
   const features = Array.from(adapter.features || []).sort();
@@ -2091,7 +2097,7 @@ export async function collectSignature(adapter) {
     }
   } catch (e) {}
   try {
-    adapter = adapter || (nav.gpu && await nav.gpu.requestAdapter({ powerPreference: 'high-performance' }));
+    adapter = adapter || (nav.gpu && await gpuAdapter());
     if (adapter) {
       const info = adapter.info || {};
       const lim = {};
@@ -2141,6 +2147,7 @@ export async function gpuScore(device) {
 // killed, it reopens knowing the exact size that did it and never tries that
 // size again for a day.
 const SPIKE_STEP_MB = 64;
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function memorySpike(device, ceilingMb, say) {
   say = say || (() => {});
   let cap = ceilingMb;
@@ -2159,11 +2166,18 @@ export async function memorySpike(device, ceilingMb, say) {
   const t0 = performance.now();
   try {
     while (ok + SPIKE_STEP_MB <= cap) {
+      // a hidden tab gets its GPU work held back: wait until it is visible again
+      if (typeof document !== 'undefined' && document.hidden) {
+        try { localStorage.removeItem('qm_spike'); } catch (e) {}   // waiting is not a crash
+        await new Promise((r) => { const f = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', f); r(); } }; document.addEventListener('visibilitychange', f); });
+      }
       try { localStorage.setItem('qm_spike', String(ok + SPIKE_STEP_MB)); } catch (e) {}
       device.pushErrorScope('out-of-memory');
       const b = device.createBuffer({ size: SPIKE_STEP_MB * 1048576, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const e = device.createCommandEncoder(); e.clearBuffer(b); device.queue.submit([e.finish()]);   // make it real
-      await device.queue.onSubmittedWorkDone();
+      // a step the GPU never confirms ends the test with what was proven
+      const done = await Promise.race([device.queue.onSubmittedWorkDone().then(() => true), sleepMs(15000).then(() => false)]);
+      if (!done) { b.destroy(); stop = 'stalled'; try { device.popErrorScope().catch(() => {}); } catch (e) {} break; }
       const err = await device.popErrorScope();
       if (err) { b.destroy(); stop = 'out of memory'; break; }
       bufs.push(b); ok += SPIKE_STEP_MB;
@@ -2236,7 +2250,7 @@ export async function timeLayerOn(device, d) {
 export async function probeDevice(d) {
   const t0 = performance.now();
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  const adapter = await gpuAdapter();
   if (!adapter) throw new Error('no WebGPU adapter');
   const lim0 = adapter.limits || {};
   const device = await adapter.requestDevice({ requiredLimits: { maxBufferSize: lim0.maxBufferSize,
@@ -2265,7 +2279,7 @@ export async function probeDevice(d) {
     // 2026-11-21: no fixed per-kind number any more. Test the memory for real,
     // up to what this device's identity says is sensible, and plan on 80% of
     // what the GPU accepted (the rest is KV cache, activations, the page).
-    const ceiling = Math.min(d.spike_max_mb || 8192, (ident && ident.prior_mb) || (ios ? 512 : 2048));
+    const ceiling = Math.min(d.spike_max_mb || 16384, (ident && ident.prior_mb) || (ios ? 512 : 2048));   // 16 GB: big desktop cards (mesh/devices.py)
     const mem = await memorySpike(device, ceiling, d.say);
     // Scout on this device (automatic, 11-21): if it holds Scout's whole small
     // model with room to spare and runs it fast enough, it will run Scout itself;
@@ -2286,7 +2300,10 @@ export async function probeDevice(d) {
     } catch (e) { scoutLocal = null; }
     try { localStorage.setItem('qm_scout_local', JSON.stringify(scoutLocal ? { ...scoutLocal, t: Date.now() } : { ok: false, why: 'no small model on this camp' })); } catch (e) {}
     const reserve = scoutLocal && scoutLocal.ok ? scoutLocal.need_mb : 0;
-    const budgetMb = d.budget_mb || Math.max(0, Math.floor(mem.tested_mb * 0.8) - reserve);
+    // a desktop card with a known memory size (mesh/devices.py) has its own memory
+    // beyond what was tested: plan on 90% of the test there, 80% everywhere else
+    const share = ident && ident.vram_gb && mem.tested_mb >= 8192 ? 0.9 : 0.8;
+    const budgetMb = d.budget_mb || Math.max(0, Math.floor(mem.tested_mb * share) - reserve);
     return { ms_per_layer: +msPerLayer.toFixed(2), budget_mb: budgetMb, mem, ident, sig_key: ident && ident.key, scout_local: scoutLocal,
              kind: ios ? 'ios' : 'desktop', probe_ms: Math.round(performance.now() - t0) };
   } finally {
@@ -2301,13 +2318,24 @@ export async function probeDevice(d) {
 // downloaded slice, so the layers are not copied a second time. Slower than the
 // GPU; the planner measures it (probeCpu) and only uses it when it helps, which
 // is mostly when the cluster is short of memory.
+// Some browsers never answer a WebGPU request (11-21: Brave with Shields on read
+// the card's name through WebGL, then hung forever on requestAdapter). Give it
+// 8 s; no answer = no WebGPU, and the WebGL engine takes over.
+const GPU_ASK_MS = 8000;
+function gpuAdapter() {
+  if (typeof navigator === 'undefined' || !navigator.gpu) return Promise.resolve(null);
+  return Promise.race([
+    navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null),
+    new Promise((r) => setTimeout(() => r(null), GPU_ASK_MS)),
+  ]);
+}
 let gpuCheck = null;
 export function hasWebGPU() {
   if (!gpuCheck) {
     gpuCheck = (async () => {
       try {
         if (typeof navigator === 'undefined' || !navigator.gpu) return false;
-        return !!(await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }));
+        return !!(await gpuAdapter());
       } catch (e) { return false; }
     })();
   }

@@ -303,6 +303,34 @@ class ScoutPoolRunnerTest(unittest.TestCase):
         self.assertNotIn("Half an", out["text"])
 
 
+class ProjectMemoryTest(unittest.TestCase):
+    """11-21: a project's notes + memory reach the model as one leading note."""
+
+    def test_leading_project_note_is_kept(self):
+        from mesh.friends import messages_ids
+
+        class Tok:
+            def apply_chat_template(self, msgs, **kw):
+                self.seen = msgs
+                return "x"
+
+            def encode(self, text, **kw):
+                return [1]
+        t = Tok()
+        messages_ids(t, [{"role": "system", "content": "About this project (Meals): vegan, $80/week"},
+                         {"role": "user", "content": "dinner ideas?"}])
+        self.assertEqual(t.seen[0]["role"], "system")
+        self.assertIn("vegan", t.seen[0]["content"])
+        messages_ids(t, [{"role": "user", "content": "hi"}, {"role": "system", "content": "sneaky"}])
+        self.assertEqual([m["role"] for m in t.seen], ["user"])         # only a LEADING note counts
+
+    def test_brief_carries_project_memory(self):
+        from mesh.friends import build_brief
+        b = build_brief("Plan dinners", [], "About this project (Meals): vegan\nWhat we have worked out in this project so far:\n- no nuts")
+        self.assertIn("no nuts", b)
+        self.assertEqual(b.count("About this project"), 1)
+
+
 class BuilderTest(unittest.TestCase):
     def test_kinds_and_parse(self):
         from mesh.friends import kind_of, parse_question

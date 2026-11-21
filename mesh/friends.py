@@ -111,6 +111,9 @@ class LightModel:
 def messages_ids(tokenizer, messages: list) -> list[int]:
     msgs = [{"role": m["role"], "content": str(m["content"])[:8000]}
             for m in messages[-HISTORY:] if m.get("role") in ("user", "assistant")]
+    # one leading "about this project" note (project memory, 11-21) is kept
+    if messages and messages[0].get("role") == "system":
+        msgs = [{"role": "system", "content": str(messages[0]["content"])[:2000]}] + msgs
     text = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True,
                                          enable_thinking=False)
     return tokenizer.encode(text, add_special_tokens=False)
@@ -201,7 +204,8 @@ def _peers(state) -> list[dict]:
         for d in summary:
             p = peers.get(d.get("name"))
             out.append(dict(d, dev=getattr(p, "dev", "") if p else "",
-                            work=getattr(p, "forwards_ok", 0) if p else 0))
+                            work=getattr(p, "forwards_ok", 0) if p else 0,
+                            progress=getattr(p, "load_progress", None) if p else None))
     elif state.pipeline is not None:
         for st in state.pipeline.stages:
             if st.name in ("mac", "light"):
@@ -274,7 +278,7 @@ def friends_status(state, dev: str = "", client: str = "") -> dict:
         "regions": regions, "gear": gear,
         "host_layers": (state.fleet.summary().get("mac_layers") if state.fleet is not None
                         else None),
-        "crew": {"available": ok_h, "why": why_h, "model": name_h, "preview": True},
+        "crew": dict({"available": ok_h, "why": why_h, "model": name_h, "preview": True}, **_crew_loading(state, peers, ok_h)),
         "scout": {"available": ok_l, "why": why_l, "model": name_l,
                   "state": lm.state if lm else "off",
                   "where": ("pool" if getattr(state, "scout_pool", None) is not None else "host" if ok_l else "off"),
@@ -306,6 +310,29 @@ def _code_version() -> str:
         except Exception:  # noqa: BLE001
             return ""
     return _CODE[0]
+
+
+def _crew_loading(state, peers, ready) -> dict:
+    """How far the crew is from ready, for the app's Home card (11-21): each
+    loading device's share of its layer download, and a time estimate from how
+    fast the bytes have been moving."""
+    if ready:
+        return {}
+    now, rows = time.time(), []
+    for p in peers:
+        pr = p.get("progress") or {}
+        if not pr.get("total") or now - pr.get("t", 0) > 30:      # stale: not loading now
+            continue
+        got, total = pr["got"], pr["total"]
+        rate = (got - pr.get("got0", got)) / max(1e-3, pr.get("t", now) - pr.get("t0", now))
+        eta = int((total - got) / rate) if rate > 1e4 else None
+        rows.append({"name": p.get("name"), "pct": round(100 * got / total), "eta_s": eta,
+                     "mb": round(got / 1e6), "of_mb": round(total / 1e6)})
+    if not rows:
+        return {"loading": None}
+    etas = [r["eta_s"] for r in rows if r["eta_s"] is not None]
+    return {"loading": {"devices": rows, "pct": round(sum(r["pct"] for r in rows) / len(rows)),
+                        "eta_s": max(etas) if etas else None}}
 
 
 def _json(handler, status: int, obj) -> None:
@@ -479,7 +506,7 @@ def handle_post(handler, state, route_path: str) -> bool:
                                joining=handler.headers.get("X-NDC-Joining") == "1")
             else:
                 qa = [x for x in (body.get("qa") or []) if isinstance(x, dict)][:MAX_QUESTIONS]
-                out = clarify(state, str(body.get("goal", ""))[:4000], qa, str(body.get("note", ""))[:600],
+                out = clarify(state, str(body.get("goal", ""))[:4000], qa, str(body.get("note", ""))[:1600],
                               bool(body.get("stop")))
         except (ValueError, json.JSONDecodeError) as exc:
             _json(handler, 400, {"error": str(exc)})
@@ -596,7 +623,7 @@ def build_brief(goal: str, qa: list[dict], note: str = "") -> str:
         lines += ["", "Details from my chat with Scout:"]
         lines += [f"- {x.get('label') or x.get('q')}: {str(x['a']).strip()}" for x in got]
     if note.strip():
-        lines += ["", "About this project: " + note.strip()[:600]]
+        lines += ["", note.strip()[:1600] if note.strip().startswith("About this project") else "About this project: " + note.strip()[:1600]]
     return "\n".join(lines)
 
 

@@ -119,6 +119,30 @@ DEFAULT_TEST_MB = 2048           # a computer that reports no memory: test this 
 DEFAULT_IOS_TEST_MB = 512        # an iPhone/iPad we could not identify
 MAX_TEST_MB = 8192               # never test past this, on anything
 MAX_OTHER_TEST_MB = 4096         # computers/Android: proving 4 GB covers any slice we hand out
+# Big graphics cards (11-21, Butch's RTX A4500 tested only 4 GB of its 20): a card
+# the browser names has a fixed memory size, so the test may start much higher.
+# 80% of the card's memory, at most 16 GB; the rest is the desktop, the browser
+# and other apps (the test still proves it step by step before anything loads). (GB; where a name ships in two sizes, the smaller one.)
+DISCRETE_SHARE = 0.80
+MAX_DISCRETE_TEST_MB = 16384
+DISCRETE_VRAM = (
+    (r"RTX A6000|RTX 6000 Ada", 48), (r"RTX A5500", 24), (r"RTX A5000|RTX 5000 Ada", 24),
+    (r"RTX A4500|RTX 4500 Ada", 20), (r"RTX A4000|RTX 4000 Ada", 16), (r"RTX A2000", 6),
+    (r"RTX 5090", 32), (r"RTX 5080|RTX 5070 Ti|RTX 5060 Ti", 16), (r"RTX 5070", 12),
+    (r"RTX 4090|RTX 3090", 24), (r"RTX 4080", 16), (r"RTX 4070 Ti SUPER", 16),
+    (r"RTX 4070|RTX 3080 Ti", 12), (r"RTX 3080", 10), (r"RTX 4060 Ti|RTX 3070|RTX 3060 Ti|RTX 2080", 8),
+    (r"RTX 3060", 8), (r"RTX 4060", 8), (r"Quadro RTX 8000", 48), (r"Quadro RTX 6000", 24),
+    (r"Quadro RTX 5000", 16), (r"Quadro RTX 4000", 8),
+    (r"Radeon RX 7900 XTX", 24), (r"Radeon RX 7900", 20), (r"Radeon RX 6900|Radeon RX 6800|Radeon RX 7800", 16),
+    (r"Radeon RX 7700|Radeon RX 6700", 10), (r"Radeon PRO W7900", 48), (r"Radeon PRO W7800", 32),
+)
+
+
+def discrete_vram_gb(gpu_name: str):
+    for pat, gb in DISCRETE_VRAM:
+        if re.search(pat, gpu_name or "", re.I):
+            return gb
+    return None
 
 CONFIRMED = Path(os.environ.get("QWENMESH_SIGNATURES")
                  or Path.home() / ".qwenmesh" / "device_signatures.jsonl")
@@ -241,6 +265,12 @@ def identify(sig: dict) -> dict:
     """{label, platform, candidates, chip, ram_gb, confidence, prior_mb, how, key}."""
     out = _identify(sig)
     out["key"] = signature_key(sig)
+    if out.get("platform") not in ("iphone", "ipad"):
+        vram = discrete_vram_gb(reported_gpu(sig))
+        if vram:
+            out["vram_gb"] = vram
+            out["prior_mb"] = max(out.get("prior_mb") or 0, int(min(MAX_DISCRETE_TEST_MB, vram * 1024 * DISCRETE_SHARE)))
+            out.setdefault("facts", []).append(f"graphics card with {vram} GB of its own memory")
     return out
 
 

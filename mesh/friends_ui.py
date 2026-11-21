@@ -37,6 +37,25 @@ html, body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5
 html { overflow-x: hidden; }   /* not on body: that breaks the sticky header */
 body { min-height: 100vh; background-image: radial-gradient(rgba(120, 80, 20, .06) 1px, transparent 1px); background-size: 6px 6px; }
 [data-theme="mono"] body { background-image: none; }
+/* background choices (Gear): only the page + card colours change */
+html[data-theme="frontier"][data-bg="sage"]  { --cream: #e4efdc; --paper: #f5f9f0; --muted: #4c5a46; }
+html[data-theme="frontier"][data-bg="mint"]  { --cream: #dcf2e8; --paper: #f2fbf6; --muted: #445a50; }
+html[data-theme="frontier"][data-bg="sky"]   { --cream: #e0eef7; --paper: #f4f9fd; --muted: #46525c; }
+html[data-theme="frontier"][data-bg="fog"]   { --cream: #ebede7; --paper: #f8f9f5; --muted: #50544b; }
+html[data-theme="frontier"][data-bg="sage"] body, html[data-theme="frontier"][data-bg="mint"] body,
+html[data-theme="frontier"][data-bg="sky"] body, html[data-theme="frontier"][data-bg="fog"] body {
+  background-image: radial-gradient(rgba(30, 60, 40, .06) 1px, transparent 1px); }
+/* "why" next to the name, and its bubble */
+.why-btn { font: 800 12px/1 var(--sans); border: 2px solid var(--ink); background: var(--white); border-radius: 999px;
+  padding: 5px 9px; cursor: pointer; box-shadow: 2px 2px 0 var(--ink); }
+#why-pop { position: fixed; z-index: 12; left: 12px; right: 12px; max-width: 460px; background: var(--card);
+  border: var(--bw) solid var(--ink); border-radius: var(--r); box-shadow: var(--pop); padding: 16px 18px 14px; }
+#why-pop[hidden] { display: none; }
+#why-pop h3 { font-family: var(--display); margin: 0 0 8px; font-size: 20px; }
+#why-pop ul { margin: 0; padding-left: 20px; } #why-pop li { margin: 6px 0; }
+#why-pop .x { position: absolute; top: 8px; right: 10px; background: none; border: 0; font-size: 22px; cursor: pointer; }
+#why-pop::before { content: ""; position: absolute; top: -14px; left: 70px; border: 12px solid transparent; border-top: 0;
+  border-bottom: 14px solid var(--ink); }
 button, a.btn, select, input, textarea { font: inherit; color: inherit; }
 button, a.btn { cursor: pointer; }
 :focus-visible { outline: 3px solid var(--sky); outline-offset: 2px; }
@@ -124,6 +143,10 @@ html.calm *, html.calm *::before, html.calm *::after { animation: none !importan
 .chip.picked { background: var(--mustard); }
 .chip:disabled { opacity: .55; cursor: default; }
 .chip:disabled.picked { opacity: 1; }
+#crewcard { margin: 6px 0 4px; padding: 10px 14px; border: var(--bw) solid var(--ink); border-radius: 14px; background: var(--card); }
+#crewcard.ok { border-color: var(--ok); } #crewcard b { margin-right: 6px; } #crewcard .note { display: inline; }
+#crewcard .bar { height: 10px; border: 2px solid var(--ink); border-radius: 999px; overflow: hidden; margin: 8px 0 4px; background: var(--white); }
+#crewcard .bar i { display: block; height: 100%; background: var(--accent); transition: width .6s ease; }
 h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center; gap: 8px; }
 .list { display: flex; flex-direction: column; gap: 8px; }
 .item { display: flex; align-items: center; gap: 10px; background: var(--card); border: var(--bw) solid var(--ink);
@@ -143,6 +166,9 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .item .more { background: none; border: 0; font-size: 22px; line-height: 1; padding: 6px 10px; cursor: pointer; color: var(--muted); border-radius: 10px; }
 .item .more:hover, .item .more:focus-visible { background: rgba(32,32,32,.08); }
 .item.swipe .open { flex-basis: auto; }
+.memlist { margin: 4px 0 10px; } .memlist .note { margin: 2px 0 6px; }
+.memrow { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; border-top: 1px dashed rgba(32,32,32,.25); }
+.memrow span { flex: 1; } .memrow .link { flex: none; }
 .movebox { padding: 4px 0; width: 100%; } .movebox .chips { margin: 8px 0 0; }
 #undo { position: fixed; left: 50%; transform: translateX(-50%); z-index: 9; display: flex; gap: 16px; align-items: center;
   background: var(--ink); color: #fff; border-radius: 999px; padding: 6px 8px 6px 18px; box-shadow: var(--pop);
@@ -311,10 +337,21 @@ async function post(url, body) {
 function applyLook() {
   document.documentElement.dataset.theme = store.get('ndc_theme', 'frontier');
   document.documentElement.classList.toggle('calm', !!store.get('ndc_calm', false));
+  document.documentElement.dataset.bg = store.get('ndc_bg', 'mint');
+  for (const b of document.querySelectorAll('#bg-pick button')) b.setAttribute('aria-pressed', String(b.dataset.bg === store.get('ndc_bg', 'mint')));
   const t = $('#set-theme'); if (t) t.textContent = store.get('ndc_theme', 'frontier') === 'frontier' ? 'Switch to monochrome' : 'Switch to full color';
   const m = $('#set-motion'); if (m) m.textContent = store.get('ndc_calm', false) ? 'Turn animations on' : 'Calm mode (no animations)';
+  const q = $('#set-quotes'); if (q) q.textContent = store.get('ndc_quotes', true) ? 'Turn off Scout’s idle quotes' : 'Turn on Scout’s idle quotes';
 }
 window.toggleTheme = () => { store.set('ndc_theme', store.get('ndc_theme', 'frontier') === 'frontier' ? 'mono' : 'frontier'); applyLook(); };
+window.toggleWhy = (on) => {
+  const p = $('#why-pop'), b = $('#why-btn'); const show = on === undefined ? p.hidden : on;
+  p.style.top = (document.querySelector('header.top').getBoundingClientRect().bottom + 12) + 'px';
+  p.hidden = !show; b.setAttribute('aria-expanded', String(show));
+};
+document.addEventListener('pointerdown', (e) => { const p = $('#why-pop'); if (p && !p.hidden && !e.target.closest('#why-pop, #why-btn')) toggleWhy(false); }, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { const p = $('#why-pop'); if (p && !p.hidden) toggleWhy(false); } });
+window.setBg = (b) => { store.set('ndc_bg', b); applyLook(); };
 window.toggleCalm = () => { store.set('ndc_calm', !store.get('ndc_calm', false)); applyLook(); };
 applyLook();
 // ---- saved chats + projects (this device only) ------------------------------
@@ -344,9 +381,45 @@ async function refresh() {
   catch (e) { ST = null; }
   paintPulse();
   if (ST && ST.demo) document.querySelectorAll('.demo').forEach((d) => { d.style.display = 'block'; });
-  paintMap(); paintGear(); if (VIEW === 'welcome') paintWelcome();
+  paintMap(); paintGear(); paintCrew(); if (VIEW === 'welcome') paintWelcome();
 }
 setInterval(refresh, 4000);
+// Home: is the crew ready, and if not, how far along (11-21: Home said nothing
+// while the 30B loaded onto a PC for minutes)
+// The big Scout on Home (new art 11-21, three frames from Butch): blinks every few
+// seconds, raises his hat when you arrive and now and then. Calm mode: still.
+const HERO = ['/static/fox/hero_1.webp', '/static/fox/hero_2.webp', '/static/fox/hero_3.webp'];
+for (const u of HERO) { const i = new Image(); i.src = u; }      // no flicker on the first swap
+function heroFrame(n, ms) {
+  const f = $('#hero-fox'); if (!f || document.documentElement.classList.contains('calm')) return;
+  f.src = HERO[n]; clearTimeout(heroFrame.h); heroFrame.h = setTimeout(() => { f.src = HERO[0]; }, ms);
+}
+(function heroLife() {
+  setTimeout(() => {
+    if (VIEW === 'home' && !document.hidden) { if (Math.random() < 0.18) heroFrame(2, 1100); else heroFrame(1, 160); }
+    heroLife();
+  }, 3200 + Math.random() * 3800);
+})();
+function crewName(m) { return (m || '').replace(/-2507|-AWQ|-Instruct/g, '').replace('Qwen3-', 'Qwen3 '); }
+function paintCrew() {
+  const box = $('#crewcard'); if (!box) return;
+  const c = ST && ST.crew; if (!c) { box.hidden = true; return; }
+  box.hidden = false;
+  let html;
+  if (c.available) {
+    html = `<b>✓ Crew ready</b> <span class="note">${esc(crewName(c.model))} on friends’ devices</span>`;
+  } else if (c.loading) {
+    const L = c.loading, eta = L.eta_s == null ? '' : L.eta_s > 90 ? ` · about ${Math.round(L.eta_s / 60)} min left` : ' · almost there';
+    const who = L.devices.map((d) => `${esc(d.name)} ${d.pct}%`).join(', ');
+    html = `<b>The crew is getting ready</b> <span class="note">${esc(crewName(c.model))} is loading onto friends’ devices: ${who}${eta}</span>
+      <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${L.pct}" aria-label="Crew loading"><i style="width:${L.pct}%"></i></div>
+      <span class="note">The first load takes a while. Go brew some coffee, dust off the Bible and ponder why we don’t tar and feather politicians anymore. Devices keep their layers, so later loads are much faster. Scout can still answer quick questions meanwhile.</span>`;
+  } else {
+    html = `<b>The crew isn’t ready yet</b> <span class="note">${esc(c.why || 'waiting for friends’ devices')}. Scout can still answer quick questions.</span>`;
+  }
+  if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; }
+  box.className = 'crewcard ' + (c.available ? 'ok' : 'wait');
+}
 function paintPulse() {
   const c = ST && ST.counts, p = $('#pulse'); if (!p) return;
   const html = c ? `<i class="${c.online ? 'on' : ''}"></i>${c.online} friend${c.online === 1 ? '' : 's'}${isOnline() ? '<span class="long"> · you’re helping</span>' : ''}` : '<i></i>offline';
@@ -371,6 +444,49 @@ const TIPS = [
   'The crew is friends’ devices pooled together. No data center anywhere.',
   'Your chats live on this device only. Projects keep related chats together.',
 ];
+// Idle quotes (Butch 11-21): while nobody is doing anything, Scout in the corner
+// shares a line on liberty and authority. Only quotes whose wording and author
+// are well documented (famous misattributions are left out on purpose).
+const QUOTES = [
+  ['Society in every state is a blessing, but government even in its best state is but a necessary evil.', 'Thomas Paine, Common Sense (1776)'],
+  ['I hold it that a little rebellion now and then is a good thing.', 'Thomas Jefferson, letter to James Madison (1787)'],
+  ['The tree of liberty must be refreshed from time to time with the blood of patriots and tyrants.', 'Thomas Jefferson, letter to William Stephens Smith (1787)'],
+  ['Whenever any Form of Government becomes destructive of these ends, it is the Right of the People to alter or to abolish it.', 'Declaration of Independence (1776)'],
+  ['Those who would give up essential Liberty, to purchase a little temporary Safety, deserve neither Liberty nor Safety.', 'Benjamin Franklin (1755)'],
+  ['I heartily accept the motto, “That government is best which governs least.”', 'Henry David Thoreau, Civil Disobedience (1849)'],
+  ['Under a government which imprisons any unjustly, the true place for a just man is also a prison.', 'Henry David Thoreau, Civil Disobedience (1849)'],
+  ['Power tends to corrupt, and absolute power corrupts absolutely.', 'Lord Acton, letter to Bishop Creighton (1887)'],
+  ['Government is the great fiction through which everybody endeavors to live at the expense of everybody else.', 'Frédéric Bastiat, “The State” (1848)'],
+  ['A man is no less a slave because he is allowed to choose a new master once in a term of years.', 'Lysander Spooner, No Treason (1870)'],
+  ['To be governed is to be watched, inspected, spied upon, directed, law-driven, numbered, regulated…', 'Pierre-Joseph Proudhon, General Idea of the Revolution (1851)'],
+  ['The State is a gang of thieves writ large.', 'Murray Rothbard, Anatomy of the State (1974)'],
+  ['Justice being taken away, then, what are kingdoms but great robberies?', 'Augustine of Hippo, City of God IV.4'],
+  ['Because I do it with a petty ship, I am called a robber, while you who do it with a great fleet are styled emperor.', 'a captured pirate to Alexander, in Augustine’s City of God IV.4'],
+  ['We ought to obey God rather than men.', 'Peter and the apostles, Acts 5:29'],
+  ['Nothing is more foreign to us than the state.', 'Tertullian, Apology 38'],
+  ['He will take your sons, and appoint them for himself… and ye shall cry out in that day because of your king.', '1 Samuel 8, Samuel’s warning about kings'],
+  ['Every man has a property in his own person: this nobody has any right to but himself.', 'John Locke, Second Treatise of Government (1689)'],
+  ['The natural progress of things is for liberty to yield, and government to gain ground.', 'Thomas Jefferson, letter to Edward Carrington (1788)'],
+  ['If men were angels, no government would be necessary.', 'James Madison, Federalist No. 51 (1788)'],
+  ['No data centers. Just friends.', 'Scout'],
+];
+let idleT = null, lastQuote = -1;
+function idleQuote() {
+  clearTimeout(idleT);
+  idleT = setTimeout(() => {
+    // not while typing, mid-setup narration, in a chat on a phone, or with a tip already up
+    const busy = document.body.classList.contains('typing') || !$('#clip-b').hidden || document.hidden ||
+                 VIEW === 'welcome' || (VIEW === 'chat' && innerWidth < 1200) || !store.get('ndc_quotes', true);
+    if (!busy) {
+      let i; do { i = Math.floor(Math.random() * QUOTES.length); } while (i === lastQuote && QUOTES.length > 1);
+      lastQuote = i;
+      clip('“' + QUOTES[i][0] + '” — ' + QUOTES[i][1], 'clever', 11000, true);
+    }
+    idleQuote();
+  }, 45000 + Math.random() * 30000);
+}
+for (const ev of ['pointerdown', 'keydown', 'scroll']) document.addEventListener(ev, () => { if (idleT) idleQuote(); }, { passive: true, capture: true });
+window.toggleQuotes = () => { store.set('ndc_quotes', !store.get('ndc_quotes', true)); applyLook(); };
 function clipTap() { clip(clipLast && !$('#clip-b').hidden ? TIPS[Math.floor(Math.random() * TIPS.length)] : (clipLast ? clipLast.text : TIPS[0]), 'happy', 7000, true); }
 // ---- screens ------------------------------------------------------------------
 let VIEW = null, CUR = null;
@@ -396,7 +512,7 @@ function route() {
   $('#prompt').placeholder = h === 'chat' && CUR && CUR.build && CUR.build.phase === 'asking' ? 'Answer Scout, or tap a choice' : h === 'chat' ? 'Message Scout' : 'Tell Scout what you want to do today';
   grow();
   if (changed || h === 'chat') window.scrollTo(0, h === 'chat' ? document.body.scrollHeight : 0);
-  if (h === 'home') paintHome(); if (h === 'chats') paintChats(); if (h === 'chat') { paintChatHead(); render(true); }
+  if (h === 'home') { paintHome(); if (changed) setTimeout(() => heroFrame(2, 1100), 350); } if (h === 'chats') paintChats(); if (h === 'chat') { paintChatHead(); render(true); }
   if (h === 'welcome') paintWelcome(); paintMap(); paintGear(); paintStrip();
 }
 window.addEventListener('hashchange', route);
@@ -552,6 +668,13 @@ function paintChats() {
       const inp = el('input', '', f); inp.value = p.name; inp.setAttribute('aria-label', 'Project name'); inp.style.cssText = 'display:block;width:100%;margin-bottom:8px';
       const note = el('textarea', '', f); note.value = p.note || ''; note.setAttribute('aria-label', 'Project notes'); note.placeholder = 'Notes Scout passes to the crew';
       note.style.cssText = 'display:block;width:100%;min-height:60px;margin-bottom:8px';
+      const mb = el('div', 'memlist', f), mem = p.memory || [];
+      el('b', '', mb, 'Project memory');
+      el('div', 'note', mb, mem.length ? 'Scout adds a line after each crew answer here. New chats in this project start with these and your notes.'
+                                       : 'Empty so far. After a crew answer in this project, Scout notes what was decided here, and new chats start with it.');
+      mem.forEach((x, i) => { const row = el('div', 'memrow', mb); el('span', '', row, x.text);
+        const del = el('button', 'link', row, 'remove'); del.type = 'button'; del.setAttribute('aria-label', 'Remove: ' + x.text);
+        del.onclick = () => { p.note = note.value.trim().slice(0, 600); p.memory.splice(i, 1); save(); paintChats(); }; });
       const r = el('div', 'row', f); el('button', 'btn small', r, 'Save').type = 'submit';
       const del = el('button', 'btn alt small', r, 'Delete project'); del.type = 'button';
       del.onclick = () => { EDIT = { kind: 'del-proj', id: p.id }; paintChats(); };
@@ -560,6 +683,7 @@ function paintChats() {
     }
     el('h3', '', head, '📁 ' + p.name);
     if (p.note) el('span', 'note', head, '· has notes for the crew');
+    if ((p.memory || []).length) el('span', 'note', head, `· remembers ${p.memory.length} thing${p.memory.length === 1 ? '' : 's'}`);
     el('span', 'spacer', head);
     if (EDIT && EDIT.kind === 'del-proj' && EDIT.id === p.id) {
       el('span', 'note', head, 'Its chats stay, outside any project.');
@@ -754,6 +878,18 @@ function toast(text, c, m) {
 }
 const baseTitle = document.title;
 document.addEventListener('visibilitychange', () => { if (!document.hidden) document.title = baseTitle; });
+// Back on the tab during setup: drop the "paused" label at once, and if setup has
+// not moved 25 s later, restart the page: a returning device rejoins by itself and
+// keeps what it already proved (11-21: a PC's memory test hung after the tab was hidden)
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !WK.started || isOnline()) return;
+  if (WK.paused) { WK.paused = false; WK.now = 'Picking up where it left off…'; paintStrip(); paintWelcome(); }
+  const mark = WK.lastAt || 0;
+  clearTimeout(WK.resumeT);
+  WK.resumeT = setTimeout(() => {
+    if (!document.hidden && WK.started && !isOnline() && (WK.lastAt || 0) === mark) location.reload();
+  }, 25000);
+});
 function announceReady(c, m) {
   // on that chat: Scout says it; anywhere else: a toast that takes you there
   const here = VIEW === 'chat' && CUR === c;
@@ -785,7 +921,7 @@ async function poll(c, m) {
     else if (m.kind === 'crew' && j.status === 'queued' && wasPos && j.queue_position < wasPos) clip(`Moving up: you’re #${j.queue_position} in line.`, 'map');
     upd(c); if (m.kind === 'scout' && CUR === c && VIEW === 'chat') window.scrollTo(0, document.body.scrollHeight);
     if (['ready', 'failed', 'cancelled'].includes(j.status)) {
-      if (m.kind === 'crew' && j.status === 'ready' && was !== 'ready') announceReady(c, m);
+      if (m.kind === 'crew' && j.status === 'ready' && was !== 'ready') { announceReady(c, m); rememberAnswer(c, m); }
       if (m.kind === 'crew' && j.status === 'failed') clip('The crew hit a snag. Tap “Try again” and I’ll resend the same brief.', 'surprised');
       break;
     }
@@ -801,8 +937,8 @@ function pastMsgs(c, upto) {   // what the models see: your words + finished ans
 // newest part of the chat only, about 2,400 characters (~600 tokens), cutting long
 // crew answers to their start. The crew still gets the whole chat.
 const SCOUT_CHARS = 2400;
-function scoutContext(messages) {
-  const out = []; let left = SCOUT_CHARS;
+function scoutContext(messages, reserve = 0) {
+  const out = []; let left = Math.max(600, SCOUT_CHARS - reserve);
   for (let i = messages.length - 1; i >= 0 && left > 0; i--) {
     const m = messages[i]; let t = m.content || '';
     if (t.length > left) t = i === messages.length - 1 ? t.slice(-left) : t.slice(0, Math.max(0, left - 1)) + '…';
@@ -811,7 +947,10 @@ function scoutContext(messages) {
   return out.length ? out : messages.slice(-1);
 }
 async function submit(c, m, mode, messages) {
-  if (mode === 'light') messages = scoutContext(messages);
+  // project notes + memory lead the chat (a crew job built from a brief has them in the brief already)
+  const pc = (mode === 'light' || !m.brief) ? projContext(c, mode === 'light' ? 600 : 1500) : '';
+  if (mode === 'light') messages = scoutContext(messages, pc.length);
+  if (pc) messages = [{ role: 'system', content: pc }].concat(messages);
   try {
     const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 400 });
     Object.assign(m, { job: j.id, model: j.model, status: j.status, note: j.note || m.note, t0: Date.now(), queue_position: j.queue_position });
@@ -826,7 +965,43 @@ function retry(m) {
   else { m.local = false; m.model = ''; submit(c, m, 'light', pastMsgs(c, c.msgs.indexOf(m))); }
 }
 // ---- the conversation: Scout answers, or builds a prompt for the crew ----------------------
-function projNote(c) { const p = c.project && DB.projects[c.project]; return p && p.note ? p.note : ''; }
+function projNote(c) { return projContext(c, 1500); }
+// ---- project memory (Butch 11-21) -------------------------------------------------
+// After a crew answer in a project, Scout writes one short line of what was decided;
+// every new chat in that project starts with the project's notes + those lines.
+// Saved on this device only, like the chats; editable under the project's Edit.
+const MEM_MAX = 12;
+function projContext(c, chars) {
+  const p = c && c.project && DB.projects[c.project]; if (!p) return '';
+  const head = 'About this project (' + p.name + ')' + (p.note ? ': ' + p.note : '.');
+  const lines = [];
+  let used = head.length + 60;
+  for (const x of (p.memory || []).slice().reverse()) {          // newest first win the room
+    const l = '- ' + x.text; if (used + l.length + 1 > chars) break; lines.unshift(l); used += l.length + 1;
+  }
+  return (lines.length ? head + '\nWhat we have worked out in this project so far:\n' + lines.join('\n') : head).slice(0, chars);
+}
+async function rememberAnswer(c, m) {
+  const p = c.project && DB.projects[c.project]; if (!p || !m.content || m.remembered) return;
+  m.remembered = true; save();
+  const ask = (m.messages || []).filter((x) => x.role === 'user').map((x) => x.content).pop() || '';
+  const prompt = `Here is a request and the answer it got, in a project called "${p.name}".\n\nRequest:\n${ask.slice(0, 600)}\n\nAnswer:\n${m.content.slice(0, 1600)}\n\n` +
+    'Write ONE short line (under 25 words) with the decisions or facts from this worth remembering for later chats in this project. Only the line, no introduction.';
+  let text = '';
+  try {
+    const j = await post('/jobs', { mode: 'light', messages: [{ role: 'user', content: prompt }], max_tokens: 60 });
+    for (let i = 0; i < 120; i++) {
+      await sleep(1000);
+      const r = await (await fetch('/jobs/' + j.id, { cache: 'no-store' })).json();
+      if (r.status === 'ready') { text = r.text || ''; break; }
+      if (['failed', 'cancelled'].includes(r.status)) break;
+    }
+  } catch (e) {}
+  text = text.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n').map((x) => x.replace(/^[-*•\s"]+|"$/g, '').trim()).filter(Boolean)[0] || '';
+  if (!text) text = 'Asked: ' + ask.split('\n')[0].slice(0, 120);   // Scout had nothing: at least what was asked
+  p.memory = (p.memory || []).concat([{ t: Date.now(), chat: c.id, text: text.slice(0, 220) }]).slice(-MEM_MAX);
+  save(); if (VIEW === 'chats') paintChats();
+}
 async function send(text) {
   const c = CUR; if (!c) return;
   c.version += 1;
@@ -887,7 +1062,8 @@ async function answerHere(c, m, history) {
   let stopped = false;
   m.stop = () => { stopped = true; };
   try {
-    await LOCAL.scout.generate(scoutContext(history), 400, (piece) => { m.content = (m.content || '') + piece; upd(c); if (CUR === c && VIEW === 'chat') window.scrollTo(0, document.body.scrollHeight); }, () => stopped);
+    const pc = projContext(c, 600);
+    await LOCAL.scout.generate((pc ? [{ role: 'system', content: pc }] : []).concat(scoutContext(history, pc.length)), 400, (piece) => { m.content = (m.content || '') + piece; upd(c); if (CUR === c && VIEW === 'chat') window.scrollTo(0, document.body.scrollHeight); }, () => stopped);
     m.status = 'ready';
   } catch (e) { m.status = 'failed'; m.error = 'Scout on this device had a problem: ' + e.message; }
   delete m.stop; touch(c); upd(c);
@@ -1047,13 +1223,19 @@ function say(s) {
   else if (plain.startsWith('checking saved layers')) wstep('load');
   else if ((m = plain.match(/^downloading (\d+)\/(\d+) MB/))) { wstep('load'); WK.dl = `${m[1]} / ${m[2]} MB`; WK.pct = +m[2] ? Math.min(100, 100 * m[1] / m[2]) : 0; }
   else if (plain.startsWith('using saved layers')) { wstep('load'); WK.dl = 'already packed on this device'; WK.pct = 100; }
-  else if (/^layers \d+:\d+ ready on this device/.test(plain)) { wstep('online'); WK.pct = 100; setTimeout(startScoutHere, 300); }
+  else if (/^layers \d+:\d+ ready on this device/.test(plain)) {
+    wstep('online'); WK.pct = 100; WK.dl = '';
+    // served from the copy Scout already runs here (no download, no layer-by-layer
+    // proving): count them as proven (11-21: the PC sat at "0 of 28 proven")
+    if (/same copy Scout uses here/.test(plain)) { WK.proven = WK.planned; WK.sharedScout = true; }
+    setTimeout(startScoutHere, 300); }
   else if (/^forward #\S+ done/.test(plain)) { if (isOnline()) WK.phase = 'work'; WK.work = 'working now'; }
   else if (plain.startsWith('no free seat')) { wstep('load'); WK.layers = ''; WK.now = 'The crew is full right now, so you’re on standby. I’ll check again shortly.'; }
   else if (plain.startsWith('tab backgrounded')) { WK.work = 'paused: this tab is in the background'; WK.paused = true; }
   else if (plain.startsWith('host gone') || plain.startsWith('lost touch')) wstep('connect', 'err');
   else if (plain.startsWith('GPU device lost') || plain.startsWith('worker stopped')) wstep(WK.phase && WK.phase !== 'work' ? WK.phase : 'load', 'err');
   if (!plain.startsWith('tab backgrounded') && WK.paused && !/^<-/.test(plain)) WK.paused = false;
+  if (!plain.startsWith('tab backgrounded') && !/^<-|^screen kept on|keep-awake/.test(plain)) WK.lastAt = Date.now();   // setup moved
   if (plain.startsWith('screen kept on')) WK.awake = '☀ screen stays on';
   else if (plain.includes('keep this screen on') || plain.includes('could not keep the screen on')) WK.awake = 'screen may sleep';
   if (plain.startsWith('host gone') || plain.startsWith('lost touch')) WK.now = 'Lost touch with the network. Reconnecting by itself; keep this tab open.';
@@ -1142,6 +1324,15 @@ function stageText() {
 }
 function paintStrip() {
   const st = $('#setup-strip'); if (!st) return;
+  const hp = $('#home-h1');
+  if (hp) {
+    const setting = WK.started && !isOnline();
+    const h = setting ? 'While I set up your device, tell me what you want to do today.' : 'Hey friend! Let me gather some information about what you want to do today.';
+    const p = setting ? 'The first setup takes a few minutes; after that it’s quick. Quick questions I can answer right away, and we can build a prompt for the crew while your device finishes joining.'
+                      : 'Type it below. Quick things I’ll answer myself. For big jobs I’ll ask a couple of questions and build a prompt for the crew.';
+    if (hp.textContent !== h) hp.textContent = h;
+    if ($('#home-p').textContent !== p) $('#home-p').textContent = p;
+  }
   const on = WK.started && (!WK.quiet || WK.cls === 'err') && !(isOnline() && WK.stripDone) && VIEW !== 'welcome';
   st.hidden = !on; if (!on) return;
   st.className = isOnline() ? 'done' : WK.cls === 'err' ? 'err' : WK.paused ? 'paused' : '';
@@ -1149,15 +1340,6 @@ function paintStrip() {
   if ($('#strip-t').textContent !== t) $('#strip-t').textContent = t;
   const pct = isOnline() ? 100 : Math.round(100 * (Math.max(0, ORDER.indexOf(WK.phase)) + (WK.phase === 'load' && WK.planned ? WK.proven / WK.planned : 0)) / ORDER.length);
   $('#strip-bar').style.width = pct + '%';
-  const hp = $('#home-h1');
-  if (hp) {
-    const setting = WK.started && !isOnline();
-    const h = setting ? 'While I set up your device, tell me what you want to do today.' : 'Hey friend! Let me gather some information about what you want to do today.';
-    const p = setting ? 'Setup takes a minute. Quick questions I can answer right away, and we can build a prompt for the crew while your device finishes joining.'
-                      : 'Type it below. Quick things I’ll answer myself. For big jobs I’ll ask a couple of questions and build a prompt for the crew.';
-    if (hp.textContent !== h) hp.textContent = h;
-    if ($('#home-p').textContent !== p) $('#home-p').textContent = p;
-  }
 }
 function afterOnline() {
   setTimeout(() => { WK.stripDone = true; paintStrip(); }, 5000);
@@ -1183,7 +1365,7 @@ function stepsHTML() {
     connect: 'Connect to the network',
     speed: 'Speed test' + (WK.speed ? ` · ${WK.speed} ms per layer` : ''),
     memory: 'Memory test' + (WK.mem ? ` · ${WK.mem} MB held` : ''),
-    load: 'Load and prove your layers' + (WK.layers ? ` · ${WK.pool === 'scout' ? 'Scout’s ' : ''}layers ${WK.layers}` : '') + (WK.planned ? ` · ${WK.proven} of ${WK.planned} proven` : '') + (WK.dl && WK.pct < 100 ? ' · ' + WK.dl : ''),
+    load: WK.sharedScout ? 'Scout runs on this device and answers friends from the same copy' : 'Load and prove your layers' + (WK.layers ? ` · ${WK.pool === 'scout' ? 'Scout’s ' : ''}layers ${WK.layers}` : '') + (WK.planned ? ` · ${WK.proven} of ${WK.planned} proven` : '') + (WK.dl && WK.pct < 100 ? ' · ' + WK.dl : ''),
     online: 'Online and contributing' + (WK.pool === 'scout' ? ' · carrying Scout for others' : '') + (WK.work ? ' · ' + WK.work : '') };
   return ORDER.map((k, j) => {
     const cls = j < i || (k === 'online' && isOnline()) ? 'done' : j === i ? WK.cls : '';
@@ -1231,7 +1413,7 @@ function paintWelcome() {
        speed: () => { pose = 'thinking'; h1 = 'Testing your speed…'; p = 'Timing a quick job on the graphics chip.'; },
        memory: () => { pose = 'thinking'; h1 = 'Testing your memory…'; p = 'Reserving graphics memory in small steps, starting carefully for this kind of device.'; },
        load: () => { pose = 'map'; h1 = WK.planned ? 'Loading your share, one layer at a time…' : 'Getting your share of the work…';
-         p = WK.partial || (WK.planned ? `${WK.proven} of ${WK.planned} layers proven. Each one is tested before the next downloads.` : (WK.now || 'The network is deciding which layers fit this device.')); },
+         p = WK.partial || (WK.planned ? `${WK.proven} of ${WK.planned} layers proven. Each one is tested before the next downloads. First time only, this takes a while: go brew some coffee, dust off the Bible and ponder why we don’t tar and feather politicians anymore. Next time they’re already saved here.` : (WK.now || 'The network is deciding which layers fit this device.')); },
     }[WK.phase] || (() => { pose = 'thinking'; h1 = 'Getting started…'; p = ''; }))();
   }
   else if (!t) { pose = 'surprised'; h1 = 'I need your invite link to join.'; p = 'Open the invite link your friend shared (it ends in ?token=…). You can still look around first.'; }
@@ -1301,7 +1483,7 @@ function paintMap() {
     marks += `<g aria-hidden="true"><circle class="camp-ring" cx="${x}" cy="${y}" r="14" style="animation-delay:${i * .4}s"/>` +
       `<path d="M${x - 16} ${y + 10} L${x} ${y - 16} L${x + 16} ${y + 10} Z" fill="${r.you ? '#f47a27' : '#2d7b4c'}" stroke="#202020" stroke-width="3" stroke-linejoin="round"/>` +
       `<path d="M${x - 4} ${y + 10} L${x} ${y} L${x + 4} ${y + 10} Z" fill="#202020"/>` +
-      `<text x="${x}" y="${y + 30}" text-anchor="middle" font-family="Rockwell, Georgia, serif" font-weight="800" font-size="15" fill="#202020" stroke="#fff1d4" stroke-width="4" paint-order="stroke">${esc(r.name)}${r.you ? ' (you)' : ''}</text></g>`;
+      `<text x="${x}" y="${y + 30}" text-anchor="middle" font-family="Rockwell, Georgia, serif" font-weight="800" font-size="15" fill="#202020" style="stroke:var(--cream)" stroke-width="4" paint-order="stroke">${esc(r.name)}${r.you ? ' (you)' : ''}</text></g>`;
     rows += `<tr><td>${esc(r.name)}${r.you ? ' <span class="tag on">you</span>' : ''}${SPOTS[r.spot] ? '' : ' <span class="note">(area not set)</span>'}</td><td>${esc(r.online)}</td><td>${esc(r.available)}</td><td>${esc(r.active)}</td></tr>`;
   });
   if (ST.demo && placed.length > 1) trail = `<path class="trail" d="${placed.map(({ xy }, i) => (i ? 'L' : 'M') + xy[0] + ' ' + xy[1]).join(' ')}"/>`;
@@ -1315,7 +1497,7 @@ function paintMap() {
     <path class="land" d="M472,170 C532,160 582,190 582,240 C582,300 542,360 516,382 C490,342 470,300 460,250 C450,210 450,180 472,170 Z"/>
     <path class="land" d="M562,80 C652,50 802,60 882,100 C902,140 852,172 822,200 C782,232 722,222 682,242 C642,252 602,212 582,172 C562,142 546,110 562,80 Z"/>
     <path class="land" d="M792,330 C832,310 882,320 892,350 C897,380 862,402 822,396 C792,390 776,356 792,330 Z"/>
-    <g transform="translate(935 430)" aria-hidden="true"><circle r="34" fill="#fff1d4" stroke="#202020" stroke-width="3"/>
+    <g transform="translate(935 430)" aria-hidden="true"><circle r="34" style="fill:var(--cream)" stroke="#202020" stroke-width="3"/>
       <path d="M0 -28 L7 0 L0 28 L-7 0 Z" fill="#f47a27" stroke="#202020" stroke-width="2"/><text y="-36" text-anchor="middle" font-weight="900" font-size="14">N</text></g>
     ${trail}${marks}</svg>
     <table class="regions"><caption class="sr">Regions</caption><thead><tr><th>Region</th><th>Online</th><th>Available</th><th>Computing</th></tr></thead><tbody>${rows}</tbody></table>
@@ -1365,7 +1547,12 @@ function paintGear() {
       Scout builds a prompt with you for requests of ${ST.route.min_words}+ words or ones asking for deeper work (${esc(ST.route.keywords.slice(0, 6).join(', '))}…).
       Say “ask the crew” or “just you, Scout” to steer it.</div></div>
     <div class="card" style="margin-top:14px"><b>Settings</b><div class="row" style="margin-top:8px">
-      <button class="btn alt" id="set-theme" onclick="toggleTheme()"></button><button class="btn alt" id="set-motion" onclick="toggleCalm()"></button></div></div>`;
+      <button class="btn alt" id="set-theme" onclick="toggleTheme()"></button><button class="btn alt" id="set-motion" onclick="toggleCalm()"></button><button class="btn alt" id="set-quotes" onclick="toggleQuotes()"></button></div>
+      <div style="margin-top:12px"><b>Background</b>
+        <div class="row" id="bg-pick" style="flex-wrap:wrap;gap:8px;margin-top:6px">
+          ${[['cream', 'Cream', '#fff1d4'], ['sage', 'Sage', '#e4efdc'], ['mint', 'Mint', '#dcf2e8'], ['sky', 'Sky', '#e0eef7'], ['fog', 'Fog', '#ebede7']]
+            .map(([k, n, c]) => `<button class="chip" data-bg="${k}" onclick="setBg('${k}')" aria-pressed="false"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid var(--ink);background:${c};vertical-align:-2px;margin-right:6px"></span>${n}</button>`).join('')}
+        </div></div></div>`;
   const rest = $('#gear-rest');
   if (rest.dataset.html === html) return;   // unchanged: keep the buttons under the user's finger
   rest.dataset.html = html; rest.innerHTML = html;
@@ -1379,6 +1566,7 @@ function paintGear() {
   await refresh();
   identifyMe();
   if (store.get('ndc_joined', false) && token() && !(ST && ST.me && ST.me.host)) joinCrew(true);   // returning device: rejoin quietly
+  idleQuote();   // Scout shares a quote now and then while nobody is doing anything
   const first = !store.get('ndc_seen', false);
   if (location.pathname === '/worker' || (first && !location.hash)) location.hash = 'welcome';
   route();
@@ -1390,13 +1578,14 @@ function paintGear() {
 """
 
 APP_PAGE = (r"""<!doctype html>
-<html lang="en" data-theme="frontier"><head><meta charset="utf-8">
+<html lang="en" data-theme="frontier" data-bg="mint"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#fff1d4">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#dcf2e8">
 <title>No Data Centers, Just Friends</title><style>""" + CSS + r"""</style></head>
 <body>
 <header class="top"><div class="demo" style="display:none">DEMO DATA — devices, regions, answers and counts on this page are made up</div><div class="wrap">
   <button class="mark" id="home-btn" onclick="go('home')" aria-label="Home">No Data Centers,<br><b>Just Friends</b></button>
+  <button class="why-btn" id="why-btn" onclick="toggleWhy()" aria-expanded="false" aria-controls="why-pop">why?</button>
   <div class="spacer"></div>
   <span class="pulse" id="pulse" aria-live="polite"><i></i>…</span>
   <button class="btn small" id="new-btn" onclick="go('chat/' + newChat().id)" aria-label="New chat">+ New</button>
@@ -1408,13 +1597,24 @@ APP_PAGE = (r"""<!doctype html>
   </nav>
 </div></header>
 <button id="setup-strip" hidden onclick="go('welcome')" aria-live="polite"><svg class="gearspin on" viewBox="0 0 64 44" aria-hidden="true"><g class="g1"><path d="M22 4l3 0 1 5 4 2 4-3 2 2-3 4 2 4 5 1 0 3-5 1-2 4 3 4-2 2-4-3-4 2-1 5-3 0-1-5-4-2-4 3-2-2 3-4-2-4-5-1 0-3 5-1 2-4-3-4 2-2 4 3 4-2z"/><circle cx="23.5" cy="20.5" r="5"/></g><g class="g2"><path d="M47 18l2 0 1 3 2 1 3-2 1 1-2 3 1 2 3 1 0 2-3 1-1 2 2 3-1 1-3-2-2 1-1 3-2 0-1-3-2-1-3 2-1-1 2-3-1-2-3-1 0-2 3-1 1-2-2-3 1-1 3 2 2-1z"/><circle cx="48" cy="30" r="3.4"/></g></svg><span id="strip-t"></span><span class="strip-more">details</span><i id="strip-bar"></i></button>
+<div id="why-pop" role="dialog" aria-labelledby="why-h" hidden><button class="x" onclick="toggleWhy(false)" aria-label="Close">×</button>
+  <h3 id="why-h">Why this exists</h3>
+  <ul>
+    <li><b>AI shouldn’t need giant data centers.</b> They take enormous power, water and land, and they put a handful of companies in charge of who gets AI.</li>
+    <li><b>Our devices sit idle most of the day.</b> Pooled together, friends’ phones and computers can run real AI models.</li>
+    <li><b>You pay by helping, not with money or your data.</b> Your device lends a hand while this page is open. No subscription, no ads.</li>
+    <li><b>Your chats stay on your device.</b> A question passes through friends’ devices only while it’s being answered.</li>
+    <li><b>Nobody owns it.</b> Any device can help, and the network finds the fastest friends nearby.</li>
+    <li><b>Why the wait sometimes:</b> big jobs take turns on friends’ devices. While you wait, Scout helps you shape a better question.</li>
+  </ul></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="undo" role="status" aria-live="polite" hidden><span></span><button type="button" onclick="undoDelete()">Undo</button></div>
 <main class="view wrap" id="v-welcome" hidden><div id="welcomebox"></div></main>
 <main class="view wrap" id="v-home" hidden>
-  <section class="hero"><img class="fox anim-idle" src="/static/fox/hero.webp" alt="Scout the fox tipping his hat">
+  <section class="hero"><img class="fox" id="hero-fox" src="/static/fox/hero_1.webp" alt="Scout the fox tipping his hat">
     <div class="say big"><h1 id="home-h1">Hey friend! Let me gather some information about what you want to do today.</h1>
       <p id="home-p">Type it below. Quick things I’ll answer myself. For big jobs I’ll ask a couple of questions and build a prompt for the crew.</p></div></section>
+  <div id="crewcard" class="crewcard" role="status" aria-live="polite" hidden></div>
   <div id="homebox"></div>
 </main>
 <main class="view wrap" id="v-chats" hidden>
@@ -1456,7 +1656,7 @@ APP_PAGE = (r"""<!doctype html>
 # downloads; the memory test is optional and stops at the identity's ceiling.
 # Saving ("this is my iPad Air M2") teaches the host this signature.
 PROBE_PAGE = (r"""<!doctype html>
-<html lang="en" data-theme="frontier"><head><meta charset="utf-8">
+<html lang="en" data-theme="frontier" data-bg="mint"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Device check — No Data Centers, Just Friends</title><style>""" + CSS + r"""
 .facts { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }

@@ -375,7 +375,16 @@ document.getElementById('go').onclick=async()=>{
                 elif want and want != Path(state.model_path).name:
                     self._send(404, b'{"error":"no such model on this camp"}', "application/json")
                     return
-                manifest, blob = get_shard(path, start, end, bits=bits)
+                from .memguard import NoRoom
+                from .shard import get_manifest
+                try:
+                    if query.get("meta"):
+                        manifest, blob = get_manifest(path, start, end, bits=bits), b""
+                    else:
+                        manifest, blob = get_shard(path, start, end, bits=bits)
+                except NoRoom as exc:            # the host would rather wait than crash
+                    self._send(503, json.dumps({"error": str(exc)}).encode(), "application/json")
+                    return
                 if query.get("meta"):
                     self._send(200, json.dumps(manifest).encode(), "application/json")
                 else:
@@ -1164,7 +1173,17 @@ def mac_layer_budget(cfg, dtype) -> int:
     per_layer = _layer_params(cfg) * (2 * _overflow_ratio() if MAC_WEIGHTS["int8"] else
                                       2 if dtype == torch.float16 else 4)
     room = total * 0.72 - edges - 1024 ** 3
-    return max(1, int(room // per_layer))
+    # measure, don't assume (11-21): what is actually free above the watchdog
+    # line, less room for cutting one layer for a device at a time
+    from . import memguard
+    head = memguard.headroom_bytes()
+    if head is not None:
+        cut = 5 * _layer_params(cfg) * 0.5625          # cutting one 4-bit layer peaks ~4.8x its size
+        room = min(room, head - edges - cut)
+    n = max(1, int(room // per_layer))
+    print(json.dumps({"event": "mac_memory_check", "layers_fit": n, "per_layer_mb": round(per_layer / 2 ** 20),
+                      "headroom_mb": None if head is None else head // 2 ** 20}), flush=True)
+    return n
 
 
 def auto_plan(model_path, cfg, order, measured, mac_max_layers=0):
@@ -1176,7 +1195,8 @@ def auto_plan(model_path, cfg, order, measured, mac_max_layers=0):
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     dtype = mac_dtype(cfg, cfg.layers, device)
     mac_ms = mac_ms_per_layer(model_path, cfg, device, dtype)
-    mac_cap = mac_max_layers or mac_layer_budget(cfg, dtype)
+    fit = mac_layer_budget(cfg, dtype)
+    mac_cap = min(mac_max_layers, fit) if mac_max_layers else fit   # a set cap never overrides what fits
     layer_bytes = _layer_params(cfg) + 4 * (cfg.heads * cfg.head_dim * 2 + cfg.hidden * 2
                                             + cfg.kv_heads * cfg.head_dim * 2
                                             + cfg.intermediate * 2)
@@ -1358,6 +1378,15 @@ class WSStage:
                 if got != getattr(self, "_progress_got", None):
                     self._progress_got = got
                     self.last_seen = now
+                # kept for the app: how far this device's layer download is (11-21:
+                # Home said nothing while the crew loaded for minutes)
+                total = reply.get("total", 0)
+                if total:
+                    first = getattr(self, "load_progress", None)
+                    if not first or got < first.get("got", 0):
+                        first = {"got0": got, "t0": now}
+                    self.load_progress = {"got": got, "total": total, "t": now,
+                                          "got0": first.get("got0", got), "t0": first.get("t0", now)}
                 continue
             self.last_seen = now
             if reply.get("op") == "tick":

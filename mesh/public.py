@@ -20,6 +20,7 @@ For everyone else, in public mode:
 from __future__ import annotations
 
 import hmac
+import json
 import os
 import threading
 import time
@@ -114,7 +115,7 @@ def _allowed_path(method: str, path: str) -> bool:
 
 NEED_INVITE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>No Data Centers, Just Friends</title>
-<style>body{font:17px/1.5 -apple-system,system-ui,sans-serif;background:#fff1d4;color:#202020;margin:0;
+<style>body{font:17px/1.5 -apple-system,system-ui,sans-serif;background:#dcf2e8;color:#202020;margin:0;
 display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
 .c{max-width:420px;width:100%;text-align:center}img{width:140px}h1{font-family:Rockwell,Georgia,serif;margin:.3em 0}
 form{display:flex;flex-direction:column;gap:10px;margin:18px 0 8px}
@@ -129,7 +130,20 @@ background:#f47a27;color:#202020;box-shadow:4px 4px 0 #202020;cursor:pointer}
 <input id="code" name="token" placeholder="maple-otter-river-cloud-42" autocapitalize="none" autocomplete="off"
  autocorrect="off" spellcheck="false" enterkeyhint="go" required%%AUTOFOCUS%%>
 <button type="submit">Join</button></form>%%WRONG%%
-<p class="note">Or open the invite link your friend sent you.</p></div></body></html>"""
+<p class="note">Or open the invite link your friend sent you.</p></div>
+<script>
+// dashes go in by themselves (Butch 11-21): after each finished code word, for a
+// space, and before the number; capitals become small letters. No code word is
+// the start of another, so a finished word is never ambiguous.
+const W = new Set(%%WORDS%%), box = document.getElementById("code");
+box.addEventListener("input", (e) => {
+  if ((e.inputType || "").startsWith("delete") || box.selectionStart !== box.value.length) return;
+  let v = box.value.toLowerCase().replace(/[\s._]+/g, "-").replace(/-+/g, "-").replace(/([a-z])(\d)/g, "$1-$2");
+  const parts = v.split("-");
+  if (parts.length <= 4 && W.has(parts[parts.length - 1])) v += "-";
+  if (v !== box.value) box.value = v;
+});
+</script></body></html>"""
 
 
 def gate(handler, state, method: str) -> bool:
@@ -165,7 +179,8 @@ def gate(handler, state, method: str) -> bool:
             return False
         if method == "GET" and path in ("/", "/worker", "/probe"):
             wrong = '<p class="bad" role="alert">That code didn’t work. Check the spelling and try again.</p>' if tok else ""
-            body = (NEED_INVITE.replace("%%WRONG%%", wrong)
+            from .invite import WORDS
+            body = (NEED_INVITE.replace("%%WRONG%%", wrong).replace("%%WORDS%%", json.dumps(WORDS))
                     .replace("%%AUTOFOCUS%%", " autofocus" if tok else "")).encode()
             handler.send_response(401)
             handler.send_header("Content-Type", "text/html; charset=utf-8")
@@ -276,8 +291,10 @@ UPLOAD = UploadCap(UPLOAD_MBPS)
 
 
 def send_capped(handler, view) -> None:
-    """Write a big body in 256 KB pieces, paced by the upload cap when remote."""
-    capped = PUBLIC and not is_local(handler)
+    """Write a big body in 256 KB pieces, paced by the upload cap when it leaves
+    through the tunnel (home Wi-Fi devices fetch at full speed: they never touch
+    the internet uplink)."""
+    capped = PUBLIC and proxied(handler)
     step = 1 << 18
     for off in range(0, len(view), step):
         piece = view[off:off + step]
