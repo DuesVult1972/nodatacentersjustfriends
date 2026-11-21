@@ -357,6 +357,62 @@ def _moe_stacked(cfg: Qwen3Config, w: dict, y: torch.Tensor, top_p, top_i) -> to
     return out.to(y.dtype)
 
 
+def _moe_grouped(cfg: Qwen3Config, w: dict, y: torch.Tensor, top_p, top_i) -> torch.Tensor:
+    """Batched rows through per-expert packed 4-bit weights (2026-11-20 fix 1).
+
+    Every (row, slot) pair is sorted by expert ON THE GPU, the input rows are
+    gathered once, and each distinct expert multiplies one contiguous slice: per
+    expert only its two int4 matmuls run. The activation, the router weights and
+    the scatter back into rows are one op each for the whole layer. The only
+    GPU->CPU read is the per-expert row count (one small read per layer).
+    Replaced a loop that built index tensors on the CPU and ran ~10 small GPU ops
+    per expert (~2,500 launches per step at 16 rows x 4 layers; batching was
+    slower per token than one row)."""
+    n, k = top_i.shape
+    MI = cfg.moe_intermediate
+    experts = w["experts_fused"]
+    flat_e = top_i.reshape(-1)
+    order = torch.argsort(flat_e, stable=True)
+    rows = torch.div(order, k, rounding_mode="floor")
+    ys = y.index_select(0, rows)                              # [n*k, H], grouped by expert
+    p_sorted = top_p.reshape(-1).index_select(0, order)
+    counts = torch.bincount(flat_e, minlength=cfg.experts).tolist()
+    hs, a = [], 0
+    for e, c in enumerate(counts):
+        if c:
+            hs.append(experts[e][0].mm(ys[a:a + c]))
+            a += c
+    hgu = torch.cat(hs)
+    act = (F.silu(hgu[:, :MI]) * hgu[:, MI:]).contiguous()
+    outs, a = [], 0
+    for e, c in enumerate(counts):
+        if c:
+            outs.append(experts[e][1].mm(act[a:a + c]))
+            a += c
+    h = torch.cat(outs).float() * p_sorted.unsqueeze(1)
+    out = torch.zeros(n, y.shape[1], dtype=torch.float32, device=y.device)
+    out.index_add_(0, rows, h)
+    return out.to(y.dtype)
+
+
+def _moe_fused_loop(cfg: Qwen3Config, w: dict, y: torch.Tensor, top_p, top_i) -> torch.Tensor:
+    """The pre-11-20 batched path, kept as the reference for tests."""
+    MI = cfg.moe_intermediate
+    out = torch.zeros(y.shape[0], y.shape[1], dtype=torch.float32, device=y.device)
+    by_e: dict[int, list] = {}
+    for r, row in enumerate(top_i.tolist()):
+        for j, e in enumerate(row):
+            by_e.setdefault(e, []).append((r, j))
+    for e, uses in by_e.items():
+        rr = torch.tensor([u[0] for u in uses], device=y.device)
+        jj = torch.tensor([u[1] for u in uses], device=y.device)
+        gu_w, dn_w = w["experts_fused"][e]
+        hgu = gu_w.mm(y[rr])
+        h = dn_w.mm(F.silu(hgu[:, :MI]) * hgu[:, MI:]).float()
+        out.index_add_(0, rr, h * top_p[rr, jj].unsqueeze(1))
+    return out.to(y.dtype)
+
+
 ROUTER_TRACE: list | None = None   # set to [] to record every MoE layer's chosen experts
 
 
@@ -373,26 +429,15 @@ def moe_mlp(cfg: Qwen3Config, w: dict, y: torch.Tensor) -> torch.Tensor:
         return _moe_stacked(cfg, w, y, top_p, top_i)
     if "experts_fused" in w:                 # Mac: packed 4-bit, gate+up fused
         MI = cfg.moe_intermediate
-        ids = top_i.tolist()                 # one small read per layer
-        out = torch.zeros(y.shape[0], y.shape[1], dtype=torch.float32, device=y.device)
         if y.shape[0] == 1:
+            ids = top_i.tolist()             # one small read per layer
+            out = torch.zeros(1, y.shape[1], dtype=torch.float32, device=y.device)
             for j, e in enumerate(ids[0]):
                 gu_w, dn_w = w["experts_fused"][e]
                 hgu = gu_w.mm(y)
                 out += dn_w.mm(F.silu(hgu[:, :MI]) * hgu[:, MI:]).float() * top_p[0, j]
             return out.to(y.dtype)
-        by_e: dict[int, list] = {}
-        for r, row in enumerate(ids):
-            for j, e in enumerate(row):
-                by_e.setdefault(e, []).append((r, j))
-        for e, uses in by_e.items():
-            rr = torch.tensor([u[0] for u in uses], device=y.device)
-            jj = torch.tensor([u[1] for u in uses], device=y.device)
-            gu_w, dn_w = w["experts_fused"][e]
-            hgu = gu_w.mm(y[rr])
-            h = dn_w.mm(F.silu(hgu[:, :MI]) * hgu[:, MI:]).float()
-            out.index_add_(0, rr, h * top_p[rr, jj].unsqueeze(1))
-        return out.to(y.dtype)
+        return _moe_grouped(cfg, w, y, top_p, top_i)
     out = torch.zeros_like(y, dtype=torch.float32)
     for e in torch.unique(top_i).tolist():
         rows, slot = (top_i == e).nonzero(as_tuple=True)
