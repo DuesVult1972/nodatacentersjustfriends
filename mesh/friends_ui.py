@@ -1459,6 +1459,8 @@ window.startHelping = () => {
   setTimeout(() => clip('While I set up your device, tell me what you want to do today. Quick questions I can answer right away.', 'happy', 9000), 500);
 };
 window.clearSaved = () => loadShader().then((m) => m.clearSavedSlices(say));
+window.exportSaved = () => loadShader().then((m) => m.exportSavedSlices(say));
+window.importSaved = () => loadShader().then((m) => m.importSavedSlices(say));
 // What this device is: the real signature, read from the browser, matched by the
 // host (mesh/devices.py). No download.
 async function identifyMe() {
@@ -1695,11 +1697,13 @@ function paintGear() {
   const mine = WK.started ? `<div class="card" style="margin-bottom:14px"><b>This device</b> <span class="tag ${isOnline() ? 'on' : WK.cls === 'err' ? '' : 'wait'}">${isOnline() ? 'helping' : WK.cls === 'err' ? 'problem' : 'joining'}</span>
       <div class="note">${esc(WK.now)}</div><div class="row" style="margin-top:8px"><button class="btn alt small" onclick="go('welcome')">See the steps</button>
       <button class="btn alt small" id="clear-saved" onclick="clearSaved()">Remove saved layers</button><button class="btn alt small" id="stop-help" onclick="stopHelping()">Stop helping</button></div></div>` : '';
+  // always shown on desktop Chrome: load BEFORE Contribute so nothing downloads twice
+  const moveLayers = window.showDirectoryPicker ? `<div class="card" style="margin-bottom:14px"><b>Move saved layers</b> <span class="note">Same computer, other address (home Wi-Fi vs the website)? Save them to a folder on one, load them on the other before tapping Contribute.</span><div class="row" style="margin-top:8px"><button class="btn alt small" onclick="exportSaved()">Save layers to a folder</button><button class="btn alt small" onclick="importSaved()">Load layers from a folder</button></div></div>` : '';
   // two parts, each redrawn only when it changes: the joining device's card
   // updates with every engine line; the rest (settings buttons) must stay put
   if (!$('#gear-mine')) box.innerHTML = '<div id="gear-mine"></div><div id="gear-rest"></div>';
   const gm = $('#gear-mine'); if (gm.dataset.html !== mine) { gm.dataset.html = mine; gm.innerHTML = mine; }
-  const html = `<div class="card" style="margin-bottom:14px"><b>${me.eligible ? 'You can use the crew' : 'You can’t use the crew yet'}</b>
+  const html = `${moveLayers}<div class="card" style="margin-bottom:14px"><b>${me.eligible ? 'You can use the crew' : 'You can’t use the crew yet'}</b>
       <div class="note">${esc(me.why || '')}</div>
       ${me.eligible || me.host || WK.started ? '' : '<button class="btn green" id="gear-join" style="margin-top:10px" onclick="go(\'welcome\')">Join the crew</button>'}</div>
     <div class="gears">${cards || '<div class="card">No devices in the crew yet.</div>'}

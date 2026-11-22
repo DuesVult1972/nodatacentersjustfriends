@@ -3224,6 +3224,52 @@ export async function clearSavedSlices(say) {
     say('all saved layers removed from this device', 'ok');
   } catch (e) { say('could not remove saved layers: ' + e.message, 'bad'); }
 }
+// Copy saved layers to / from a folder (desktop Chrome). Saved layers belong to one web address,
+// so the same machine on the home address and on the public site would download them twice
+// (11-22: ~15 GB, ~2 h over the host's upload). Every layer is still checksummed when used.
+const sliceFile = (path) => path.replace(/^\//, '').replace(/\//g, '__') + '.bin';
+const slicePath = (name) => '/' + name.replace(/\.bin$/, '').replace(/__/g, '/');
+export async function exportSavedSlices(say) {
+  if (!window.showDirectoryPicker) { say('saving to a folder needs desktop Chrome or Edge', 'bad'); return; }
+  try {
+    const dir = await window.showDirectoryPicker({ mode: 'readwrite' });
+    const cache = await caches.open('qwenmesh-shards-v1');
+    const keys = await cache.keys();
+    let n = 0, mb = 0;
+    for (const req of keys) {
+      const path = new URL(req.url).pathname;
+      if (!path.startsWith('/shard-cache/')) continue;
+      const res = await cache.match(req); if (!res) continue;
+      const fh = await dir.getFileHandle(sliceFile(path), { create: true });
+      const w = await fh.createWritable();
+      await res.body.pipeTo(w);
+      n++; mb += (await fh.getFile()).size / 1e6;
+      say(`saved ${n}/${keys.length} layer files to the folder (${mb.toFixed(0)} MB)`, 'muted');
+    }
+    say(`done: ${n} layer files (${(mb / 1000).toFixed(1)} GB) saved. Open the other address and load them from this folder.`, 'ok');
+  } catch (e) { if (e && e.name !== 'AbortError') say('could not save layers: ' + e.message, 'bad'); }
+}
+export async function importSavedSlices(say) {
+  if (!window.showDirectoryPicker) { say('loading from a folder needs desktop Chrome or Edge', 'bad'); return; }
+  try {
+    const dir = await window.showDirectoryPicker({ mode: 'read' });
+    const cache = await caches.open('qwenmesh-shards-v1');
+    let used = {}; try { used = JSON.parse(localStorage.getItem('qm_used') || '{}'); } catch (e) {}
+    let n = 0, mb = 0;
+    for await (const [name, h] of dir.entries()) {
+      if (h.kind !== 'file' || !name.startsWith('shard-cache__') || !name.endsWith('.bin')) continue;
+      const file = await h.getFile();
+      const path = slicePath(name);
+      await cache.put(path, new Response(file, { headers: { 'Content-Length': String(file.size) } }));
+      used[path] = Date.now();      // fresh, so the day-old cleanup leaves them alone
+      n++; mb += file.size / 1e6;
+      say(`loaded ${n} layer files (${mb.toFixed(0)} MB)`, 'muted');
+    }
+    try { localStorage.setItem('qm_used', JSON.stringify(used)); } catch (e) {}
+    say(n ? `done: ${n} layer files (${(mb / 1000).toFixed(1)} GB) loaded. Tap Contribute (or reload) and the host will use them.`
+          : 'no saved layer files in that folder', n ? 'ok' : 'bad');
+  } catch (e) { if (e && e.name !== 'AbortError') say('could not load layers: ' + e.message, 'bad'); }
+}
 async function savedSlices() {
   try {
     const cache = await caches.open('qwenmesh-shards-v1');
