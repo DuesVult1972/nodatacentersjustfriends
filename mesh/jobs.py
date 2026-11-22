@@ -11,6 +11,7 @@ Nothing here invents progress: `text` is exactly what the model has produced.
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -175,3 +176,8 @@ class JobBoard:
             if status == "ready":
                 self.done[job.mode]["jobs"] += 1
                 self.done[job.mode]["tokens"] += job.tokens
+        # every answer logs its speed (11-22: internet vs home Wi-Fi numbers were never recorded)
+        secs = (job.done_at - job.started_at) if job.started_at else 0.0
+        print(json.dumps({"event": "job_done", "mode": job.mode, "model": job.model, "status": status,
+                          "tokens": job.tokens, "seconds": round(secs, 2),
+                          "tok_per_s": round(job.tokens / secs, 2) if secs > 0 else None}), flush=True)
