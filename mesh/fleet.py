@@ -703,9 +703,21 @@ class Fleet:
                     # the device stopped itself before trouble and is still here:
                     # plan again with what it proved (its layers stay saved on it)
                     held = int(part.group(1))
-                    self.limits.crashed(peer.dev, model_id, held + 1, precise=True)
-                    if held:
-                        self.limits.loaded(peer.dev, model_id, held)
+                    why_txt = str(exc).split(":", 3)[-1].strip()
+                    if "slower" in why_txt:
+                        # a slowdown is a soft signal: a big download or other work on the
+                        # device looks the same as memory pressure (11-22: the PC slowed during
+                        # a 124 GB download and was cut from 42 layers to 3). Learn it only if
+                        # it happens twice at the same size, like any other failed load.
+                        if held:
+                            self.limits.loaded(peer.dev, model_id, held)
+                        if self.limits.load_failed(peer.dev, model_id, span[1] - span[0]):
+                            log("device_limit_learned", name=peer.name, layers=span[1] - span[0],
+                                note="slowed twice at this size: fewer layers from now on")
+                    else:
+                        self.limits.crashed(peer.dev, model_id, held + 1, precise=True)
+                        if held:
+                            self.limits.loaded(peer.dev, model_id, held)
                     log("device_partial", name=peer.name, asked=span[1] - span[0], held=held,
                         why=str(exc).split(":", 3)[-1].strip())
                     failed.append(peer.name)
