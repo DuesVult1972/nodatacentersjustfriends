@@ -842,7 +842,7 @@ async function loadLayers(shardUrl, opts = {}) {
     const meta = await metaOf(urls[i]);
     if (!total) total = meta.bytes * urls.length;            // estimate, refined as layers arrive
     const { manifest } = await loadSlice(urls[i], { ...opts, manifest: meta,
-      onProgress: opts.onProgress ? (got) => opts.onProgress(done + got, Math.max(total, done + got)) : null });
+      onProgress: opts.onProgress ? (got, _t, saved) => opts.onProgress(done + got, Math.max(total, done + got), saved) : null });
     if (opts.onLayerDone) await opts.onLayerDone(start + i, manifest, i + 1, urls.length);
     done += manifest.bytes;
     total = Math.round(done + (urls.length - i - 1) * (done / (i + 1)));
@@ -1013,7 +1013,7 @@ async function loadSlice(shardUrl, opts = {}) {
           markUsed(cacheKey);
           say(`using saved layers (${(total / 1e6).toFixed(0)} MB, checksum ok)`, 'ok');
           reportDiag(`layers: saved copy, ${(total / 1e6).toFixed(0)} MB, checksum ok, ${(performance.now() - tLoad).toFixed(0)} ms`);
-          if (opts.onProgress) opts.onProgress(total, total);
+          if (opts.onProgress) opts.onProgress(total, total, true);   // true: from the saved copy, not the network
           return { manifest, bytes: got.bytes };
         }
         await cache.delete(cacheKey);
@@ -3435,9 +3435,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
                 // the crash marker names the layer being loaded: if the page is
                 // killed, the host learns the exact count it held (layer - start)
                 onLayerStart: (layer) => { try { localStorage.setItem('qm_loading', `${sliceId}@${layer}`); } catch (e) {} },
-                onProgress: (got, total) => {
+                onProgress: (got, total, saved) => {
                   lastGot = got; lastTotal = total;
-                  say(`downloading ${(got / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB`);
+                  // 11-21: reading saved layers said "downloading", which looked like a re-download
+                  say(`${saved ? 'loading saved layers' : 'downloading'} ${(got / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB`);
                 } });
           } catch (e) {
             try { localStorage.removeItem('qm_loading'); } catch (e2) {}   // a load error, not a crash

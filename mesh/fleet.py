@@ -361,6 +361,7 @@ class Fleet:
         self.cond = threading.Condition(self.lock)
         self.peers: dict[str, object] = {}      # name -> live Peer
         self.measured: dict[str, dict] = {}     # device id (or name) -> probe result
+        self._probing: set[str] = set()          # devices whose check is running now
         self.seats: list = []                   # Peer or None, in pipeline order
         self.seat_names: list[str] = []
         self.seat_devs: list[str] = []
@@ -510,6 +511,12 @@ class Fleet:
         result["round_trip_ms"] = round(min(pings) + 2.0, 1)
         log("device_measured", name=peer.name, dev=peer.dev, **result)
         return result
+
+    def _measure_one(self, peer) -> None:
+        try:
+            self._measure([peer])
+        finally:
+            self._probing.discard(peer.name)
 
     def _measure(self, peers) -> list:
         """Probe peers not measured yet (by device id, so reconnects are free)."""
@@ -915,6 +922,16 @@ class Fleet:
                 self.cond.wait(1.0)
                 vacant = [i for i, p in enumerate(self.seats)
                           if (p is None or not p.alive) and i not in self.filling]
+                busy_now = {id(p) for p in self.seats if p is not None}
+                fresh = [p for p in self.peers.values() if p.alive and id(p) not in busy_now
+                         and self._key(p) not in self.measured and p.name not in self._probing]
+            # a device that joins a crew that is already running gets its check at
+            # once (11-21: it was only measured when a seat fell empty, so a phone sat
+            # on "connecting…" and was never counted as contributing)
+            for p in fresh:
+                self._probing.add(p.name)
+                threading.Thread(target=self._measure_one, args=(p,), daemon=True).start()
+            with self.cond:
                 if not vacant:
                     continue
                 busy = {id(p) for p in self.seats if p is not None}

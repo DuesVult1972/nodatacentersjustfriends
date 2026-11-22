@@ -1221,7 +1221,7 @@ function say(s) {
   else if ((m = plain.match(/^stopped at layer (\d+): (.*)\. This device holds (\d+)/))) {
     WK.partial = `Stopped before trouble at layer ${m[1]} (${m[2]}). This device holds ${m[3]} layer${m[3] === '1' ? '' : 's'}; the network is re-planning around that.`; }
   else if (plain.startsWith('checking saved layers')) wstep('load');
-  else if ((m = plain.match(/^downloading (\d+)\/(\d+) MB/))) { wstep('load'); WK.dl = `${m[1]} / ${m[2]} MB`; WK.pct = +m[2] ? Math.min(100, 100 * m[1] / m[2]) : 0; }
+  else if ((m = plain.match(/^(downloading|loading saved layers) (\d+)\/(\d+) MB/))) { wstep('load'); WK.dl = (m[1] === 'downloading' ? '' : 'from this device: ') + `${m[2]} / ${m[3]} MB`; m = [m[0], m[2], m[3]]; WK.pct = +m[2] ? Math.min(100, 100 * m[1] / m[2]) : 0; }
   else if (plain.startsWith('using saved layers')) { wstep('load'); WK.dl = 'already packed on this device'; WK.pct = 100; }
   else if (/^layers \d+:\d+ ready on this device/.test(plain)) {
     wstep('online'); WK.pct = 100; WK.dl = '';
