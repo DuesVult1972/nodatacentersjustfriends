@@ -1705,7 +1705,7 @@ function paintGear() {
   const gm = $('#gear-mine'); if (gm.dataset.html !== mine) { gm.dataset.html = mine; gm.innerHTML = mine; }
   const html = `${moveLayers}<div class="card" style="margin-bottom:14px"><b>${me.eligible ? 'You can use the crew' : 'You can’t use the crew yet'}</b>
       <div class="note">${esc(me.why || '')}</div>
-      ${me.eligible || me.host || WK.started ? '' : '<button class="btn green" id="gear-join" style="margin-top:10px" onclick="go(\'welcome\')">Join the crew</button>'}</div>
+      ${me.host || WK.started ? '' : '<button class="btn green" id="gear-join" style="margin-top:10px" onclick="go(\'welcome\')">' + (me.eligible ? 'Contribute this device again' : 'Join the crew') + '</button>'}</div>
     <div class="gears">${cards || '<div class="card">No devices in the crew yet.</div>'}
       ${ST.host_layers ? `<div class="card gear"><h3>Host Mac</h3><span class="tag on">helping</span><div class="note" style="margin-top:6px">Carries ${ST.host_layers} layers and runs the camp</div></div>` : ''}</div>
     <div class="card" style="margin-top:14px"><b>Models</b><div class="note" id="scout-where">${esc(scoutWhere())}</div><div class="note" id="scout-net">Scout on the network: ${esc(ST.scout.where === 'pool' && ST.scout.pool ? `runs on a pool of ${ST.scout.pool.devices.length} device${ST.scout.pool.devices.length === 1 ? '' : 's'} (${ST.scout.pool.devices.join(', ')})` : ST.scout.where === 'host' ? 'runs on the host Mac' : 'off')} — ${ST.scout.available ? 'ready' : esc(ST.scout.why)}<br>
