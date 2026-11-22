@@ -331,6 +331,26 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
 };
+// Every request this page makes to its own host carries the invite code. Some iPhones never
+// keep the invite cookie (11-22: joined fine over the socket, but status said "offline" and
+// chats failed, because every plain request came back 401 without the cookie).
+(() => {
+  const f = window.fetch.bind(window);
+  window.fetch = (u, o) => {
+    try {
+      const url = typeof u === 'string' ? u : (u && u.url) || '';
+      const own = url.startsWith('/') ? !url.startsWith('//') : url.startsWith(location.origin + '/');
+      const t = own ? token() : '';
+      if (t) {
+        o = Object.assign({}, o);
+        const h = new Headers(o.headers || (typeof u !== 'string' && u ? u.headers : undefined));
+        if (!h.has('X-NDC-Token')) h.set('X-NDC-Token', t);
+        o.headers = h;
+      }
+    } catch (e) {}
+    return f(u, o);
+  };
+})();
 const devId = () => { try { return localStorage.getItem('qm_dev') || ''; } catch (e) { return ''; } };   // read fresh: created on first join
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const uid = () => Math.random().toString(36).slice(2, 10);
