@@ -37,6 +37,7 @@ TOKEN=$(cat "$RUN/invite_token")
 BIND=127.0.0.1; TLS=""; ORIGIN=http
 [ "${NODATACENTERSJUSTFRIENDS_LAN:-0}" = 1 ] && { BIND=0.0.0.0; TLS="--tls"; ORIGIN=https; }
 EXTRA=""; [ -n "${NODATACENTERSJUSTFRIENDS_MAC_MAX_LAYERS:-}" ] && EXTRA="--mac-max-layers $NODATACENTERSJUSTFRIENDS_MAC_MAX_LAYERS"
+[ -f "$RUN/host.log" ] && mv -f "$RUN/host.log" "$RUN/host.prev.log"   # keep the last run for diagnosis
 NODATACENTERSJUSTFRIENDS_PUBLIC=1 NODATACENTERSJUSTFRIENDS_UPLOAD_MBPS="${NODATACENTERSJUSTFRIENDS_UPLOAD_MBPS:-16}" PYTHONPATH=. ./.venv/bin/python -u -m mesh.cli host \
   --model "$CREW" --host $BIND --port 8800 --token "$TOKEN" --workers 1 --chat --plan auto --light "$SCOUT" --bits 4 --mac-int8 \
   $TLS $EXTRA > "$RUN/host.log" 2>&1 & H=$!

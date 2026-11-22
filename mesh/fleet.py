@@ -716,8 +716,15 @@ class Fleet:
                 # timeout while the host cut layers, HTTP 524, was learned as the PC
                 # "crashing" at 35 layers and held it back afterwards)
                 host_side = re.search(r"HTTP 5\d\d|shard manifest|short of memory", str(exc))
+                # a device that stays connected but never answers stalled (throttled tab, stuck
+                # GPU queue); out-of-memory kills the page and drops the connection instead.
+                # 11-22: an hour-long stall on the PC was learned as "crashed at 41", leaving
+                # the 30B one layer short.
+                stalled = re.search(r"did not answer request", str(exc))
                 if host_side:
                     log("load_failed_host_side", name=peer.name, note="not counted against the device")
+                elif stalled:
+                    log("load_stalled", name=peer.name, note="stalled, not a memory crash: not counted")
                 elif self.limits.load_failed(peer.dev, model_id, span[1] - span[0]):
                     log("device_limit_learned", name=peer.name, layers=span[1] - span[0],
                         note="failed twice at this size: fewer layers from now on")
