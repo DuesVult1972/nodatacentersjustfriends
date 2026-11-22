@@ -1,4 +1,4 @@
-"""One-file installer for Qwen Mesh (macOS and Windows).
+"""One-file installer for Nodatacentersjustfriends (macOS and Windows).
 
     python install/install.py                 # coordinator + worker on this Mac
     python install/install.py --worker        # this machine is a friend's worker
@@ -156,7 +156,7 @@ def write_worker_bundle(model_id: str, model_dir: Path, layers: list[int] | None
     python = ROOT / ".venv" / "Scripts" / "python.exe"
     bat.write_text(
         "@echo off\r\n"
-        "title Qwen Mesh worker\r\n"
+        "title Nodatacentersjustfriends worker\r\n"
         f'cd /d "{ROOT}"\r\n'
         f'"{python}" -m mesh.worker --model "{model_dir}" --layers {layer_arg} '
         f"--device auto --dtype bfloat16 --threads 4 --name {name} --host 0.0.0.0 "
@@ -179,7 +179,7 @@ def write_worker_bundle(model_id: str, model_dir: Path, layers: list[int] | None
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Install Qwen Mesh on this machine")
+    parser = argparse.ArgumentParser(description="Install Nodatacentersjustfriends on this machine")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--model-dir", default=None)
     parser.add_argument("--worker", action="store_true",
@@ -193,7 +193,7 @@ def main(argv=None) -> int:
     parser.add_argument("--no-prompt", action="store_true")
     args = parser.parse_args(argv)
 
-    log(f"Qwen Mesh installer — {platform.system()} {platform.machine()}")
+    log(f"Nodatacentersjustfriends installer — {platform.system()} {platform.machine()}")
     log(f"repo: {ROOT}")
     python = venv_python()
     if not args.skip_deps:

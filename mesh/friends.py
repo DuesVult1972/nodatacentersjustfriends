@@ -8,7 +8,7 @@ corrects it in plain words.
 
 Using the crew (the shared network) requires contributing: the asking device must
 be in the pool and have answered real work (forwards). The host Mac always counts.
-QWENMESH_OPEN_CREW=1 turns the check off for development.
+NODATACENTERSJUSTFRIENDS_OPEN_CREW=1 turns the check off for development.
 
     /                 the app: device check (first visit), home, chats + projects,
                       the prompt-builder, map, gear (pages in friends_ui.py)
@@ -40,9 +40,9 @@ FOX = {p.stem for p in FOX_DIR.glob("*.webp")}
 # ---------------------------------------------------------------------------
 # routing: Scout or the crew (tunable, observable, correctable)
 # ---------------------------------------------------------------------------
-ROUTE_WORDS = int(os.environ.get("QWENMESH_ROUTE_WORDS", "60"))
+ROUTE_WORDS = int(os.environ.get("NODATACENTERSJUSTFRIENDS_ROUTE_WORDS", "60"))
 DEEP = [w.strip() for w in os.environ.get(
-    "QWENMESH_ROUTE_KEYWORDS",
+    "NODATACENTERSJUSTFRIENDS_ROUTE_KEYWORDS",
     "plan,strategy,analyze,analyse,compare,research,step by step,in depth,detailed,"
     "essay,report,write code,debug,proof,itinerary,business plan,outline").split(",") if w.strip()]
 ASK_CREW = re.compile(r"\b(ask|call|get|bring)( in)? the crew\b|\bthink (really )?hard\b", re.I)
@@ -150,7 +150,7 @@ def attach(state, light_path: str | None = None) -> None:
     """Give a HostState its job board (and Scout's model, if configured)."""
     if getattr(state, "jobs", None) is not None:
         return
-    light_path = light_path or os.environ.get("QWENMESH_LIGHT", "")
+    light_path = light_path or os.environ.get("NODATACENTERSJUSTFRIENDS_LIGHT", "")
     state.light = LightModel(light_path) if light_path else None
 
     def heavy_ok():
@@ -255,9 +255,9 @@ def eligibility(state, dev: str, client: str) -> tuple[bool, str]:
 
 
 def _eligibility(state, dev: str, client: str) -> tuple[bool, str]:
-    if os.environ.get("QWENMESH_OPEN_CREW") == "1":
+    if os.environ.get("NODATACENTERSJUSTFRIENDS_OPEN_CREW") == "1":
         return True, "open crew (development setting)"
-    if client in ("127.0.0.1", "::1", "localhost") and os.environ.get("QWENMESH_LOCAL_IS_HOST", "1") == "1":
+    if client in ("127.0.0.1", "::1", "localhost") and os.environ.get("NODATACENTERSJUSTFRIENDS_LOCAL_IS_HOST", "1") == "1":
         return True, "this is the host"
     if not dev:
         return False, "join the crew to use the shared network"
@@ -298,8 +298,8 @@ def friends_status(state, dev: str = "", client: str = "") -> dict:
     demo = bool(getattr(state, "demo", False))
     region = getattr(state, "demo_regions", None)
     if region is None:      # the real pool is one place: this host's camp (coarse label only)
-        region = [{"name": os.environ.get("QWENMESH_REGION", "Home"),
-                   "spot": os.environ.get("QWENMESH_REGION_SPOT", ""),
+        region = [{"name": os.environ.get("NODATACENTERSJUSTFRIENDS_REGION", "Home"),
+                   "spot": os.environ.get("NODATACENTERSJUSTFRIENDS_REGION_SPOT", ""),
                    "online": len(online), "available": len(contributing), "active": active,
                    "you": True}]
     regions = [dict(r, online=_mask(r["online"]), available=_mask(r["available"]),
@@ -323,7 +323,7 @@ def friends_status(state, dev: str = "", client: str = "") -> dict:
         "me": {"eligible": eligible, "why": why_e,
                # the host machine itself: it coordinates, it does not join as a device
                "host": (not demo and client in ("127.0.0.1", "::1", "localhost")
-                        and os.environ.get("QWENMESH_LOCAL_IS_HOST", "1") == "1")},
+                        and os.environ.get("NODATACENTERSJUSTFRIENDS_LOCAL_IS_HOST", "1") == "1")},
         "jobs": jobs,
         "since": {"opened": state.jobs.opened, "crew_jobs": state.jobs.done["heavy"]["jobs"],
                   "crew_words": state.jobs.done["heavy"]["tokens"],

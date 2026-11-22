@@ -26,7 +26,7 @@ Phones are **not** part of this test: the iOS app has never been compiled or sig
 **macOS**
 
 ```bash
-git clone <repo> qwen-mesh && cd qwen-mesh          # or unzip the handoff
+git clone <repo> nodatacentersjustfriends && cd nodatacentersjustfriends          # or unzip the handoff
 python3.13 -m venv .venv
 ./.venv/bin/pip install torch transformers safetensors numpy
 ```

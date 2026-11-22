@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")/../.."
 OUT="${1:-$(mktemp -d)}"; mkdir -p "$OUT"; echo start > "$OUT/mem.txt"
-QWENMESH_LOCAL_IS_HOST=0 QWENMESH_SPIKE_MAX_MB=2048 PYTHONPATH=. ./.venv/bin/python -u -m mesh.cli host --model models/Qwen3-0.6B --host 127.0.0.1 \
+NODATACENTERSJUSTFRIENDS_LOCAL_IS_HOST=0 NODATACENTERSJUSTFRIENDS_SPIKE_MAX_MB=2048 PYTHONPATH=. ./.venv/bin/python -u -m mesh.cli host --model models/Qwen3-0.6B --host 127.0.0.1 \
   --port 8800 --token e2e --workers 2 --chat --plan auto --light models/Qwen3-0.6B > "$OUT/host.log" 2>&1 & H=$!
 trap 'kill $H 2>/dev/null' EXIT
 until grep -q waiting_for_workers "$OUT/host.log"; do sleep 1; done

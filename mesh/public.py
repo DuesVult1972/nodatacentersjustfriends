@@ -1,5 +1,5 @@
 """Going online (2026-11-21): the gate in front of the host when it is reachable
-from the internet through a tunnel (QWENMESH_PUBLIC=1).
+from the internet through a tunnel (NODATACENTERSJUSTFRIENDS_PUBLIC=1).
 
 The danger this closes: a tunnel (cloudflared) connects to the host from this
 Mac, so every internet request arrives from 127.0.0.1. Without this gate every
@@ -13,7 +13,7 @@ For everyone else, in public mode:
   * only the app's own routes are reachable; every developer/test page is 404
   * per-address rate limits, at most 3 crew/Scout jobs in line per address,
     at most 8 device connections per address and 200 overall
-  * layer downloads share a speed cap (QWENMESH_UPLOAD_MBPS, default 12 Mbps),
+  * layer downloads share a speed cap (NODATACENTERSJUSTFRIENDS_UPLOAD_MBPS, default 12 Mbps),
     so a friend's first join does not swamp the uplink (measured 11-21: 23.7 Mbps
     up, and 2.8 s of lag when it is full)
 """
@@ -27,9 +27,9 @@ import time
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
 
-PUBLIC = os.environ.get("QWENMESH_PUBLIC") == "1"
+PUBLIC = os.environ.get("NODATACENTERSJUSTFRIENDS_PUBLIC") == "1"
 COOKIE = "ndc_token"
-UPLOAD_MBPS = float(os.environ.get("QWENMESH_UPLOAD_MBPS", "12"))
+UPLOAD_MBPS = float(os.environ.get("NODATACENTERSJUSTFRIENDS_UPLOAD_MBPS", "12"))
 
 ALLOW_GET = {"/", "/worker", "/probe", "/friends/status", "/shader.js", "/shard", "/shard/head",
              "/scout/local/info", "/scout/tokenizer.json", "/scout/tokenizer.js", "/ws", "/diag/report"}

@@ -14,7 +14,7 @@ IPAD = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"
 class IdentifyTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        os.environ["QWENMESH_SIGNATURES"] = os.path.join(self.tmp, "sigs.jsonl")
+        os.environ["NODATACENTERSJUSTFRIENDS_SIGNATURES"] = os.path.join(self.tmp, "sigs.jsonl")
         import importlib
 
         import mesh.devices as d

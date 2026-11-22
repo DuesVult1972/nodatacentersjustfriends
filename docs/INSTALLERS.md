@@ -108,7 +108,7 @@ reachable, and prints the specific fix.
 
 `--host 127.0.0.1` (the default) is unreachable from a phone. `link` refuses to
 claim success unless the port is actually open on that address, and it writes
-`~/Desktop/Qwen Mesh.webloc`, which AirDrop hands to an iPhone or iPad as a link.
+`~/Desktop/Nodatacentersjustfriends.webloc`, which AirDrop hands to an iPhone or iPad as a link.
 The page it points at is the 28-layer GPU self-test, so opening the link measures
 the device.
 

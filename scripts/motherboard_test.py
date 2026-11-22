@@ -28,7 +28,7 @@ PROMPTS = [
 ]
 MAX_TOKENS = 96
 import os  # noqa: E402
-_D = [p for p in os.environ.get("QWENMESH_DRAFT", "").split(",") if p]
+_D = [p for p in os.environ.get("NODATACENTERSJUSTFRIENDS_DRAFT", "").split(",") if p]
 SMALL = _D[1] if len(_D) > 1 else None  # second drafter listed = the comparison one
 CTX = ssl._create_unverified_context()
 

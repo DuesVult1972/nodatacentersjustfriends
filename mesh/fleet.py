@@ -25,7 +25,7 @@ import json
 import os
 import re
 
-CREW_CTX = min(2048, int(os.environ.get("QWENMESH_CREW_CTX", "2048")))   # 2048 = the device attention kernel's limit (webbk ATTN_MAX_CTX)
+CREW_CTX = min(2048, int(os.environ.get("NODATACENTERSJUSTFRIENDS_CREW_CTX", "2048")))   # 2048 = the device attention kernel's limit (webbk ATTN_MAX_CTX)
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -62,8 +62,8 @@ class DeviceLimits:
     at which the page was killed. Stored as JSON so it survives host restarts."""
 
     def __init__(self, path: str | Path | None = None):
-        default = Path.home() / ".qwenmesh" / "device_limits.json"
-        self.path = Path(path or os.environ.get("QWENMESH_LIMITS") or default)
+        default = Path.home() / ".nodatacentersjustfriends" / "device_limits.json"
+        self.path = Path(path or os.environ.get("NODATACENTERSJUSTFRIENDS_LIMITS") or default)
         self._lock = threading.Lock()
         try:
             self.data = json.loads(self.path.read_text())
@@ -490,8 +490,8 @@ class Fleet:
                                    "desktop_budget_mb": self.desktop_budget_mb or None,
                                    "bits": self.bits,
                                    "budgets": self.budgets or None,
-                                   # tests/demos: cap the device memory test (QWENMESH_SPIKE_MAX_MB)
-                                   "spike_max_mb": int(os.environ.get("QWENMESH_SPIKE_MAX_MB", "0")) or None},
+                                   # tests/demos: cap the device memory test (NODATACENTERSJUSTFRIENDS_SPIKE_MAX_MB)
+                                   "spike_max_mb": int(os.environ.get("NODATACENTERSJUSTFRIENDS_SPIKE_MAX_MB", "0")) or None},
                                   timeout=120, idle=60)
             result = {"ms_per_layer": float(reply["ms_per_layer"]),
                       "budget_mb": float(reply.get("budget_mb", 400)),
@@ -563,8 +563,8 @@ class Fleet:
             ms = mac_ms_per_layer(self.model_path, self.cfg, device, dtype)
             # the speed check times float16 layers; with --bits 4 the Mac runs Q4
             # layers ~2.7x faster (11-18: check 8.9 ms, real 3.25 ms per 14B layer)
-            if os.environ.get("QWENMESH_MAC_MS"):
-                ms = float(os.environ["QWENMESH_MAC_MS"])
+            if os.environ.get("NODATACENTERSJUSTFRIENDS_MAC_MS"):
+                ms = float(os.environ["NODATACENTERSJUSTFRIENDS_MAC_MS"])
             fit = mac_layer_budget(self.cfg, dtype)      # measured free memory (mesh/memguard.py)
             cap = min(self.mac_max_layers, fit) if self.mac_max_layers else fit
             self._mac_cache = (ms, min(cap, self.cfg.layers), dtype)
@@ -636,7 +636,7 @@ class Fleet:
         try:
             if self.objective == "throughput":
                 plan = plan_throughput(devices, self.cfg.layers, mac_ms, mac_cap,
-                                       head_ms=float(os.environ.get("QWENMESH_HEAD_MS", "5")))
+                                       head_ms=float(os.environ.get("NODATACENTERSJUSTFRIENDS_HEAD_MS", "5")))
             else:
                 plan = plan_latency(devices, self.cfg.layers, mac_ms, mac_cap)
         except PlanError as exc:
@@ -671,8 +671,8 @@ class Fleet:
         header = {"op": "hello", "proto": 1, "token": self.token,
                   "name": peer.name, "model": model_id,
                   "start": start, "end": end, "session": "probe",
-                  # throwaway GPU work between turns: OFF unless QWENMESH_WARM=1 (Butch 11-18: real work only)
-                  "warm": os.environ.get("QWENMESH_WARM", "0") == "1",
+                  # throwaway GPU work between turns: OFF unless NODATACENTERSJUSTFRIENDS_WARM=1 (Butch 11-18: real work only)
+                  "warm": os.environ.get("NODATACENTERSJUSTFRIENDS_WARM", "0") == "1",
                   # room for this many tokens of one conversation (prompt + answer); the
                   # host never sends more (mesh/friends.py trims). 11-21: devices used a
                   # silent 1,024 default and a long follow-up came back as "!!!!"

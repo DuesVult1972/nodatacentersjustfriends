@@ -1,5 +1,5 @@
 """Two guesses in flight on the real devices (run after the device pages are refreshed).
-    QWENMESH_DRAFT=models/Qwen3-1.7B,models/Qwen3-0.6B PYTHONPATH=. .venv/bin/python scripts/spare_test.py https://localhost:8780 host.log
+    NODATACENTERSJUSTFRIENDS_DRAFT=models/Qwen3-1.7B,models/Qwen3-0.6B PYTHONPATH=. .venv/bin/python scripts/spare_test.py https://localhost:8780 host.log
 For each drafter: assembly line one guess vs two guesses (spare lane); every
 answer must equal plain decoding."""
 import json, os, sys, time
@@ -7,7 +7,7 @@ sys.path.insert(0, "scripts")
 from motherboard_test import PROMPTS, chat, events, get
 
 def main(host, log):
-    drafts = [p for p in os.environ.get("QWENMESH_DRAFT", "models/Qwen3-0.6B").split(",") if p]
+    drafts = [p for p in os.environ.get("NODATACENTERSJUSTFRIENDS_DRAFT", "models/Qwen3-0.6B").split(",") if p]
     while True:                              # host may still be starting
         try:
             if json.loads(get(host, "/status", 10)).get("peers"):

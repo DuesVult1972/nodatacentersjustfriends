@@ -12,20 +12,20 @@
 #   https://*.trycloudflare.com quick tunnel. Cloudflare carries the encrypted
 #   traffic and can see it decrypted either way.
 # - memory watchdog: stops the host if free memory drops below 30%
-# - QWENMESH_LAN=1: devices on the home Wi-Fi can also open https://<this Mac>:8800
+# - NODATACENTERSJUSTFRIENDS_LAN=1: devices on the home Wi-Fi can also open https://<this Mac>:8800
 #   (self-signed certificate, the invite code is still required) and fetch layers
 #   at Wi-Fi speed instead of twice through the internet uplink. The tunnel then
-#   talks HTTPS to the host. QWENMESH_MAC_MAX_LAYERS caps the Mac's share of a big
+#   talks HTTPS to the host. NODATACENTERSJUSTFRIENDS_MAC_MAX_LAYERS caps the Mac's share of a big
 #   crew model (the rest must come from devices).
 #   30B on the CAD PC + Mac (11-21):
-#     QWENMESH_LAN=1 QWENMESH_MAC_MAX_LAYERS=13 QWENMESH_DEVICE_SCOUT=0 QWENMESH_MAC_MS=2.2 \
+#     NODATACENTERSJUSTFRIENDS_LAN=1 NODATACENTERSJUSTFRIENDS_MAC_MAX_LAYERS=13 NODATACENTERSJUSTFRIENDS_DEVICE_SCOUT=0 NODATACENTERSJUSTFRIENDS_MAC_MS=2.2 \
 #       bash scripts/go_online.sh models/Qwen3-30B-A3B-2507-AWQ
 #   (the Mac measures its own free memory and may take fewer: mesh/memguard.py)
 set -e
 cd "$(dirname "$0")/.."
 NEW=0; [ "$1" = "--new-invite" ] && { NEW=1; shift; }
 CREW="${1:-models/Qwen3-1.7B}"; SCOUT="${2:-models/Qwen3-0.6B}"
-RUN="${QWENMESH_RUN_DIR:-$HOME/.qwenmesh/online}"; mkdir -p "$RUN"; chmod 700 "$RUN"
+RUN="${NODATACENTERSJUSTFRIENDS_RUN_DIR:-$HOME/.nodatacentersjustfriends/online}"; mkdir -p "$RUN"; chmod 700 "$RUN"
 umask 077
 if [ "$NEW" = 1 ] || [ ! -s "$RUN/invite_token" ]; then
   PYTHONPATH=. ./.venv/bin/python -c "from mesh.invite import new_code; print(new_code())" > "$RUN/invite_token"
@@ -35,9 +35,9 @@ TOKEN=$(cat "$RUN/invite_token")
 # (--mac-int8 with --bits 4; without it a 1.7B crew sat in fp32 on the GPU, ~10 GB wired, 11-21)
 # and ~2/3 of the measured 23.7 Mbps uplink
 BIND=127.0.0.1; TLS=""; ORIGIN=http
-[ "${QWENMESH_LAN:-0}" = 1 ] && { BIND=0.0.0.0; TLS="--tls"; ORIGIN=https; }
-EXTRA=""; [ -n "${QWENMESH_MAC_MAX_LAYERS:-}" ] && EXTRA="--mac-max-layers $QWENMESH_MAC_MAX_LAYERS"
-QWENMESH_PUBLIC=1 QWENMESH_UPLOAD_MBPS="${QWENMESH_UPLOAD_MBPS:-16}" PYTHONPATH=. ./.venv/bin/python -u -m mesh.cli host \
+[ "${NODATACENTERSJUSTFRIENDS_LAN:-0}" = 1 ] && { BIND=0.0.0.0; TLS="--tls"; ORIGIN=https; }
+EXTRA=""; [ -n "${NODATACENTERSJUSTFRIENDS_MAC_MAX_LAYERS:-}" ] && EXTRA="--mac-max-layers $NODATACENTERSJUSTFRIENDS_MAC_MAX_LAYERS"
+NODATACENTERSJUSTFRIENDS_PUBLIC=1 NODATACENTERSJUSTFRIENDS_UPLOAD_MBPS="${NODATACENTERSJUSTFRIENDS_UPLOAD_MBPS:-16}" PYTHONPATH=. ./.venv/bin/python -u -m mesh.cli host \
   --model "$CREW" --host $BIND --port 8800 --token "$TOKEN" --workers 1 --chat --plan auto --light "$SCOUT" --bits 4 --mac-int8 \
   $TLS $EXTRA > "$RUN/host.log" 2>&1 & H=$!
 CONF="$RUN/tunnel.yml"

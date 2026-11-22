@@ -3,12 +3,12 @@
 #   cloudflared tunnel login        (Butch, once: authorizes the domain in the browser)
 #   bash scripts/tunnel_setup.sh [domain]
 # Creates the named tunnel "ndcjf", points the bare domain and www at it (DNS
-# records in Cloudflare) and writes ~/.qwenmesh/online/tunnel.yml. Hubs stay
+# records in Cloudflare) and writes ~/.nodatacentersjustfriends/online/tunnel.yml. Hubs stay
 # invisible: one public address for everyone.
 set -e
 DOMAIN="${1:-nodatacentersjustfriends.com}"
 NAME=ndcjf
-RUN="${QWENMESH_RUN_DIR:-$HOME/.qwenmesh/online}"; mkdir -p "$RUN"; chmod 700 "$RUN"; umask 077
+RUN="${NODATACENTERSJUSTFRIENDS_RUN_DIR:-$HOME/.nodatacentersjustfriends/online}"; mkdir -p "$RUN"; chmod 700 "$RUN"; umask 077
 [ -f "$HOME/.cloudflared/cert.pem" ] || { echo "run 'cloudflared tunnel login' first"; exit 1; }
 cloudflared tunnel info "$NAME" >/dev/null 2>&1 || cloudflared tunnel create "$NAME"
 ID=$(cloudflared tunnel list -o json | python3 -c "import json,sys; print([t['id'] for t in json.load(sys.stdin) if t['name']=='$NAME'][0])")

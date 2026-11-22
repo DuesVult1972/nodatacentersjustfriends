@@ -1,5 +1,5 @@
 #!/bin/bash
-# Double-click to install Qwen Mesh on this Mac (nothing system-wide, no sudo).
+# Double-click to install Nodatacentersjustfriends on this Mac (nothing system-wide, no sudo).
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 ./.venv/bin/python --version >/dev/null 2>&1

@@ -19,7 +19,7 @@ REPORTS: list[dict] = []
 PAGE = """<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Qwen Mesh</title>
+<title>Nodatacentersjustfriends</title>
 <style>
  :root { color-scheme: dark; }
  body { font: 16px/1.5 -apple-system, system-ui, sans-serif; margin: 0;
@@ -40,7 +40,7 @@ PAGE = """<!doctype html>
  #meta { color: #8b94a7; font-size: 13px; margin-top: 8px; }
 </style></head>
 <body>
-<header><h1>Qwen Mesh</h1><span id="plan">loading cluster…</span></header>
+<header><h1>Nodatacentersjustfriends</h1><span id="plan">loading cluster…</span></header>
 <main>
   <textarea id="q" placeholder="Ask the model something…"></textarea>
   <button id="go" onclick="ask()">Send</button>
@@ -88,7 +88,7 @@ async function ask() {
 DIAG_PAGE = r"""<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Qwen Mesh — device check</title>
+<title>Nodatacentersjustfriends — device check</title>
 <style>
  :root { color-scheme: dark; }
  body { font: 16px/1.55 -apple-system, system-ui, sans-serif; margin: 0;

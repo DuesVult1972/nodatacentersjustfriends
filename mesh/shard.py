@@ -300,9 +300,9 @@ def _save_bounded(cache_dir: Path, meta: Path, blob_path: Path, manifest: dict,
                   blob: bytes) -> None:
     """Save a cut slice for next time, but never fill the disk: every re-plan
     can cut new ranges, and on 2026-11-16 ~40 of them (13 GB) filled it. Keeps
-    the cache under QWENMESH_SHARD_CACHE_GB (default 3), evicting the least
+    the cache under NODATACENTERSJUSTFRIENDS_SHARD_CACHE_GB (default 3), evicting the least
     recently used slices, and saves nothing when under 2 GB would be left."""
-    cap = float(os.environ.get("QWENMESH_SHARD_CACHE_GB", "3")) * 1e9
+    cap = float(os.environ.get("NODATACENTERSJUSTFRIENDS_SHARD_CACHE_GB", "3")) * 1e9
     if len(blob) > cap or shutil.disk_usage(cache_dir).free - len(blob) < 2e9:
         return
     # several layer requests run at once and evict side by side: a file another

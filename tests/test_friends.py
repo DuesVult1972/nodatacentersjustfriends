@@ -128,7 +128,7 @@ class PagesTest(unittest.TestCase):
     def test_device_identify_and_confirm(self):
         import os
         import tempfile
-        os.environ["QWENMESH_SIGNATURES"] = os.path.join(tempfile.mkdtemp(), "s.jsonl")
+        os.environ["NODATACENTERSJUSTFRIENDS_SIGNATURES"] = os.path.join(tempfile.mkdtemp(), "s.jsonl")
         import importlib
 
         import mesh.devices

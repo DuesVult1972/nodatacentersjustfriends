@@ -1042,7 +1042,7 @@ async function loadSlice(shardUrl, opts = {}) {
     manifest = await metaResp.json();
   }
   const total = manifest.bytes;
-  const CACHE = 'qwenmesh-shards-v1';
+  const CACHE = 'qwenmesh-shards-v1';   // old name kept on purpose: renaming it makes every device re-download its layers
   // Remember when each saved slice was last used; the worker page deletes
   // slices unused for a day (see pruneOldSlices in the page).
   const markUsed = (key) => {
@@ -3695,7 +3695,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
 SELFTEST_PAGE = """<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Qwen Mesh — GPU block parity</title>
+<title>Nodatacentersjustfriends — GPU block parity</title>
 <style>
  :root { color-scheme: dark; }
  body { font: 15px/1.5 -apple-system, system-ui, sans-serif; margin: 0;

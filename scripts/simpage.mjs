@@ -34,7 +34,7 @@ const cache = {
   async delete(k) { const f = keyFile(keyOf(k)); if (existsSync(f)) { unlinkSync(f); return true; } return false; },
 };
 globalThis.caches = { open: async () => cache, delete: async () => { rmSync(cacheDir, { recursive: true, force: true }); mkdirSync(cacheDir, { recursive: true }); return true; } };
-const url = new URL(`${host}/worker?token=qwenmesh&name=${encodeURIComponent(profile.name || 'device')}`);
+const url = new URL(`${host}/worker?token=nodatacentersjustfriends&name=${encodeURIComponent(profile.name || 'device')}`);
 globalThis.location = { search: url.search, protocol: url.protocol, host: url.host, href: url.href,
                         reload: () => post({ type: 'reload' }) };
 Object.defineProperty(globalThis, 'navigator', { value: { userAgent: profile.ua, maxTouchPoints: profile.touch || 0 },

@@ -87,7 +87,7 @@ def info(state) -> dict:
     if not path or getattr(state, "demo", False):
         return {"available": False, "why": "no small model on this host" if not path else "demo mode"}
     import os
-    if os.environ.get("QWENMESH_DEVICE_SCOUT") == "0":
+    if os.environ.get("NODATACENTERSJUSTFRIENDS_DEVICE_SCOUT") == "0":
         # a big crew model needs every bit of device memory (11-21, 30B on the PC):
         # Scout answers from the host and devices keep nothing back for it
         return {"available": False, "why": "Scout runs on the host while the crew needs all device memory"}

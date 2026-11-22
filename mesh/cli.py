@@ -654,10 +654,10 @@ def main(argv=None) -> int:
         start, end = (int(v) for v in args.layers.split(":"))
         if args.draft_model:
             import os as _os
-            _os.environ["QWENMESH_DRAFT"] = args.draft_model
+            _os.environ["NODATACENTERSJUSTFRIENDS_DRAFT"] = args.draft_model
         if args.light:
             import os as _os
-            _os.environ["QWENMESH_LIGHT"] = args.light
+            _os.environ["NODATACENTERSJUSTFRIENDS_LIGHT"] = args.light
         return serve_host(args.model, (start, end), args.token or _secrets.token_urlsafe(16),
                           args.host, args.port, args.tls, args.check,
                           workers=args.workers, phone_layers=args.phone_layers,

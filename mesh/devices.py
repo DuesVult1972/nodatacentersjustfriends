@@ -14,7 +14,7 @@ uses `prior_mb` as how far to test memory (an M4 iPad is tested up to M4-class
 numbers, not phone numbers) and the layers it gets come from what it proves.
 
 Signatures a person has confirmed ("this is my iPad Air M2") are stored in
-~/.qwenmesh/device_signatures.jsonl and win over the table next time.
+~/.nodatacentersjustfriends/device_signatures.jsonl and win over the table next time.
 """
 from __future__ import annotations
 
@@ -144,8 +144,8 @@ def discrete_vram_gb(gpu_name: str):
             return gb
     return None
 
-CONFIRMED = Path(os.environ.get("QWENMESH_SIGNATURES")
-                 or Path.home() / ".qwenmesh" / "device_signatures.jsonl")
+CONFIRMED = Path(os.environ.get("NODATACENTERSJUSTFRIENDS_SIGNATURES")
+                 or Path.home() / ".nodatacentersjustfriends" / "device_signatures.jsonl")
 
 
 def _num(v, d=0.0) -> float:

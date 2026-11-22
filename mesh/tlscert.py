@@ -54,7 +54,7 @@ def ensure_cert(directory: Path = CERT_DIR) -> tuple[Path, Path, bool]:
     command = [
         "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
         "-keyout", str(key), "-out", str(cert), "-days", "365",
-        "-subj", "/CN=Qwen Mesh",
+        "-subj", "/CN=Nodatacentersjustfriends",
         "-addext", f"subjectAltName={san}",
     ]
     result = subprocess.run(command, capture_output=True, text=True)

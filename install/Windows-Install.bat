@@ -1,6 +1,6 @@
 @echo off
-rem Double-click to install Qwen Mesh on this PC.
-title Qwen Mesh installer
+rem Double-click to install Nodatacentersjustfriends on this PC.
+title Nodatacentersjustfriends installer
 cd /d "%~dp0.."
 where py >/dev/null 2>/dev/null
 if %errorlevel%==0 (

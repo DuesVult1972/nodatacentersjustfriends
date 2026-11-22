@@ -1,5 +1,5 @@
 #!/bin/bash
-# Qwen Mesh — start the chat window against the cluster in nodes.json.
+# Nodatacentersjustfriends — start the chat window against the cluster in nodes.json.
 #
 # Checks the peers first (doctor), refuses to start if one is down, then serves the
 # web UI. Use Mac-Start.command for a local-only session.
@@ -33,6 +33,6 @@ while lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; do
     [ "$PORT" -gt 8800 ] && { echo "no free port near 8765"; exit 1; }
 done
 
-echo "starting Qwen Mesh on http://127.0.0.1:$PORT"
+echo "starting Nodatacentersjustfriends on http://127.0.0.1:$PORT"
 ( sleep 6; open "http://127.0.0.1:$PORT" ) &
 PYTHONPATH=. exec .venv/bin/python -m mesh.cli web --nodes nodes.json --port "$PORT"

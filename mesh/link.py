@@ -139,7 +139,7 @@ def _worker_link(args) -> int:
         url = url.replace(f"//{host}:", f"//{name}:", 1)
         host = name
     listening = port_open(host, port)
-    out = Path(args.out) if args.out else Path.home() / "Desktop" / "Qwen Mesh Worker.webloc"
+    out = Path(args.out) if args.out else Path.home() / "Desktop" / "Nodatacentersjustfriends Worker.webloc"
     write_webloc(out, url)
     if args.json:
         print(json.dumps({"url": url, "listening": listening, "webloc": str(out),
@@ -200,7 +200,7 @@ def main(argv=None) -> int:
     check_url = None
     if scheme == "https" and port_open(host, args.port + 1):
         check_url = f"http://{host}:{args.port + 1}/diag"
-    out = Path(args.out) if args.out else Path.home() / "Desktop" / "Qwen Mesh.webloc"
+    out = Path(args.out) if args.out else Path.home() / "Desktop" / "Nodatacentersjustfriends.webloc"
     write_webloc(out, url)
 
     if args.json:

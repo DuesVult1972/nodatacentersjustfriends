@@ -10,7 +10,7 @@ This handoff REPLACES the prior UI specification where conflicting. In particula
 - **Live global/regional network MAP** is a core screen, not merely numerical counters. Protect contributor privacy.
 
 ## Brand and thesis
-Public name: **No Data Centers, Just Friends** (NDCJF). Engine: **QwenMesh**.
+Public name: **No Data Centers, Just Friends** (NDCJF). Engine: **Nodatacentersjustfriends**.
 Tagline candidate: **Big AI. Small devices. Together.**
 Emotional territory: the digital frontier; independent people, grassroots cooperation, friendly competition, exploration, and collective capability without a central data-center owner. Avoid corporate AI imagery, cyberpunk, dystopia, or partisan slogans. Product must feel welcoming and useful, not ideological or childish.
 

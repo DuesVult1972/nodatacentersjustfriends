@@ -1,4 +1,4 @@
-# Qwen Mesh
+# Nodatacentersjustfriends
 
 **New here? Read [HANDOFF.md](HANDOFF.md) first** — the thesis, what is proven with
 numbers, the one blocking bug and its fix, and the 90-minute resume plan.

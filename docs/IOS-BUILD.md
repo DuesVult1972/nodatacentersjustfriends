@@ -38,7 +38,7 @@ xcrun devicectl device install app --device <UDID> build/Build/Products/Release-
 Expected first-build errors, and what they mean:
 
 * `Signing for "MeshWorker" requires a development team` → Team ID or Apple ID
-  missing, or the bundle id `dev.qwenmesh.worker` is already registered to
+  missing, or the bundle id `dev.nodatacentersjustfriends.worker` is already registered to
   another account (change it in `project.yml`).
 * `Unable to install ... application-identifier entitlement` → the device is in
   a different team, or Developer Mode is off.
@@ -50,7 +50,7 @@ Expected first-build errors, and what they mean:
 The app looks for `Documents/Qwen3-0.6B/{config.json,model.safetensors}` and the
 Info.plist enables file sharing, so:
 
-1. `open ~/QwenMesh/models/Qwen3-0.6B` and copy the folder to the device through
+1. `open ~/Nodatacentersjustfriends/models/Qwen3-0.6B` and copy the folder to the device through
    Finder → device → Files → Mesh Worker.
 2. Open the app: it reports `13..<21 resident` once the weights are uploaded to
    the GPU.

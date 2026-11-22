@@ -69,12 +69,12 @@ class Run:
         self.limits = limits or (self.dir / "limits.json")
         self.log_path = self.dir / f"host-{int(time.time())}.log"
         args = [sys.executable, "-u", "-m", "mesh.cli", "host", "--model", MODEL,
-                "--plan", "auto", "--chat", "--token", "qwenmesh", "--port", str(PORT),
+                "--plan", "auto", "--chat", "--token", "nodatacentersjustfriends", "--port", str(PORT),
                 "--workers", str(workers), "--mac-max-layers", str(mac_max),
                 "--grace", str(grace), "--settle", "2", "--load-idle", str(load_idle), *extra]
         for b in budgets:
             args += ["--budget", b]
-        env = dict(os.environ, PYTHONPATH=str(ROOT), QWENMESH_LIMITS=str(self.limits))
+        env = dict(os.environ, PYTHONPATH=str(ROOT), NODATACENTERSJUSTFRIENDS_LIMITS=str(self.limits))
         self.host = subprocess.Popen(args, cwd=ROOT, env=env, stdout=open(self.log_path, "w"),
                                      stderr=subprocess.STDOUT)
         self.sims: dict[str, subprocess.Popen] = {}

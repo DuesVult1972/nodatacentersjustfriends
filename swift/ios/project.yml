@@ -4,7 +4,7 @@
 # NOTE: this project has never been compiled here (no full Xcode on this Mac).
 name: MeshWorker
 options:
-  bundleIdPrefix: dev.qwenmesh
+  bundleIdPrefix: dev.nodatacentersjustfriends
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
@@ -22,7 +22,7 @@ targets:
       path: Info.plist
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.qwenmesh.worker
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nodatacentersjustfriends.worker
         PRODUCT_NAME: MeshWorker
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"

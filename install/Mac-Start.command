@@ -1,5 +1,5 @@
 #!/bin/bash
-# Qwen Mesh — start the chat window on this Mac.
+# Nodatacentersjustfriends — start the chat window on this Mac.
 #
 # Local only: every layer runs on this machine. For a cluster with friends' PCs use
 # Mac-Start-Cluster.command instead.
@@ -29,7 +29,7 @@ except Exception:
 PY
 )
 
-echo "starting Qwen Mesh on http://127.0.0.1:$PORT  (model: $MODEL_PATH)"
+echo "starting Nodatacentersjustfriends on http://127.0.0.1:$PORT  (model: $MODEL_PATH)"
 echo "leave this window open; close it to stop."
 ( sleep 6; open "http://127.0.0.1:$PORT" ) &
 PYTHONPATH=. exec .venv/bin/python -m mesh.cli web --model "$MODEL_PATH" --port "$PORT"

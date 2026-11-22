@@ -20,7 +20,7 @@ import re
 import subprocess
 import time
 
-WATCHDOG_FREE = float(os.environ.get("QWENMESH_WATCHDOG_FREE", "30")) / 100   # go_online.sh's line
+WATCHDOG_FREE = float(os.environ.get("NODATACENTERSJUSTFRIENDS_WATCHDOG_FREE", "30")) / 100   # go_online.sh's line
 MARGIN = 0.06                      # stay this far above the line (spikes the sampler misses)
 
 

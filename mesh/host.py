@@ -26,7 +26,7 @@ from .wsproto import WSSocket, handshake
 WORKER_PAGE = """<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Qwen Mesh — worker</title>
+<title>Nodatacentersjustfriends — worker</title>
 <style>
  :root { color-scheme: dark; }
  body { font: 15px/1.5 -apple-system, system-ui, sans-serif; margin: 0;
@@ -183,7 +183,7 @@ class HostState:
         self.chat_lock = threading.Lock()
         # throughput mode: up to this many chats in the chain at once, each with
         # its own session (KV) on every device; pages keep 4 sessions
-        self.chat_slots = threading.BoundedSemaphore(int(__import__("os").environ.get("QWENMESH_CHATS", "4")))
+        self.chat_slots = threading.BoundedSemaphore(int(__import__("os").environ.get("NODATACENTERSJUSTFRIENDS_CHATS", "4")))
         self.lock = threading.Event()
         self.done = threading.Event()
         self.max_workers = 1
@@ -683,9 +683,9 @@ def _run_stream(state, coordinator, prompt, max_tokens, opts, emit):
 
     from .stream import Drafter, generate_stream
 
-    # QWENMESH_DRAFT may list several drafters ("models/Qwen3-1.7B,models/Qwen3-0.6B");
+    # NODATACENTERSJUSTFRIENDS_DRAFT may list several drafters ("models/Qwen3-1.7B,models/Qwen3-0.6B");
     # the first is the default, a request picks another with "draft": "<path>"
-    paths = [p for p in os.environ.get("QWENMESH_DRAFT", "").split(",") if p]
+    paths = [p for p in os.environ.get("NODATACENTERSJUSTFRIENDS_DRAFT", "").split(",") if p]
     opts = dict(opts)
     want = opts.pop("draft", None) or (paths[0] if paths else None)
     drafter = None
@@ -747,7 +747,7 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
         from .fleet import Fleet
 
         state.fleet = Fleet(state, model_path, cfg, token, min_workers=workers,
-                            light_path=os.environ.get("QWENMESH_LIGHT") or None,
+                            light_path=os.environ.get("NODATACENTERSJUSTFRIENDS_LIGHT") or None,
                             mac_max_layers=mac_max_layers, desktop_budget_mb=desktop_budget_mb,
                             budgets=budgets, grace=grace, settle=settle, load_idle=load_idle,
                             bits=bits, objective=plan)

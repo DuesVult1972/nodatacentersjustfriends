@@ -5,10 +5,10 @@
 set -e
 cd "$(dirname "$0")/../.."
 OUT="${1:-$(mktemp -d)}"; mkdir -p "$OUT"
-export QWENMESH_SIGNATURES="$OUT/signatures.jsonl"   # the review's saved devices stay out of ~/.qwenmesh
+export NODATACENTERSJUSTFRIENDS_SIGNATURES="$OUT/signatures.jsonl"   # the review's saved devices stay out of ~/.nodatacentersjustfriends
 PYTHONPATH=. ./.venv/bin/python scripts/friends_demo.py --port 8790 > "$OUT/demo_a.log" 2>&1 & A=$!
 PYTHONPATH=. ./.venv/bin/python scripts/friends_demo.py --port 8791 --empty > "$OUT/demo_b.log" 2>&1 & E=$!
-QWENMESH_LOCAL_IS_HOST=0 PYTHONPATH=. ./.venv/bin/python scripts/friends_demo.py --port 8792 > "$OUT/demo_c.log" 2>&1 & C=$!
+NODATACENTERSJUSTFRIENDS_LOCAL_IS_HOST=0 PYTHONPATH=. ./.venv/bin/python scripts/friends_demo.py --port 8792 > "$OUT/demo_c.log" 2>&1 & C=$!
 trap 'kill $A $E $C 2>/dev/null' EXIT
 sleep 2
 node scripts/friends_review/review.mjs "$OUT" | tee "$OUT/review_out.txt" | grep -E "^FAIL|passed"

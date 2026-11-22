@@ -1,6 +1,6 @@
-# Qwen Mesh — complete handoff
+# Nodatacentersjustfriends — complete handoff
 
-**Date:** 2026-11-15 · **Repo:** `~/QwenMesh` · **Tests:** 67 passing · see `git log` for HEAD
+**Date:** 2026-11-15 · **Repo:** `~/Nodatacentersjustfriends` · **Tests:** 67 passing · see `git log` for HEAD
 
 Read this file first. It is written so that someone with no context — a new
 engineer, or another agent such as Claude Code — can pick the work up cold, know
@@ -286,8 +286,8 @@ Stable URLs (token pinned) are produced by:
 
 ```bash
 python -m mesh.cli host --model models/Qwen3-0.6B --workers 2 --phone-layers 8 \
-       --port 8770 --tls --chat --token qwenmesh
-python -m mesh.cli link --worker --airdrop    # writes ~/Desktop/Qwen Mesh Worker.webloc
+       --port 8770 --tls --chat --token nodatacentersjustfriends
+python -m mesh.cli link --worker --airdrop    # writes ~/Desktop/Nodatacentersjustfriends Worker.webloc
 ```
 
 `--tls` is **not optional for WebGPU**: browsers expose `navigator.gpu` only in a
@@ -407,7 +407,7 @@ a native iOS app before the browser path is stable (signing cost, no benefit yet
 ## 10. Resuming with Claude Code — first 90 minutes
 
 ```bash
-cd ~/QwenMesh && git log --oneline | head -3 && ls docs
+cd ~/Nodatacentersjustfriends && git log --oneline | head -3 && ls docs
 PYTHONPATH=. ./.venv/bin/python -m unittest discover -s tests -t .   # 67 pass
 ```
 

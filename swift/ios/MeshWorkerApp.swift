@@ -53,7 +53,7 @@ struct ContentView: View {
                         .font(.footnote)
                 }
             }
-            .navigationTitle("Qwen Mesh Worker")
+            .navigationTitle("Nodatacentersjustfriends Worker")
             .onDisappear { model.stop() }
         }
     }

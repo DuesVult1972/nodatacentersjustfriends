@@ -14,7 +14,7 @@ records what each device can actually do.
 PAGE = """<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Qwen Mesh — device probe</title>
+<title>Nodatacentersjustfriends — device probe</title>
 <style>
  :root { color-scheme: dark; }
  body { font: 15px/1.5 -apple-system, system-ui, sans-serif; margin: 0;
@@ -27,7 +27,7 @@ PAGE = """<!doctype html>
  .ok { color: #6ee7a8; } .bad { color: #ff8080; } .muted { color: #8b94a7; }
 </style></head>
 <body><main>
-<h1>Qwen Mesh — device probe</h1>
+<h1>Nodatacentersjustfriends — device probe</h1>
 <p class="sub">Tests WebGPU, memory ceiling and matvec speed. Nothing is uploaded
 except the numbers below.</p>
 <pre id="log">starting…</pre>
