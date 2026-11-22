@@ -1305,7 +1305,7 @@ async function startScoutHere() {
   try {
     const info = await (await fetch('/scout/local/info')).json();
     if (!info.available) throw new Error(info.why || 'Scout’s small model isn’t available right now');
-    const mod = await import('/shader.js');
+    const mod = await loadShader();
     store.set('qm_scout_crash', Date.now());          // cleared when the load finishes: a killed page leaves it
     LOCAL.scout = await mod.startLocalScout({ info, say });
     store.set('qm_scout_crash', 0);
@@ -1316,6 +1316,21 @@ async function startScoutHere() {
     LOCAL.state = 'failed'; LOCAL.why = (e && e.message ? e.message : String(e)).slice(0, 160);
   }
   if (VIEW === 'gear') paintGear();
+}
+// The page's engine code. Retries with a fresh URL: a failed module fetch is remembered by the
+// browser for the page's life, so retrying the same URL fails again (iPhone, 11-22).
+let SHADER = null;
+function loadShader() {
+  if (!SHADER) SHADER = (async () => {
+    let last;
+    for (let i = 0; i < 3; i++) {
+      try { return await import(i ? '/shader.js?r=' + Date.now() : '/shader.js'); }
+      catch (e) { last = e; await sleep(1500 * (i + 1)); }
+    }
+    SHADER = null;
+    throw new Error('couldn’t load this page’s code (' + (last && last.message ? last.message : last) + '). Reload the page.');
+  })();
+  return SHADER;
 }
 function wstep(k, cls) { WK.phase = k; WK.cls = cls || 'now'; }
 function say(s) {
@@ -1354,12 +1369,14 @@ function say(s) {
   else if (plain.startsWith('no free seat')) { wstep('load'); WK.layers = ''; WK.now = 'The crew is full right now, so you’re on standby. I’ll check again shortly.'; }
   else if (plain.startsWith('tab backgrounded')) { WK.work = 'paused: this tab is in the background'; WK.paused = true; }
   else if (plain.startsWith('host gone') || plain.startsWith('lost touch')) wstep('connect', 'err');
+  else if (plain.startsWith('couldn’t load this page')) wstep(WK.phase || 'load', 'err');
   else if (plain.startsWith('GPU device lost') || plain.startsWith('worker stopped')) wstep(WK.phase && WK.phase !== 'work' ? WK.phase : 'load', 'err');
   if (!plain.startsWith('tab backgrounded') && WK.paused && !/^<-/.test(plain)) WK.paused = false;
   if (!plain.startsWith('tab backgrounded') && !/^<-|^screen kept on|keep-awake/.test(plain)) WK.lastAt = Date.now();   // setup moved
   if (plain.startsWith('screen kept on')) WK.awake = '☀ screen stays on';
   else if (plain.includes('keep this screen on') || plain.includes('could not keep the screen on')) WK.awake = 'screen may sleep';
   if (plain.startsWith('host gone') || plain.startsWith('lost touch')) WK.now = 'Lost touch with the network. Reconnecting by itself; keep this tab open.';
+  else if (plain.startsWith('couldn’t load this page')) WK.now = 'This device ' + plain;
   else if (plain.startsWith('GPU device lost') || plain.startsWith('worker stopped')) WK.now = 'This device hit a problem (' + plain + '). It will try again with a smaller load.';
   else if (WK.partial && /^stopped at layer/.test(plain)) WK.now = WK.partial;
   else if (WK.cls !== 'err' && !/^<-|^forward #|screen kept on|keep this screen on|keep the screen on/.test(plain)) WK.now = plain;
@@ -1389,12 +1406,12 @@ async function joinCrew(quiet) {
     await sleep(Math.max(0, 900 - (Date.now() - t0)));   // long enough to read the answer
   }
   try {
-    const mod = await import('/shader.js');
+    const mod = await loadShader();
     window.clearSaved = () => mod.clearSavedSlices(say);
     globalThis.QM_NO_AWAKE_BANNER = true;   // every tap in the app asks for the screen lock
     const page = mod.startWorkerPage({ say, reload: () => location.reload(), getLocalEngine });
     WK.name = page.name;
-  } catch (e) { say('worker stopped: ' + e.message); }
+  } catch (e) { say(String(e && e.message ? e.message : e)); }
   paintWelcome();
 }
 // The host asks this device to serve Scout's pool: if it runs Scout for itself
@@ -1417,12 +1434,12 @@ window.startHelping = () => {
   go('home');
   setTimeout(() => clip('While I set up your device, tell me what you want to do today. Quick questions I can answer right away.', 'happy', 9000), 500);
 };
-window.clearSaved = () => import('/shader.js').then((m) => m.clearSavedSlices(say));
+window.clearSaved = () => loadShader().then((m) => m.clearSavedSlices(say));
 // What this device is: the real signature, read from the browser, matched by the
 // host (mesh/devices.py). No download.
 async function identifyMe() {
   try {
-    const mod = await import('/shader.js');
+    const mod = await loadShader();
     if (!mod.collectSignature) return;
     const sig = await mod.collectSignature();
     const r = await fetch('/device/identify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sig) });
