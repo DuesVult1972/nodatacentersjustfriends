@@ -1459,8 +1459,11 @@ window.startHelping = () => {
   setTimeout(() => clip('While I set up your device, tell me what you want to do today. Quick questions I can answer right away.', 'happy', 9000), 500);
 };
 window.clearSaved = () => loadShader().then((m) => m.clearSavedSlices(say));
-window.exportSaved = () => loadShader().then((m) => m.exportSavedSlices(say));
-window.importSaved = () => loadShader().then((m) => m.importSavedSlices(say));
+// progress shows on the card itself: before Contribute the page has no status line (11-22)
+let MOVE_MSG = '';
+const moveSay = (t) => { MOVE_MSG = String(t); say(t); if (VIEW === 'gear') paintGear(); };
+window.exportSaved = () => { moveSay('pick a folder…'); return loadShader().then((m) => m.exportSavedSlices(moveSay)); };
+window.importSaved = () => { moveSay('pick the folder with the layer files…'); return loadShader().then((m) => m.importSavedSlices(moveSay)); };
 // What this device is: the real signature, read from the browser, matched by the
 // host (mesh/devices.py). No download.
 async function identifyMe() {
@@ -1698,7 +1701,7 @@ function paintGear() {
       <div class="note">${esc(WK.now)}</div><div class="row" style="margin-top:8px"><button class="btn alt small" onclick="go('welcome')">See the steps</button>
       <button class="btn alt small" id="clear-saved" onclick="clearSaved()">Remove saved layers</button><button class="btn alt small" id="stop-help" onclick="stopHelping()">Stop helping</button></div></div>` : '';
   // always shown on desktop Chrome: load BEFORE Contribute so nothing downloads twice
-  const moveLayers = window.showDirectoryPicker ? `<div class="card" style="margin-bottom:14px"><b>Move saved layers</b> <span class="note">Same computer, other address (home Wi-Fi vs the website)? Save them to a folder on one, load them on the other before tapping Contribute.</span><div class="row" style="margin-top:8px"><button class="btn alt small" onclick="exportSaved()">Save layers to a folder</button><button class="btn alt small" onclick="importSaved()">Load layers from a folder</button></div></div>` : '';
+  const moveLayers = window.showDirectoryPicker ? `<div class="card" style="margin-bottom:14px"><b>Move saved layers</b> <span class="note">Same computer, other address (home Wi-Fi vs the website)? Save them to a folder on one, load them on the other before tapping Contribute.</span><div class="row" style="margin-top:8px"><button class="btn alt small" onclick="exportSaved()">Save layers to a folder</button><button class="btn alt small" onclick="importSaved()">Load layers from a folder</button></div>${MOVE_MSG ? `<div class="note" style="margin-top:8px"><b>${esc(MOVE_MSG)}</b></div>` : ''}</div>` : '';
   // two parts, each redrawn only when it changes: the joining device's card
   // updates with every engine line; the rest (settings buttons) must stay put
   if (!$('#gear-mine')) box.innerHTML = '<div id="gear-mine"></div><div id="gear-rest"></div>';
