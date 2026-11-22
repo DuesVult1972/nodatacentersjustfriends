@@ -1460,7 +1460,7 @@ window.startHelping = () => {
 };
 window.clearSaved = () => loadShader().then((m) => m.clearSavedSlices(say));
 // progress shows on the card itself: before Contribute the page has no status line (11-22)
-let MOVE_MSG = '';
+var MOVE_MSG = '';   // var: the Gear card can paint before this line runs
 const moveSay = (t) => { MOVE_MSG = String(t); say(t); if (VIEW === 'gear') paintGear(); };
 window.exportSaved = () => { moveSay('pick a folder…'); return loadShader().then((m) => m.exportSavedSlices(moveSay)); };
 window.importSaved = () => { moveSay('pick the folder with the layer files…'); return loadShader().then((m) => m.importSavedSlices(moveSay)); };
