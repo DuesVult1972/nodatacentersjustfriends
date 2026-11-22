@@ -219,7 +219,11 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .crew .band { background: repeating-linear-gradient(-45deg, var(--mustard) 0 12px, #f8d978 12px 24px);
   border-bottom: var(--bw) solid var(--ink); padding: 8px 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 [data-theme="mono"] .crew .band { background: #f2f2f2; }
+.crew .band.processing, .crew .band.queued, .crew .band.waiting { background-size: 33.94px 33.94px;
+  background-image: repeating-linear-gradient(-45deg, var(--mustard) 0 12px, #f8d978 12px 24px); animation: stripes 1.1s linear infinite; }
+@keyframes stripes { from { background-position: 0 0; } to { background-position: 33.94px 0; } }
 .crew .band.ready { background: var(--green); color: #fff; }
+.crew .meanwhile { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 2px; font-size: 14px; color: var(--muted); }
 .crew .band.failed, .crew .band.cancelled { background: var(--coral); }
 .crew .st { font-family: var(--display); font-weight: 900; font-size: 17px; }
 .crew .inner { padding: 10px 14px 12px; }
@@ -421,6 +425,12 @@ function crewName(m) { return (m || '').replace(/-2507|-AWQ|-Instruct/g, '').rep
 function paintCrew() {
   const box = $('#crewcard'); if (!box) return;
   const c = ST && ST.crew; if (!c) { box.hidden = true; return; }
+  // ready: the card gets out of the way (Butch 11-21, room on phones); if you watched
+  // it load, "Crew ready" shows for a few seconds first
+  if (c.available) {
+    if (paintCrew.wasLoading) { paintCrew.wasLoading = false; paintCrew.readyUntil = Date.now() + 6000; }
+    if (Date.now() > (paintCrew.readyUntil || 0)) { box.hidden = true; box.dataset.html = ''; return; }
+  } else paintCrew.wasLoading = true;
   box.hidden = false;
   let html;
   if (c.available) {
@@ -461,7 +471,7 @@ const TIPS = [
   'The crew is friends’ devices pooled together. No data center anywhere.',
   'Your chats live on this device only. Projects keep related chats together.',
 ];
-// Idle quotes (Butch 11-21): while nobody is doing anything, Scout in the corner
+// Idle quotes (Butch 11-21): after 30 s with no taps, typing or scrolling, Scout
 // shares a line on liberty and authority. Only quotes whose wording and author
 // are well documented (famous misattributions are left out on purpose).
 const QUOTES = [
@@ -510,7 +520,7 @@ function idleQuote() {
       else clip('“' + QUOTES[i][0] + '” — ' + QUOTES[i][1], 'clever', 11000, true);
     }
     idleQuote();
-  }, 45000 + Math.random() * 30000);
+  }, 30000);   // after 30 s of nothing (Butch 11-21)
 }
 for (const ev of ['pointerdown', 'keydown', 'scroll']) document.addEventListener(ev, () => { if (idleT) idleQuote(); }, { passive: true, capture: true });
 window.toggleQuotes = () => { store.set('ndc_quotes', !store.get('ndc_quotes', true)); applyLook(); };
@@ -857,7 +867,11 @@ const BUILD = {
     p.why = el('details', 'why', p.inner);
     el('summary', '', p.why, 'Why the wait?');
     el('p', '', p.why, 'There’s no data center here. The crew is friends’ phones, tablets and computers, each carrying a slice of one big model. ' +
-      'They take big jobs one at a time, so a job may wait in line. That’s why Scout helps build a sharp prompt first: one good answer beats five retries.');
+      'A few big jobs can share the crew at once; when it’s busy, a job waits its turn. That’s why Scout helps build a sharp prompt first: one good answer beats five retries.');
+    p.mean = el('div', 'meanwhile', p.inner);
+    el('span', '', p.mean, 'You don’t have to wait here: start another chat, and I’ll pop up at the top when this is ready.');
+    const nc = el('button', 'btn alt small', p.mean, '+ Start another chat'); nc.type = 'button';
+    nc.onclick = () => go('chat/' + newChat(CUR && CUR.project).id);
     p.body = el('div', 'body', p.inner); p.body.style.marginTop = '8px';
     p.err = el('div', 'note', p.inner);
     p.retry = el('button', 'btn alt small retry', p.col, 'Try again'); p.retry.style.marginTop = '6px'; p.retry.onclick = () => retry(m);
@@ -870,6 +884,7 @@ const BUILD = {
       p.who.textContent = 'The crew' + (m.model ? ' · ' + m.model : '') + ' · Preview';
       p.band.className = 'band ' + (m.status || ''); p.st.textContent = crewText(m);
       show(p.dots, live || m.status === 'waiting'); show(p.off, live || m.status === 'waiting');
+      show(p.mean, live || m.status === 'waiting');
       show(p.bell, live && 'Notification' in window && !m.ping);
       const tr = crewTrack(m), sig = JSON.stringify(tr);
       if (p.trackSig !== sig) { p.trackSig = sig; p.track.innerHTML = ''; for (const [t, c] of tr) el('li', c, p.track, t); }
@@ -926,8 +941,7 @@ document.addEventListener('visibilitychange', () => {
 function announceReady(c, m) {
   // on that chat: Scout says it; anywhere else: a toast that takes you there
   const here = VIEW === 'chat' && CUR === c;
-  if (here && innerWidth >= 1200) clip('Your crew answer is ready! It’s right here.', 'complete', 9000);
-  else toast(here ? 'Your crew answer is ready!' : 'Crew answer ready! Tap to open', c, m);
+  toast(here ? 'Your crew answer is ready!' : `Crew answer ready: “${(c.title || 'your chat').slice(0, 32)}” · tap to open`, c, m);
   if (document.hidden) document.title = '● Answer ready · ' + baseTitle;
   if (m.ping && 'Notification' in window && Notification.permission === 'granted' && document.hidden) {
     try { new Notification('Your crew answer is ready', { body: c.title, icon: fox('complete') }); } catch (e) {}

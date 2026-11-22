@@ -215,9 +215,26 @@ def _peers(state) -> list[dict]:
     return out
 
 
+RECENT_S = 30 * 60      # a device that contributed this recently keeps access while it reconnects
+
+
 def eligibility(state, dev: str, client: str) -> tuple[bool, str]:
     """Can this caller use the crew? Contribution = in the pool and carrying layers
-    (or already answered real work)."""
+    (or already answered real work), or on standby after its check. A device that
+    was contributing in the last 30 minutes keeps access while it is away (11-21:
+    an iPhone locked its screen, dropped for a moment and lost the crew)."""
+    ok, why = _eligibility(state, dev, client)
+    recent = getattr(state, "recent_contrib", None)
+    if recent is None:
+        recent = state.recent_contrib = {}
+    if ok and dev and why.startswith("contributing"):
+        recent[dev] = time.time()
+    elif not ok and dev and time.time() - recent.get(dev, 0) < RECENT_S:
+        return True, "contributed in the last 30 minutes (reconnecting)"
+    return ok, why
+
+
+def _eligibility(state, dev: str, client: str) -> tuple[bool, str]:
     if os.environ.get("QWENMESH_OPEN_CREW") == "1":
         return True, "open crew (development setting)"
     if client in ("127.0.0.1", "::1", "localhost") and os.environ.get("QWENMESH_LOCAL_IS_HOST", "1") == "1":

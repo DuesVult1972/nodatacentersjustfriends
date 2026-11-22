@@ -244,6 +244,20 @@ class PagesTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn("standby", why)
 
+    def test_recent_contributor_keeps_access_while_away(self):
+        from unittest import mock
+        from mesh import friends
+        standby = [{"name": "iPhone", "dev": "phone-1", "state": "standby", "layers": None, "ms_per_layer": 6.7, "work": 0}]
+        with mock.patch.object(friends, "_peers", return_value=standby):
+            self.assertTrue(friends.eligibility(self.state, "phone-1", "203.0.113.7")[0])
+        with mock.patch.object(friends, "_peers", return_value=[]):            # screen locked: dropped
+            ok, why = friends.eligibility(self.state, "phone-1", "203.0.113.7")
+            self.assertTrue(ok)
+            self.assertIn("last 30 minutes", why)
+            self.assertFalse(friends.eligibility(self.state, "never-joined", "203.0.113.8")[0])
+            self.state.recent_contrib["phone-1"] -= 31 * 60                    # long gone
+            self.assertFalse(friends.eligibility(self.state, "phone-1", "203.0.113.7")[0])
+
     def test_fox_assets(self):
         with urllib.request.urlopen(self.base + "/static/fox/hero.webp") as r:
             self.assertEqual(r.headers["Content-Type"], "image/webp")
