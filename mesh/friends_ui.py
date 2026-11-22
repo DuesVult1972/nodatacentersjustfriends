@@ -166,6 +166,8 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .item .more { background: none; border: 0; font-size: 22px; line-height: 1; padding: 6px 10px; cursor: pointer; color: var(--muted); border-radius: 10px; }
 .item .more:hover, .item .more:focus-visible { background: rgba(32,32,32,.08); }
 .item.swipe .open { flex-basis: auto; }
+.hero.quoting .say.big h1 { font-size: 19px; line-height: 1.3; font-style: italic; }
+.hero.quoting .say.big p { font-weight: 700; }
 .exportbar { gap: 14px; margin-top: 6px; font-size: 14px; }
 .memlist { margin: 4px 0 10px; } .memlist .note { margin: 2px 0 6px; }
 .memrow { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; border-top: 1px dashed rgba(32,32,32,.25); }
@@ -382,7 +384,21 @@ async function refresh() {
   catch (e) { ST = null; }
   paintPulse();
   if (ST && ST.demo) document.querySelectorAll('.demo').forEach((d) => { d.style.display = 'block'; });
+  standbyCheck();
   paintMap(); paintGear(); paintCrew(); if (VIEW === 'welcome') paintWelcome();
+}
+// A device the crew does not need right now (the crew already has its layers, or
+// this device's memory is too small for one) waits on standby. It never gets layers,
+// so the engine never says "ready": the host's status says so instead (11-21: an
+// iPhone sat on "connecting…" while it was already in and counted as contributing).
+function standbyCheck() {
+  if (!WK.started || isOnline() || !ST || !ST.me || !ST.me.eligible) return;
+  const mine = (ST.gear || []).find((g) => g.this);
+  if (!mine || mine.state !== 'standby') return;
+  WK.standby = true; WK.cls = ''; WK.phase = 'online'; WK.pct = 100;
+  WK.now = 'On standby: the crew has what it needs right now, and this device steps in when it’s needed.';
+  if (!WK.cheered) { WK.cheered = true; if (!WK.quiet) { if (VIEW === 'welcome') paintWelcome(); cheer(); } afterOnline(); }
+  paintStrip(); paintPulse();
 }
 setInterval(refresh, 4000);
 // Home: is the crew ready, and if not, how far along (11-21: Home said nothing
@@ -471,7 +487,16 @@ const QUOTES = [
   ['If men were angels, no government would be necessary.', 'James Madison, Federalist No. 51 (1788)'],
   ['No data centers. Just friends.', 'Scout'],
 ];
-let idleT = null, lastQuote = -1;
+let idleT = null, lastQuote = -1, heroQuoteUntil = 0;
+// on a phone the corner Scout stays out of the way on Home, so the big Scout says
+// the quote in his own bubble for a while, then goes back to his usual line (Butch 11-21)
+function heroQuote(q, who) {
+  const h = $('#home-h1'), p = $('#home-p'), sec = h && h.closest('.hero'); if (!h) return;
+  heroQuoteUntil = Date.now() + 11000;
+  h.textContent = '“' + q + '”'; p.textContent = '— ' + who; sec.classList.add('quoting');
+  heroFrame(2, 1100);
+  setTimeout(() => { heroQuoteUntil = 0; sec.classList.remove('quoting'); paintStrip(); }, 11000);
+}
 function idleQuote() {
   clearTimeout(idleT);
   idleT = setTimeout(() => {
@@ -481,7 +506,8 @@ function idleQuote() {
     if (!busy) {
       let i; do { i = Math.floor(Math.random() * QUOTES.length); } while (i === lastQuote && QUOTES.length > 1);
       lastQuote = i;
-      clip('“' + QUOTES[i][0] + '” — ' + QUOTES[i][1], 'clever', 11000, true);
+      if (VIEW === 'home' && innerWidth < 700 && $('#home-h1')) heroQuote(QUOTES[i][0], QUOTES[i][1]);
+      else clip('“' + QUOTES[i][0] + '” — ' + QUOTES[i][1], 'clever', 11000, true);
     }
     idleQuote();
   }, 45000 + Math.random() * 30000);
@@ -1385,7 +1411,7 @@ function stageText() {
 function paintStrip() {
   const st = $('#setup-strip'); if (!st) return;
   const hp = $('#home-h1');
-  if (hp) {
+  if (hp && Date.now() > heroQuoteUntil) {
     const setting = WK.started && !isOnline();
     const h = setting ? 'While I set up your device, tell me what you want to do today.' : 'Hey friend! Let me gather some information about what you want to do today.';
     const p = setting ? 'The first setup takes a few minutes; after that it’s quick. Quick questions I can answer right away, and we can build a prompt for the crew while your device finishes joining.'
@@ -1396,7 +1422,7 @@ function paintStrip() {
   const on = WK.started && (!WK.quiet || WK.cls === 'err') && !(isOnline() && WK.stripDone) && VIEW !== 'welcome';
   st.hidden = !on; if (!on) return;
   st.className = isOnline() ? 'done' : WK.cls === 'err' ? 'err' : WK.paused ? 'paused' : '';
-  const t = isOnline() ? 'Hooray! You’re online and contributing.' : stageText();
+  const t = isOnline() ? (WK.standby ? 'You’re in! On standby until the crew needs this device.' : 'Hooray! You’re online and contributing.') : stageText();
   if ($('#strip-t').textContent !== t) $('#strip-t').textContent = t;
   const pct = isOnline() ? 100 : Math.round(100 * (Math.max(0, ORDER.indexOf(WK.phase)) + (WK.phase === 'load' && WK.planned ? WK.proven / WK.planned : 0)) / ORDER.length);
   $('#strip-bar').style.width = pct + '%';
