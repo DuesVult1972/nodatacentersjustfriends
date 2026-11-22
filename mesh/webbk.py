@@ -3076,7 +3076,31 @@ function keepAwake(say) {
     }
     try { await st.video.play(); return true; } catch (e) { return false; }
   };
+  // Full power without browser settings (Butch 11-22: "all that should happen when you hit
+  // Contribute"). Chrome never throttles, freezes or unloads a tab that is playing sound,
+  // even when its window is covered (11-22: an hour-long load stall on the PC). The tone is
+  // 21 kHz at -60 dBFS: above hearing, but above Chrome's -72 dBFS "silent" line. Needs a tap.
+  const startAudio = async () => {
+    try {
+      const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
+      if (!AC) return false;
+      if (!st.audio) {
+        const ctx = new AC();
+        const osc = ctx.createOscillator(), gain = ctx.createGain();
+        osc.frequency.value = Math.min(21000, ctx.sampleRate / 2 - 500);
+        gain.gain.value = 0.001;
+        osc.connect(gain).connect(ctx.destination); osc.start();
+        st.audio = ctx;
+      }
+      if (st.audio.state !== 'running') await st.audio.resume();
+      return st.audio.state === 'running';
+    } catch (e) { return false; }
+  };
   const acquire = async (fromTap) => {
+    if (fromTap) {
+      const was = st.audioOk; st.audioOk = await startAudio();
+      if (st.audioOk && !was) reportDiag('keep-power: audio keep-alive on (tab is never throttled)');
+    }
     if (document.visibilityState !== 'visible') return;
     if ('wakeLock' in navigator && !(st.lock && !st.lock.released)) {
       try {
@@ -3103,7 +3127,10 @@ function keepAwake(say) {
   document.addEventListener('touchend', () => acquire(true), true);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') acquire(false);
-    else say('tab backgrounded: this device is paused until it is visible again', 'bad');
+    else {
+      reportDiag('tab hidden or covered' + (st.audioOk ? ' (audio keep-alive on, should keep working)' : ' (no keep-alive: may be throttled)'));
+      if (!st.audioOk) say('tab backgrounded: this device is paused until it is visible again', 'bad');
+    }
   });
   acquire(false);
 }
