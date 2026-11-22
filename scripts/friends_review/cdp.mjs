@@ -5,10 +5,10 @@ import fs from 'fs';
 const CH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function launch({ port = 9400 + Math.floor(Math.random() * 500), w = 1280, h = 900, dir }) {
+export async function launch({ port = 9400 + Math.floor(Math.random() * 500), w = 1280, h = 900, dir, args = [] }) {
   const prof = fs.mkdtempSync(dir + '/prof-');
   const proc = spawn(CH, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`,
-    `--window-size=${w},${h}`, '--hide-scrollbars', '--no-first-run', 'about:blank'], { stdio: 'ignore' });
+    `--window-size=${w},${h}`, '--hide-scrollbars', '--no-first-run', ...args, 'about:blank'], { stdio: 'ignore' });
   let list;
   for (let i = 0; i < 50; i++) {
     try { list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); if (list.find((t) => t.type === 'page')) break; } catch (e) {}

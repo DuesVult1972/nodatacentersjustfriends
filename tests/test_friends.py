@@ -345,6 +345,35 @@ class ProjectMemoryTest(unittest.TestCase):
         self.assertEqual(b.count("About this project"), 1)
 
 
+class FitContextTest(unittest.TestCase):
+    """11-21: a long follow-up overran a device's conversation room ("!!!!")."""
+
+    class Tok:      # one token per word, so the numbers are easy to read
+        def apply_chat_template(self, msgs, **kw):
+            return " ".join(m["role"] + " " + m["content"] for m in msgs)
+
+        def encode(self, text, **kw):
+            return text.split()
+
+    def test_long_chat_is_trimmed_to_fit(self):
+        from mesh.friends import fit_context
+        msgs = [{"role": "system", "content": "project " * 50},
+                {"role": "user", "content": "plan " * 400},
+                {"role": "assistant", "content": "mealplan " * 900},
+                {"role": "user", "content": "vegan please"}]
+        ids, mt = fit_context(self.Tok(), msgs, 600, ctx=1024)
+        self.assertLessEqual(len(ids) + mt, 1024)
+        self.assertEqual(ids[-2:], ["vegan", "please"])            # the newest message always survives
+        self.assertIn("project", ids)                              # and the project note
+        self.assertGreaterEqual(mt, 128)
+
+    def test_short_chat_untouched(self):
+        from mesh.friends import fit_context
+        ids, mt = fit_context(self.Tok(), [{"role": "user", "content": "hi there"}], 600, ctx=2048)
+        self.assertEqual(ids, ["user", "hi", "there"])
+        self.assertEqual(mt, 600)
+
+
 class BuilderTest(unittest.TestCase):
     def test_kinds_and_parse(self):
         from mesh.friends import kind_of, parse_question

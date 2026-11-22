@@ -1102,6 +1102,12 @@ def mac_int8_count(cfg, layers: int, dtype) -> int:
 
 
 def mac_ms_per_layer(model_path: str, cfg, device: str, dtype) -> float:
+    from .qwen3 import GPU_LOCK
+    with GPU_LOCK:                       # times real work on the Mac GPU: never beside Scout
+        return _mac_ms_per_layer(model_path, cfg, device, dtype)
+
+
+def _mac_ms_per_layer(model_path: str, cfg, device: str, dtype) -> float:
     """Time two of the model's layers on this Mac (once per model/dtype)."""
     import time
 
@@ -1698,6 +1704,15 @@ class HostPipeline:
 
 
 def build_local_stage(model_path: str, cfg, local_start: int):
+    """Holds the Mac GPU lock while it loads (11-21: Scout answered on the Mac GPU
+    during this load and Metal aborted the host: 'failed assertion _status <
+    MTLCommandBufferStatusCommitted'). GPU_LOCK is re-entrant."""
+    from .qwen3 import GPU_LOCK
+    with GPU_LOCK:
+        return _build_local_stage(model_path, cfg, local_start)
+
+
+def _build_local_stage(model_path: str, cfg, local_start: int):
     """This Mac's own layers [local_start, cfg.layers), on MPS when available."""
     import torch
 

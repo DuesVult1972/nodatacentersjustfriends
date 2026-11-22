@@ -119,6 +119,26 @@ def messages_ids(tokenizer, messages: list) -> list[int]:
     return tokenizer.encode(text, add_special_tokens=False)
 
 
+def fit_context(tokenizer, messages: list, max_tokens: int, ctx: int | None = None):
+    """Prompt + answer must fit the room devices keep for one conversation
+    (fleet.CREW_CTX). Drop the oldest turns first (keeping a leading project note
+    and the newest message), then cut the prompt from the front, then shorten
+    the answer. 11-21: a follow-up after a long meal plan overran a device's
+    1,024 tokens and the answer came back as "!!!!"."""
+    from .fleet import CREW_CTX
+    ctx = ctx or CREW_CTX
+    keep_answer = max(128, min(max_tokens, ctx // 3))
+    msgs = list(messages)
+    ids = messages_ids(tokenizer, msgs)
+    while len(ids) + keep_answer > ctx and len([m for m in msgs if m.get("role") != "system"]) > 1:
+        i = 1 if msgs and msgs[0].get("role") == "system" else 0
+        msgs.pop(i)
+        ids = messages_ids(tokenizer, msgs)
+    if len(ids) + keep_answer > ctx:
+        ids = ids[-(ctx - keep_answer):]
+    return ids, max(1, min(max_tokens, ctx - len(ids) - 8))
+
+
 # ---------------------------------------------------------------------------
 # wiring into the host
 # ---------------------------------------------------------------------------
@@ -151,7 +171,7 @@ def attach(state, light_path: str | None = None) -> None:
 
     def heavy_run(messages, max_tokens, emit):
         state.pipeline.check_alive(timeout=5.0)
-        ids = messages_ids(state.coordinator.tokenizer, messages)
+        ids, max_tokens = fit_context(state.coordinator.tokenizer, messages, max_tokens)
         state.coordinator.generate_ids(ids, max_tokens=max_tokens, temperature=0.0,
                                        on_token=lambda _t, text: emit(text))
 

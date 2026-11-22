@@ -24,6 +24,8 @@ from __future__ import annotations
 import json
 import os
 import re
+
+CREW_CTX = min(2048, int(os.environ.get("QWENMESH_CREW_CTX", "2048")))   # 2048 = the device attention kernel's limit (webbk ATTN_MAX_CTX)
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -670,7 +672,11 @@ class Fleet:
                   "name": peer.name, "model": model_id,
                   "start": start, "end": end, "session": "probe",
                   # throwaway GPU work between turns: OFF unless QWENMESH_WARM=1 (Butch 11-18: real work only)
-                  "warm": os.environ.get("QWENMESH_WARM", "0") == "1"}
+                  "warm": os.environ.get("QWENMESH_WARM", "0") == "1",
+                  # room for this many tokens of one conversation (prompt + answer); the
+                  # host never sends more (mesh/friends.py trims). 11-21: devices used a
+                  # silent 1,024 default and a long follow-up came back as "!!!!"
+                  "max_ctx": CREW_CTX}
         if scout:                       # slices of Scout's small model (/shard?model=...)
             header.update(shard_model=Path(self.light["path"]).name, pool="scout")
         reply, _ = peer._call(header, timeout=3600, idle=self.load_idle)

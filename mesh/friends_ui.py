@@ -168,6 +168,11 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .item.swipe .open { flex-basis: auto; }
 .hero.quoting .say.big h1 { font-size: 19px; line-height: 1.3; font-style: italic; }
 .hero.quoting .say.big p { font-weight: 700; }
+.stop-btn { flex: none; width: 46px; height: 46px; align-self: center; border-radius: 50%; border: var(--bw) solid var(--ink);
+  background: var(--white); display: grid; place-items: center; cursor: pointer; padding: 0; box-shadow: 2px 2px 0 var(--ink); }
+.stop-btn i { width: 14px; height: 14px; background: var(--ink); border-radius: 2px; display: block; }
+.stop-btn[hidden] { display: none; }
+.stop-btn:focus-visible { outline: 3px solid var(--sky); outline-offset: 2px; }
 .exportbar { gap: 14px; margin-top: 6px; font-size: 14px; }
 .memlist { margin: 4px 0 10px; } .memlist .note { margin: 2px 0 6px; }
 .memrow { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; border-top: 1px dashed rgba(32,32,32,.25); }
@@ -549,7 +554,7 @@ function route() {
   $('#prompt').placeholder = h === 'chat' && CUR && CUR.build && CUR.build.phase === 'asking' ? 'Answer Scout, or tap a choice' : h === 'chat' ? 'Message Scout' : 'Tell Scout what you want to do today';
   grow();
   if (changed || h === 'chat') window.scrollTo(0, h === 'chat' ? document.body.scrollHeight : 0);
-  if (h === 'home') { paintHome(); if (changed) setTimeout(() => heroFrame(2, 1100), 350); } if (h === 'chats') paintChats(); if (h === 'chat') { paintChatHead(); render(true); }
+  if (h === 'home') { paintHome(); if (changed) setTimeout(() => heroFrame(2, 1100), 350); } if (h === 'chats') paintChats(); if (h === 'chat') { paintChatHead(); render(true); } paintStop();
   if (h === 'welcome') paintWelcome(); paintMap(); paintGear(); paintStrip();
 }
 window.addEventListener('hashchange', route);
@@ -915,7 +920,23 @@ function render(scroll) {
   if (scroll) window.scrollTo(0, document.body.scrollHeight);
 }
 function pushMsg(c, m) { m.key = uid(); c.msgs.push(m); touch(c); if (CUR === c && VIEW === 'chat') render(true); return m; }
-function upd(c) { save(); if (CUR === c && VIEW === 'chat') render(); }
+function upd(c) { save(); if (CUR === c && VIEW === 'chat') render(); paintStop(); }
+// Stop (Butch 11-21): a circle with a square, beside Send, while Scout or the crew is
+// answering in this chat. Send stays: you can keep chatting while the crew works.
+function liveAnswer(c) {
+  if (!c) return null;
+  return [...c.msgs].reverse().find((m) => (m.kind === 'scout' || m.kind === 'crew') &&
+    (m.status === 'queued' || m.status === 'processing' || m.status === 'waiting')) || null;
+}
+function paintStop() { const b = $('#stop-btn'); if (b) b.hidden = !(VIEW === 'chat' && liveAnswer(CUR)); }
+window.stopAnswer = () => {
+  const m = liveAnswer(CUR); if (!m) return;
+  if (m.stop) m.stop();                                        // Scout on this device
+  else if (m.status === 'waiting') { m.status = 'cancelled'; } // never sent
+  else if (m.job) fetch('/jobs/' + m.job + '/cancel', { method: 'POST' }).catch(() => {});
+  clip(m.kind === 'crew' ? 'Called off. The crew moves on to the next job.' : 'Stopped.', 'front', 3500);
+  upd(CUR);
+};
 // ---- jobs ---------------------------------------------------------------------------
 function toast(text, c, m) {
   const t = $('#toast');
@@ -1743,6 +1764,7 @@ APP_PAGE = (r"""<!doctype html>
   <form class="ask" id="ask" autocomplete="off">
     <label class="sr" for="prompt">Message Scout</label>
     <textarea id="prompt" rows="1" placeholder="Tell Scout what you want to do today" enterkeyhint="send"></textarea>
+    <button class="stop-btn" id="stop-btn" type="button" onclick="stopAnswer()" aria-label="Stop the answer" title="Stop" hidden><i></i></button>
     <button class="btn" type="submit">Send</button>
   </form>
 </div></footer>
