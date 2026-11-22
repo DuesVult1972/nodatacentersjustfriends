@@ -3092,12 +3092,14 @@ function keepAwake(say) {
         osc.connect(gain).connect(ctx.destination); osc.start();
         st.audio = ctx;
       }
-      if (st.audio.state !== 'running') await st.audio.resume();
+      // without a tap, resume() can wait for one forever: never let it hold up the wake lock
+      if (st.audio.state !== 'running') await Promise.race([st.audio.resume(), sleepMs(800)]);
       return st.audio.state === 'running';
     } catch (e) { return false; }
   };
   const acquire = async (fromTap) => {
-    if (fromTap) {
+    // without a tap Chrome still allows sound on sites you use often; try every time
+    if (fromTap || !st.audioOk) {
       const was = st.audioOk; st.audioOk = await startAudio();
       if (st.audioOk && !was) reportDiag('keep-power: audio keep-alive on (tab is never throttled)');
     }

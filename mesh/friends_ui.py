@@ -947,6 +947,10 @@ function toast(text, c, m) {
 }
 const baseTitle = document.title;
 document.addEventListener('visibilitychange', () => { if (!document.hidden) document.title = baseTitle; });
+// The page restarting itself on purpose is not a crash: clear the "loading" marker first,
+// or the host learns this device's limit from our own reload (11-22: a 25 s resume reload
+// mid-load cut the PC from 41 layers to 2). A real browser kill still leaves the marker.
+function selfReload() { try { localStorage.removeItem('qm_loading'); } catch (e) {} location.reload(); }
 // Back on the tab during setup: drop the "paused" label at once, and if setup has
 // not moved 25 s later, restart the page: a returning device rejoins by itself and
 // keeps what it already proved (11-21: a PC's memory test hung after the tab was hidden)
@@ -956,7 +960,7 @@ document.addEventListener('visibilitychange', () => {
   const mark = WK.lastAt || 0;
   clearTimeout(WK.resumeT);
   WK.resumeT = setTimeout(() => {
-    if (!document.hidden && WK.started && !isOnline() && (WK.lastAt || 0) === mark) location.reload();
+    if (!document.hidden && WK.started && !isOnline() && (WK.lastAt || 0) === mark) selfReload();
   }, 25000);
 });
 function announceReady(c, m) {
@@ -1409,7 +1413,7 @@ async function joinCrew(quiet) {
     const mod = await loadShader();
     window.clearSaved = () => mod.clearSavedSlices(say);
     globalThis.QM_NO_AWAKE_BANNER = true;   // every tap in the app asks for the screen lock
-    const page = mod.startWorkerPage({ say, reload: () => location.reload(), getLocalEngine });
+    const page = mod.startWorkerPage({ say, reload: selfReload, getLocalEngine });
     WK.name = page.name;
   } catch (e) { say(String(e && e.message ? e.message : e)); }
   paintWelcome();
@@ -1446,7 +1450,7 @@ async function identifyMe() {
     if (r.ok) { WK.ident = await r.json(); paintWelcome(); }
   } catch (e) { /* the steps just say "Identify your device" */ }
 }
-window.stopHelping = () => { try { localStorage.removeItem('ndc_joined'); } catch (e) {} location.replace(location.pathname + '#gear'); location.reload(); };
+window.stopHelping = () => { try { localStorage.removeItem('ndc_joined'); } catch (e) {} location.replace(location.pathname + '#gear'); selfReload(); };
 const a_an = (w) => (/^[AEIOU]/i.test(w) ? 'an ' : 'a ') + w;
 // The setup strip under the header: where the background setup is, tap for the
 // full checklist. Gone a few seconds after the hooray.
@@ -1605,7 +1609,7 @@ window.renameDev = () => {
   b.innerHTML = '<form class="row" id="renameform" style="margin-top:8px"><input id="rename-in" aria-label="Device name" placeholder="e.g. Butch’s iPad" style="flex:1;border:2px solid var(--ink);border-radius:10px;padding:6px 8px"><button class="btn small" type="submit">Save</button></form>';
   const inp = $('#rename-in'); try { inp.value = localStorage.getItem('qm_name') || ''; } catch (e) {} inp.focus();
   $('#renameform').onsubmit = (ev) => { ev.preventDefault(); const v = inp.value.trim().slice(0, 32); if (!v) return;
-    try { localStorage.setItem('qm_name', v); } catch (e) {} if (WK.started && !isOnline()) location.reload(); else { $('#renamebox').innerHTML = ''; paintWelcome(); } };
+    try { localStorage.setItem('qm_name', v); } catch (e) {} if (WK.started && !isOnline()) selfReload(); else { $('#renamebox').innerHTML = ''; paintWelcome(); } };
 };
 window.finishWelcome = () => { clearTimeout(cheer.h); store.set('ndc_seen', true); go('home'); if (!store.get('ndc_greeted', false)) { store.set('ndc_greeted', true); setTimeout(() => clip(TIPS[0], 'happy', 9000), 600); } };
 // ---- map --------------------------------------------------------------------------------
