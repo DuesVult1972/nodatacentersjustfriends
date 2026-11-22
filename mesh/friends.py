@@ -35,6 +35,7 @@ from .jobs import Cancelled, JobBoard
 HISTORY = 12                       # messages of context sent with each request
 MIN_CLUSTER = 3                    # map: counts below this show as "fewer than 3"
 FOX_DIR = Path(__file__).parent / "static" / "fox"
+SHARE_PNGS = {"icon-32.png", "icon-180.png", "icon-512.png", "share.png"}
 FOX = {p.stem for p in FOX_DIR.glob("*.webp")}
 
 # ---------------------------------------------------------------------------
@@ -409,6 +410,20 @@ def handle_get(handler, state, route_path: str) -> bool:
     if route_path == "/friends/status":
         q = parse_qs(urlparse(handler.path).query)
         _json(handler, 200, friends_status(state, (q.get("dev") or [""])[0][:40], _client(handler)))
+        return True
+    if route_path == "/favicon.ico" or route_path.startswith("/static/fox/") and route_path.endswith(".png"):
+        # site icon + link-preview card (PNG: every share preview reads it), open without the invite
+        name = "icon-32.png" if route_path == "/favicon.ico" else route_path.rsplit("/", 1)[-1]
+        if name not in SHARE_PNGS:
+            _json(handler, 404, {"error": "no such image"})
+            return True
+        body = (FOX_DIR / name).read_bytes()
+        handler.send_response(200)
+        handler.send_header("Content-Type", "image/png")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.send_header("Cache-Control", "public, max-age=86400")
+        handler.end_headers()
+        handler.wfile.write(body)
         return True
     if route_path.startswith("/static/fox/"):
         name = route_path.rsplit("/", 1)[-1].removesuffix(".webp")

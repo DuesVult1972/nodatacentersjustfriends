@@ -32,14 +32,14 @@ COOKIE = "ndc_token"
 UPLOAD_MBPS = float(os.environ.get("NODATACENTERSJUSTFRIENDS_UPLOAD_MBPS", "12"))
 
 ALLOW_GET = {"/", "/worker", "/probe", "/friends/status", "/shader.js", "/shard", "/shard/head",
-             "/scout/local/info", "/scout/tokenizer.json", "/scout/tokenizer.js", "/ws", "/diag/report"}
+             "/scout/local/info", "/scout/tokenizer.json", "/scout/tokenizer.js", "/ws", "/diag/report", "/favicon.ico"}
 ALLOW_GET_PREFIX = ("/static/fox/", "/jobs/")
 ALLOW_POST = {"/jobs", "/scout/plan", "/scout/clarify", "/device/identify", "/probe/report"}
 ALLOW_POST_SUFFIX = ("/cancel",)          # /jobs/<id>/cancel
 # the "need an invite" page shows the fox; the page's own code files are plain client code (no
 # secrets, no compute) and load without the code, because some iPhones' Safari does not send the
 # invite cookie on module imports ("Importing a module script failed", 11-22). Layers, /ws, jobs stay gated.
-OPEN_WITHOUT_TOKEN = {"/static/fox/", "/shader.js", "/scout/tokenizer.js"}
+OPEN_WITHOUT_TOKEN = {"/static/fox/", "/shader.js", "/scout/tokenizer.js", "/favicon.ico"}
 LIMITS = {"post_jobs": (20, 60), "post": (60, 60), "get": (900, 60), "badtoken": (10, 600),
           "badtoken_all": (300, 600)}   # wrong codes from the whole internet, per 10 min
 MAX_JOBS_PER_ADDR = 3
@@ -117,7 +117,7 @@ def _allowed_path(method: str, path: str) -> bool:
 
 
 NEED_INVITE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>No Data Centers, Just Friends</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" sizes="32x32" href="/static/fox/icon-32.png"><link rel="apple-touch-icon" href="/static/fox/icon-180.png"><meta property="og:type" content="website"><meta property="og:site_name" content="No Data Centers, Just Friends"><meta property="og:title" content="No Data Centers, Just Friends"><meta property="og:description" content="Pool your old phones and computers with friends to run a real AI."><meta property="og:image" content="https://nodatacentersjustfriends.com/static/fox/share.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="description" content="Pool your old phones and computers with friends to run a real AI."><title>No Data Centers, Just Friends</title>
 <style>body{font:17px/1.5 -apple-system,system-ui,sans-serif;background:#dcf2e8;color:#202020;margin:0;
 display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
 .c{max-width:420px;width:100%;text-align:center}img{width:140px}h1{font-family:Rockwell,Georgia,serif;margin:.3em 0}
