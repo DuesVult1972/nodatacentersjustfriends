@@ -166,6 +166,7 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .item .more { background: none; border: 0; font-size: 22px; line-height: 1; padding: 6px 10px; cursor: pointer; color: var(--muted); border-radius: 10px; }
 .item .more:hover, .item .more:focus-visible { background: rgba(32,32,32,.08); }
 .item.swipe .open { flex-basis: auto; }
+.exportbar { gap: 14px; margin-top: 6px; font-size: 14px; }
 .memlist { margin: 4px 0 10px; } .memlist .note { margin: 2px 0 6px; }
 .memrow { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; border-top: 1px dashed rgba(32,32,32,.25); }
 .memrow span { flex: 1; } .memrow .link { flex: none; }
@@ -752,6 +753,8 @@ const BUILD = {
       if (m.pending) { const b = el('div', 'building', p.say); el('span', '', b, m.text); el('span', 'dots', b).innerHTML = '<i></i><i></i><i></i>'; return; }
       el('div', m.q ? 'q' : 'body', p.say, m.text);
       if (m.sub) el('div', 'sub', p.say, m.sub);
+      if (m.file) { const fb = el('button', 'btn small', p.say, '⬇ Download ' + m.file.name); fb.type = 'button'; fb.style.marginTop = '10px';
+                    fb.onclick = () => saveFile(m.file.name, m.file.text, m.file.mime || 'text/plain'); }
       if (m.choices || m.q) {
         const chips = el('div', 'chips' + (m.q && !m.answer ? ' live' : ''), p.say);
         for (const c of m.choices || []) {
@@ -796,7 +799,9 @@ const BUILD = {
     p.acts = el('div', 'row', p.col); p.acts.style.marginTop = '6px';
     p.retry = el('button', 'btn alt small retry', p.acts, 'Try again'); p.retry.onclick = () => retry(m);
     p.crew = el('button', 'link', p.acts, 'Ask the crew instead'); p.crew.dataset.act = 'ask-crew'; p.crew.onclick = () => askCrewInstead(m);
+    p.exp = exportBar(p.col, m);
     p.up = () => {
+      p.exp();
       const live = m.status === 'queued' || m.status === 'processing';
       setPose(p, m.status === 'failed' ? 'surprised' : live && !m.content ? 'thinking' : 'happy');
       p.who.textContent = 'Scout' + (m.model ? ' · ' + m.model : '');
@@ -830,7 +835,9 @@ const BUILD = {
     p.body = el('div', 'body', p.inner); p.body.style.marginTop = '8px';
     p.err = el('div', 'note', p.inner);
     p.retry = el('button', 'btn alt small retry', p.col, 'Try again'); p.retry.style.marginTop = '6px'; p.retry.onclick = () => retry(m);
+    p.exp = exportBar(p.col, m);
     p.up = () => {
+      p.exp();
       const live = m.status === 'queued' || m.status === 'processing';
       const age = Date.now() - (m.t0 || 0);
       setPose(p, m.status === 'failed' ? 'surprised' : live && age < 2500 ? 'calling' : live ? 'map' : m.status === 'ready' ? 'complete' : 'clever');
@@ -1002,12 +1009,56 @@ async function rememberAnswer(c, m) {
   p.memory = (p.memory || []).concat([{ t: Date.now(), chat: c.id, text: text.slice(0, 220) }]).slice(-MEM_MAX);
   save(); if (VIEW === 'chats') paintChats();
 }
+// ---- export (11-21: "export as .csv" made the small Scout invent "1,1,2,3" rows) ----
+// Tables in an answer are turned into a real file by the app itself: exact, instant.
+function mdTables(text) {
+  const out = []; let cur = null;
+  for (const raw of String(text || '').split('\n')) {
+    const line = raw.trim();
+    if (/^\|.*\|$/.test(line)) {
+      const cells = line.slice(1, -1).split('|').map((x) => x.trim().replace(/\*\*|__|`/g, ''));
+      if (cells.every((x) => /^:?-{2,}:?$/.test(x))) continue;          // the |---|---| line
+      (cur = cur || []).push(cells);
+    } else if (cur) { if (cur.length > 1) out.push(cur); cur = null; }
+  }
+  if (cur && cur.length > 1) out.push(cur);
+  return out;
+}
+function toCSV(rows) { return rows.map((r) => r.map((x) => /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x).join(',')).join('\r\n') + '\r\n'; }
+function fileName(c, ext) { return ((c && c.title) || 'answer').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_').slice(0, 40) + '.' + ext; }
+function saveFile(name, text, mime) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: mime + ';charset=utf-8' })); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function csvOf(text) { const t = mdTables(text); return t.length ? toCSV(t.reduce((a, b) => a.concat(a.length ? [[]] : [], b), [])) : ''; }
+function exportBar(parent, m) {          // under a finished answer: Copy, and Download .csv when it has a table
+  const bar = el('div', 'row exportbar', parent);
+  const cp = el('button', 'link', bar, 'Copy'); cp.type = 'button';
+  cp.onclick = async () => { try { await navigator.clipboard.writeText(m.content || ''); cp.textContent = 'Copied ✓'; } catch (e) { cp.textContent = 'Copy failed'; } setTimeout(() => { cp.textContent = 'Copy'; }, 1800); };
+  const cs = el('button', 'link', bar, 'Download .csv'); cs.type = 'button';
+  cs.onclick = () => saveFile(fileName(CUR, 'csv'), csvOf(m.content), 'text/csv');
+  const tx = el('button', 'link', bar, 'Save as text'); tx.type = 'button';
+  tx.onclick = () => saveFile(fileName(CUR, 'txt'), m.content || '', 'text/plain');
+  return () => { show(bar, m.status === 'ready' && !!m.content); show(cs, !!csvOf(m.content)); };
+}
 async function send(text) {
   const c = CUR; if (!c) return;
   c.version += 1;
   if (c.title === 'New chat') { c.title = text.slice(0, 48) + (text.length > 48 ? '…' : ''); paintChatHead(); }
   const b = c.build;
   if (b && b.phase === 'asking' && b.pending) { pushMsg(c, { kind: 'user', content: text }); return answer(text, true); }
+  if (/\b(export|download|save|turn|convert|give|make|send)\b[^.?!]*\b(csv|spreadsheet|excel|google sheets?)\b/i.test(text)) {
+    const src = [...c.msgs].reverse().find((x) => (x.kind === 'crew' || x.kind === 'scout') && x.status === 'ready' && csvOf(x.content));
+    pushMsg(c, { kind: 'user', content: text });
+    if (src) {
+      pushMsg(c, { kind: 'fox', pose: 'happy', text: 'Here’s the table from that answer as a CSV file, exactly as written. It opens in Excel, Numbers or Google Sheets.',
+                   file: { name: fileName(c, 'csv'), text: csvOf(src.content), mime: 'text/csv' } });
+    } else {
+      pushMsg(c, { kind: 'fox', pose: 'surprised', text: 'There’s no table in this chat to export yet. Ask for the plan “as a table” first, then I can hand it over as a CSV file.' });
+    }
+    touch(c); return;
+  }
   if (b && b.phase === 'review') {
     pushMsg(c, { kind: 'user', content: text });
     const brief = c.msgs.find((m) => m.key === b.brief);
@@ -1144,10 +1195,19 @@ function askCrewInstead(m) {
   startBuild(c, q.content, 'you asked for the crew');
 }
 // ---- composer -------------------------------------------------------------------------
+let growTwin = null;
 function grow() {
   const ta = $('#prompt'); ta.style.height = 'auto';
   let h = ta.scrollHeight;
-  if (!ta.value && ta.placeholder) { ta.value = ta.placeholder; h = ta.scrollHeight; ta.value = ''; }
+  if (!ta.value && ta.placeholder) {
+    // measure the hint on an invisible copy: putting it into the real box and taking
+    // it out again left ghost text on iPhone Safari (11-21, overlapping hints)
+    if (!growTwin) { growTwin = document.createElement('textarea'); growTwin.setAttribute('aria-hidden', 'true'); growTwin.tabIndex = -1;
+      growTwin.style.cssText = 'position:absolute;left:-9999px;top:0;visibility:hidden;height:auto;overflow:hidden'; document.body.appendChild(growTwin); }
+    const cs = getComputedStyle(ta);
+    for (const k of ['font', 'letterSpacing', 'padding', 'border', 'boxSizing', 'lineHeight']) growTwin.style[k] = cs[k];
+    growTwin.style.width = ta.clientWidth + 'px'; growTwin.value = ta.placeholder; h = growTwin.scrollHeight;
+  }
   ta.style.height = Math.min(160, h) + 'px';
 }
 window.addEventListener('resize', () => grow());
