@@ -776,13 +776,15 @@ def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False
     def emit(t: str) -> None:
         out.append(t)
         text = "".join(out)
-        if re.search(r"[?.!](\s|$)", text.lstrip(" :\n")) and len(text.strip()) > 12:
+        # stop at the question mark (or a line break), never at "e.g." / "etc." (11-24: cut a question off)
+        body = text.lstrip(" :\n")
+        if len(body.strip()) > 12 and ("?" in body or "\n" in body.strip()):
             raise _Enough()
     slot = state.jobs.slots["light"]
     if not slot.acquire(timeout=8):
         return done
     try:
-        lm.run(msgs, 70, emit)
+        lm.run(msgs, 90, emit)
     except _Enough:
         pass
     except Exception:  # noqa: BLE001 - no question rather than a bad one
@@ -790,7 +792,9 @@ def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False
     finally:
         slot.release()
     tail = re.sub(r"[*#`]", "", re.sub(r"\s+", " ", "".join(out))).strip()
-    tail = re.split(r"(?<=[?.!])\s", tail.lstrip(" :"))[0].strip()
+    tail = tail.lstrip(" :")
+    tail = tail[:tail.index("?") + 1] if "?" in tail else tail      # through the question mark
+    tail = tail.strip()
     if len(tail) < 6 or re.search(r"<[^>]+>|\bDONE\b", tail):
         return done
     # "your preferences: - Do you want X?" -> the question after the colon

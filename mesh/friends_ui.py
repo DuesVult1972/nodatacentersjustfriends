@@ -883,7 +883,7 @@ const BUILD = {
       setPose(p, m.status === 'failed' ? 'surprised' : live && !m.content ? 'thinking' : 'happy');
       p.who.textContent = 'Scout' + (m.model ? ' · ' + m.model : '');
       show(p.think, live && !m.content);
-      renderBody(p.body, m.content);
+      renderBody(p.body, m.content, live);
       show(p.body, !!m.content);
       p.note.textContent = m.note || ''; show(p.note, m.status === 'ready' && !!m.note);
       p.err.textContent = m.status === 'failed' ? 'The trail got bumpy. ' + (m.error || '') : ''; show(p.err, m.status === 'failed');
@@ -930,7 +930,7 @@ const BUILD = {
       const tr = crewTrack(m), sig = JSON.stringify(tr);
       if (p.trackSig !== sig) { p.trackSig = sig; p.track.innerHTML = ''; for (const [t, c] of tr) el('li', c, p.track, t); }
       show(p.why, live);
-      renderBody(p.body, m.content);
+      renderBody(p.body, m.content, live);
       show(p.body, !!m.content);
       p.err.textContent = m.status === 'failed' ? (m.error || '') : ''; show(p.err, m.status === 'failed');
       show(p.retry, m.status === 'failed');
@@ -1116,8 +1116,18 @@ async function rememberAnswer(c, m) {
 // links). Hidden <think> text never shows, even half-streamed. No marked = plain text as before.
 const MD_OK = new Set('P H1 H2 H3 H4 H5 H6 UL OL LI BLOCKQUOTE PRE CODE STRONG EM DEL HR BR TABLE THEAD TBODY TR TH TD A'.split(' '));
 function visibleText(t) { return String(t || '').replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace(/^\s+/, ''); }
-function renderBody(box, raw) {
-  const text = visibleText(raw);
+// While an answer is still coming in, show whole lines/paragraphs only (Butch 11-24: a chunk at a
+// time reads better than one word at a time); the rest appears when it finishes.
+function settledText(raw, live) {
+  const t = visibleText(raw);
+  if (!live) return t;
+  const cut = t.lastIndexOf('\n');
+  if (cut > 0) return t.slice(0, cut);
+  const s = t.search(/[.!?]\s[^.!?]*$/);                 // one long paragraph: whole sentences
+  return t.length > 300 && s > 0 ? t.slice(0, s + 1) : '';
+}
+function renderBody(box, raw, live) {
+  const text = settledText(raw, live);
   if (box.dataset.src === text) return;
   box.dataset.src = text;
   if (!window.marked || !text) { box.textContent = text; return; }
