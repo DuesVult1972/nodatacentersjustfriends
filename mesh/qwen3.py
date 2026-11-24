@@ -496,13 +496,24 @@ class Int8Weight:
     def __init__(self, q: torch.Tensor, scale: torch.Tensor):
         self.q = q            # int8 [in, out]
         self.scale = scale    # [out], compute dtype
+        # Mac GPU: PyTorch's int8 weight kernel wants [out, in]; it multiplies the int8 values
+        # directly (11-24: 0.17 ms vs 0.27 fp16 and 3.4 converting every call, half the memory)
+        self.qt = q.t().contiguous() if q.device.type == "mps" else None
+        if self.qt is not None:
+            self.q = None     # one copy only
+            self.scale16 = scale.to(torch.float16)
 
     def mm(self, x: torch.Tensor) -> torch.Tensor:
+        if self.qt is not None:
+            shape = x.shape
+            y = torch._weight_int8pack_mm(x.reshape(-1, shape[-1]).to(torch.float16), self.qt, self.scale16)
+            return y.reshape(*shape[:-1], y.shape[-1]).to(x.dtype)
         return (x @ self.q.to(x.dtype)) * self.scale
 
     def to(self, device=None, dtype=None):
         """Same interface as a tensor: the int8 values stay int8."""
-        return Int8Weight(self.q.to(device=device),
+        q = self.q if self.q is not None else self.qt.t()
+        return Int8Weight(q.to(device=device),
                           self.scale.to(device=device, dtype=dtype or self.scale.dtype))
 
 
