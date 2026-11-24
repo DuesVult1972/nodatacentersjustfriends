@@ -207,8 +207,10 @@ class JobBoard:
 
         def sections(done_only: bool = True) -> str:
             blocks = []
-            for (title, _), sj in zip(parts, subs):
-                if sj is not None and (sj.status == "ready" or (not done_only and sj.text)):
+            for k, ((title, _), sj) in enumerate(zip(parts, subs)):
+                # the main answer streams as the crew writes it (11-24: it is the longest part, so
+                # waiting for it to finish meant reading nothing for 3+ minutes); follow-ups when done
+                if sj is not None and (sj.status == "ready" or ((k == 0 or not done_only) and sj.text)):
                     blocks.append(f"### {title}\n\n{sj.text.strip()}")
             return "\n\n".join(blocks)
 
