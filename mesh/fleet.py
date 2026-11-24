@@ -152,6 +152,9 @@ class DeviceLimits:
                     entry["clean"] = entry.get("clean", 0) + 1 if layers == prev else (
                         1 if layers > prev else entry.get("clean", 0))
                 entry["ok_layers"] = max(prev, layers)
+                entry["best"] = max(entry.get("best", 0), layers)
+                if key == dev and layers >= 0.9 * entry["best"]:
+                    entry.pop("strikes", None)        # a clean load near its best clears strikes
                 entry.get("fails", {}).pop(str(layers), None)
                 if entry.get("crash_layers", 10 ** 9) <= layers:
                     entry.pop("crash_layers", None)     # it just loaded that many
@@ -176,15 +179,46 @@ class DeviceLimits:
 
     def crashed(self, dev: str, model: str, layers: int, precise: bool = False) -> None:
         """`layers` failed (the page was killed or stopped while holding that many).
-        precise: the device said exactly which layer, so layers - 1 is proven."""
+        precise: the device said exactly which layer, so layers - 1 is proven.
+
+        11-24 (Butch: "it comes up often"): a failure at or below the most this device has ever held
+        (`best`) cannot be its memory limit by itself: reloads, closed tabs, stalls and Wi-Fi look
+        the same. First strike: noted, no cut. Second within a day: down to 90% of best at most.
+        Third: the strict rule. Failures above best (climbing) still teach at once. `best` is never
+        overwritten by a failure."""
         if not dev or layers <= 0:
             return
+        now = time.time()
         with self._lock:
             kind = self.data.get(dev, {}).get("_kind")
+            own = self._entry(dev, model)
+            best = max(own.get("best", 0), own.get("ok_layers", 0))
+            own["best"] = best
+            strikes = 0
+            # big devices only: on a phone every failed try is a killed tab (Safari shows its own
+            # error page after two), so small devices keep the strict, immediate rule
+            if best >= 8 and layers <= best:
+                if now - own.get("strike_t", 0) >= CRASH_TTL:
+                    own["strikes"] = 0
+                strikes = own["strikes"] = own.get("strikes", 0) + 1
+                own["strike_t"] = now
+                if strikes == 1:
+                    self._save()
+                    return                         # noted only
             for key in ([dev] + ([f"kind:{kind}"] if kind else [])):
                 entry = self._entry(key, model)
+                if strikes == 2:
+                    floor = max(1, int(best * 0.9))
+                    cut = max(layers, floor + 1)  # _rule allows one below the crash
+                    entry["crash_layers"] = min(entry.get("crash_layers", 10 ** 9), cut) \
+                        if entry.get("crash_layers", 0) > floor else cut
+                    entry.pop("precise", None)
+                    entry["crash_t"] = now
+                    if key == dev:
+                        entry["ok_layers"] = max(floor, min(entry.get("ok_layers", best), cut - 1))
+                    continue
                 entry["crash_layers"] = min(entry.get("crash_layers", 10 ** 9), layers)
-                entry["crash_t"] = time.time()
+                entry["crash_t"] = now
                 if precise:
                     entry["precise"] = True
                 if entry.get("ok_layers", 0) >= layers:  # it was fine before, not now

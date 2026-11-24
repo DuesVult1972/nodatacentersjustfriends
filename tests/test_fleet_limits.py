@@ -88,6 +88,28 @@ class LimitsTests(unittest.TestCase):
         self.assertFalse(self.lim.load_failed("d", "m", 2))
 
 
+class BigDeviceStrikesTest(unittest.TestCase):
+    """11-24: a failure below what a big device has proven is a strike, not a limit."""
+
+    def setUp(self):
+        import tempfile, os
+        self.lim = DeviceLimits(os.path.join(tempfile.mkdtemp(), "l.json"))
+
+    def test_strikes(self):
+        self.lim.loaded("pc", "m", 45)
+        self.lim.crashed("pc", "m", 20, precise=True)          # a reload mid-load
+        self.assertGreaterEqual(self.lim.cap("pc", "m", 45), 45)
+        self.lim.crashed("pc", "m", 20, precise=True)          # again within a day
+        self.assertEqual(self.lim.cap("pc", "m", 45), 40)       # 90% of best, not 19
+        self.lim.loaded("pc", "m", 41)
+        self.assertNotIn("strikes", self.lim.data["pc"]["m"])
+
+    def test_climbing_crash_still_teaches(self):
+        self.lim.loaded("pc", "m", 10)
+        self.lim.crashed("pc", "m", 12, precise=True)
+        self.assertEqual(self.lim.cap("pc", "m", 14), 11)
+
+
 if __name__ == "__main__":
     unittest.main()
 
