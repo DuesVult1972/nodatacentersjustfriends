@@ -32,5 +32,15 @@ class ChoiceAlreadyGivenTest(unittest.TestCase):
         self.assertTrue(hits)
 
 
+class SentenceEndTest(unittest.TestCase):
+    def test_cases(self):
+        from mesh.friends import _sentence_end as e
+        t = "your fitness level (e.g., time goal, etc.). That way, I can"
+        self.assertEqual(t[:e(t)], "your fitness level (e.g., time goal, etc.).")
+        self.assertEqual(e("your preferences:\n- Do you want a budget"), -1)
+        t2 = "if you want it in place or return a new string. Let me clarify:"
+        self.assertEqual(t2[:e(t2)], "if you want it in place or return a new string.")
+
+
 if __name__ == "__main__":
     unittest.main()

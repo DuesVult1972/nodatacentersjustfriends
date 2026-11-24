@@ -731,6 +731,25 @@ def _content_words(t: str) -> set:
     return {w for w in re.findall(r"[a-z0-9$]+", t.lower()) if w not in _STOP_WORDS and len(w) > 2}
 
 
+_ABBREV = {"e.g", "i.e", "etc", "vs", "approx", "min", "max", "no", "mr", "mrs", "dr", "st"}
+
+
+def _sentence_end(t: str) -> int:
+    """Index just past the first real sentence end ('. ' + a new sentence, or a line break after
+    text that doesn't introduce a list), ignoring e.g. / etc.; -1 if none yet."""
+    for m in re.finditer(r"([.!])(\s+)(?=\S)|\n", t):
+        if m.group(0) == "\n" or (m.group(2) and "\n" in m.group(2)):
+            before = t[:m.start()].rstrip()
+            if before and not before.endswith((":", "-", "—")) and len(before) > 12:
+                return m.start() + (1 if m.group(1) else 0)
+            continue
+        word = re.search(r"([A-Za-z.]+)$", t[:m.start()])
+        if word and word.group(1).lower().rstrip(".") in _ABBREV:
+            continue
+        return m.start() + 1
+    return -1
+
+
 def _choices_from(q: str) -> list[str]:
     """'Are you a beginner, intermediate, or advanced runner?' -> Beginner / Intermediate /
     Advanced runner. The last ' or ' splits off the final option; commas give the middle ones;
@@ -776,9 +795,10 @@ def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False
     def emit(t: str) -> None:
         out.append(t)
         text = "".join(out)
-        # stop at the question mark (or a line break), never at "e.g." / "etc." (11-24: cut a question off)
+        # stop at the question mark or a real sentence end, never at "e.g." / "etc." or at a
+        # line that only introduces a list ("your preferences:\n- Do you want...")
         body = text.lstrip(" :\n")
-        if len(body.strip()) > 12 and ("?" in body or "\n" in body.strip()):
+        if len(body.strip()) > 12 and ("?" in body or _sentence_end(body) > 0):
             raise _Enough()
     slot = state.jobs.slots["light"]
     if not slot.acquire(timeout=8):
@@ -793,7 +813,10 @@ def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False
         slot.release()
     tail = re.sub(r"[*#`]", "", re.sub(r"\s+", " ", "".join(out))).strip()
     tail = tail.lstrip(" :")
-    tail = tail[:tail.index("?") + 1] if "?" in tail else tail      # through the question mark
+    if "?" in tail:
+        tail = tail[:tail.index("?") + 1]                           # through the question mark
+    elif _sentence_end(tail) > 0:
+        tail = tail[:_sentence_end(tail)]
     tail = tail.strip()
     if len(tail) < 6 or re.search(r"<[^>]+>|\bDONE\b", tail):
         return done
