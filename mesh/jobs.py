@@ -99,10 +99,16 @@ class JobBoard:
     # The crew does ~1.9x the work with 2 questions in flight (PC + Mac both busy), so a big
     # request becomes up to 4 independent parts queued together; finished parts appear as they
     # land, then a short summary leads. Runs on the host, so it finishes with the app closed.
-    SPLIT_PROMPT = ("Split the request below into 2 to 4 smaller questions that can each be "
-                    "answered on its own and that together cover the whole request. If it is "
-                    "already small, reply with just one. Reply with ONLY a JSON array of "
-                    "strings, nothing else. /no_think\n\nRequest:\n")
+    PLAN_PROMPT = (
+        "You are Scout, writing work for a stronger AI (the crew). Think carefully about what "
+        "this person really needs, using the request and their answers below. Then write:\n"
+        "1. main: one excellent prompt for the crew. Include the goal, every fact the person gave, "
+        "sensible assumptions stated plainly, and the shape of a great answer (sections, a table "
+        "where it helps, length).\n"
+        "2. followups: 1 to 3 questions this person will most likely want answered next, each "
+        "with a short title and a complete prompt that stands on its own.\n"
+        "Reply with ONLY JSON, nothing else:\n"
+        '{{"main": "...", "followups": [{{"title": "...", "prompt": "..."}}]}}\n\nBrief:\n{brief}')
 
     def submit_split(self, messages: list, max_tokens: int = 600, conversation_id: str = "",
                      context_version: int = 0) -> Job:
@@ -113,7 +119,7 @@ class JobBoard:
             raise ValueError("last message must be the user's")
         job = Job(id=uuid.uuid4().hex[:12], mode="heavy", messages=messages, max_tokens=max_tokens,
                   conversation_id=conversation_id, context_version=context_version, model=model,
-                  note="Scout split this into parts the crew works on at the same time")
+                  note="Scout wrote the crew\u2019s prompt and the follow-ups you\u2019ll likely want, all run at once")
         with self.lock:
             self.jobs[job.id] = job
             self.order.append(job.id)
@@ -121,32 +127,37 @@ class JobBoard:
         threading.Thread(target=self._run_split, args=(job,), daemon=True).start()
         return job
 
-    def _plan_parts(self, request: str) -> list[str]:
-        """Scout (the light model) proposes the parts; anything unusable -> one part."""
-        import re
+    def _plan_parts(self, request: str) -> list[tuple[str, str]]:
+        """Scout reasons over the brief (thinking on), then writes the main crew prompt and the
+        likely follow-ups: [(title, prompt)], main first. Unusable output -> [] (one normal job)."""
         if "light" not in self.runners or not self.available["light"]()[0]:
-            return [request]
+            return []
         out: list[str] = []
 
         def emit(t: str) -> None:
             out.append(t)
         emit.restart = lambda: out.clear()
-        slot = self.slots["light"]
-        slot.acquire()
-        try:
-            self.runners["light"]([{"role": "user", "content": self.SPLIT_PROMPT + request[-6000:]}], 300, emit)
-        except Exception:  # noqa: BLE001 - fall back to one part
-            return [request]
-        finally:
-            slot.release()
+        with self.slots["light"]:
+            try:
+                self.runners["light"]([{"role": "user", "content": self.PLAN_PROMPT.format(brief=request[-6000:])}],
+                                      1400, emit)
+            except Exception:  # noqa: BLE001 - one normal job
+                return []
         text = re.sub(r"<think>[\s\S]*?(</think>|$)", "", "".join(out))
-        m = re.search(r"\[[\s\S]*\]", text)
+        m = re.search(r"\{[\s\S]*\}", text)
         try:
-            parts = json.loads(m.group(0)) if m else []
+            plan = json.loads(m.group(0)) if m else {}
         except ValueError:
-            parts = []
-        parts = [str(x).strip()[:400] for x in parts if isinstance(x, str) and str(x).strip()]
-        return parts[:4] if len(parts) >= 2 else [request]
+            return []
+        main = str(plan.get("main") or "").strip() if isinstance(plan, dict) else ""
+        if len(main) < 20:
+            return []
+        parts = [("The answer", main[:4000])]
+        for f in (plan.get("followups") or [])[:3]:
+            if isinstance(f, dict) and str(f.get("prompt") or "").strip():
+                title = (str(f.get("title") or "").strip() or "Next")[:80]
+                parts.append((title, str(f["prompt"]).strip()[:2000]))
+        return parts
 
     def _run_split(self, job: Job) -> None:
         request = str(job.messages[-1].get("content", ""))
@@ -154,19 +165,20 @@ class JobBoard:
         with self.lock:
             job.status = "processing"
             job.started_at = time.time()
-            job.progress = "Scout is splitting this into parts…"
+            job.progress = "Scout is thinking it through and writing the crew\u2019s questions…"
         parts = self._plan_parts(request)
-        if len(parts) < 2:                       # nothing to split: one normal crew answer
+        if len(parts) < 2:                       # no follow-ups: one crew answer (Scout's prompt if any)
             with self.lock:
+                if parts:
+                    job.messages = context + [{"role": "user", "content": parts[0][1]}]
                 job.status = "queued"
                 job.progress = ""
-                job.note = ""
+                job.note = "Scout wrote the crew's prompt" if parts else ""
             return self._run(job)
         subs: list[Job] = []
         try:
-            for part in parts:
-                ask = (f"{request}\n\n---\nAnswer ONLY this part of the request above, fully and "
-                       f"on its own: {part}")
+            for k, (title, prompt) in enumerate(parts):
+                ask = prompt if k == 0 else f"Background (the person's original request):\n{request}\n\n---\n{prompt}"
                 subs.append(self.submit("heavy", context + [{"role": "user", "content": ask}],
                                         max_tokens=job.max_tokens,
                                         conversation_id=job.conversation_id + ":part",
@@ -180,9 +192,9 @@ class JobBoard:
 
         def sections(done_only: bool = True) -> str:
             blocks = []
-            for part, sj in zip(parts, subs):
+            for (title, _), sj in zip(parts, subs):
                 if sj.status == "ready" or (not done_only and sj.text):
-                    blocks.append(f"### {part}\n\n{sj.text.strip()}")
+                    blocks.append(f"### {title}\n\n{sj.text.strip()}")
             return "\n\n".join(blocks)
 
         while True:                              # parts run at once; show each as it lands
@@ -194,7 +206,7 @@ class JobBoard:
             with self.lock:
                 job.text = sections()
                 job.tokens = sum(sj.tokens for sj in subs)
-                job.progress = f"{n_done} of {len(parts)} parts done"
+                job.progress = f"{n_done} of {len(parts)} answers done (main + {len(parts) - 1} follow-up{'s' if len(parts) > 2 else ''})"
             if n_done == len(parts):
                 break
             time.sleep(0.5)
@@ -205,7 +217,7 @@ class JobBoard:
             return self._finish(job, "failed")
         with self.lock:
             job.progress = "All parts done. Writing the short version on top…"
-        digest = "\n\n".join(f"Part: {p}\n{sj.text.strip()[:2500]}" for p, sj in good)
+        digest = "\n\n".join(f"{t}:\n{sj.text.strip()[:2500]}" for (t, _), sj in good)
         body = sections()
         # the summary only condenses text already written, so Scout writes it (~17 tok/s on the
         # Mac vs ~2.5 for a lone crew job: 11-23 live test, crew summary took 87 of 189 s)

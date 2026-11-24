@@ -152,15 +152,12 @@ class PagesTest(unittest.TestCase):
 
     def test_clarify_asks_then_finishes(self):
         goal = "Plan a weekend trip for my family"
+        # 11-23: no fixed question list; without Scout's model (demo) there are no questions
         _, q1 = self.post("/scout/clarify", {"goal": goal, "qa": []})
-        self.assertFalse(q1["done"])
-        self.assertEqual((q1["kind"], q1["n"], q1["of"]), ("plan", 1, 3))
-        self.assertTrue(q1["question"].endswith("?") and q1["choices"])
-        qa = [{"label": "Who", "q": q1["question"], "a": "Family of four"}]
-        _, q2 = self.post("/scout/clarify", {"goal": goal, "qa": qa})
-        self.assertEqual(q2["n"], 2)
-        qa += [{"label": "When", "q": q2["question"], "a": "skip"},
-               {"label": "Limits", "q": "budget?", "a": "Under $500"}]
+        self.assertTrue(q1["done"])
+        qa = [{"label": "Who", "q": "Who is going?", "a": "Family of four"},
+              {"label": "When", "q": "When?", "a": "skip"},
+              {"label": "Limits", "q": "budget?", "a": "Under $500"}]
         _, done = self.post("/scout/clarify", {"goal": goal, "qa": qa, "note": "We live in SC"})
         self.assertTrue(done["done"])
         self.assertIn("- Who: Family of four", done["brief"])

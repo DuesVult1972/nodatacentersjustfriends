@@ -649,11 +649,14 @@ BANK = {   # kind -> [(label for the brief, question, choices)]
               ("Shape", "What shape should the answer take?", ["A short list", "Step by step", "A detailed write-up"])],
 }
 CLARIFY_PROMPT = (
-    "You help a person turn a request into a clear brief for a stronger AI. Ask ONE short "
-    "clarifying question that would most improve the answer. Do not answer the request. "
-    "Do not repeat a question already asked.\n\nRequest: {goal}\n{known}\n"
-    "Reply in exactly this form:\nQUESTION: <one question ending with ?>\n"
-    "CHOICES: <short option> | <short option> | <short option>")
+    "You are Scout. A person wants a stronger AI (the crew) to help with the request below. "
+    "Your job is to understand what they really need before the crew starts. Read the request "
+    "and the answers so far. If ONE missing detail would clearly change the crew's answer, ask "
+    "it. Never ask about anything the request or the answers already say. Never ask for things "
+    "the crew can sensibly assume. If you already understand enough, reply DONE.\n\n"
+    "Request: {goal}\n{known}\n\n"
+    "Reply with exactly one of:\nDONE\nor\nQUESTION: <one short question ending with ?>\n"
+    "CHOICES: <short option> | <short option> | <short option>\n/no_think")
 
 
 def kind_of(goal: str) -> str:
@@ -693,33 +696,34 @@ def build_brief(goal: str, qa: list[dict], note: str = "") -> str:
 
 
 def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False) -> dict:
-    """The next question for the brief, or done with the finished brief."""
+    """The next question for the brief, or done with the finished brief.
+    11-23 (Butch): Scout's model decides every question, or says it understands enough. No
+    fixed list: no model, or nothing usable, means no more questions (the crew assumes)."""
     asked = len(qa)
+    done = {"done": True, "brief": build_brief(goal, qa, note)}
     if stop or asked >= MAX_QUESTIONS:
-        return {"done": True, "brief": build_brief(goal, qa, note)}
-    kind = kind_of(goal)
-    label, question, choices = BANK[kind][min(asked, len(BANK[kind]) - 1)]
-    source = "bank"
+        return done
     lm = getattr(state, "light", None)
-    # Scout's own model words the middle question (the first and last stay from the
-    # bank: what it's for, and the answer's shape, are always worth asking).
-    if asked == 1 and lm is not None and lm.state == "ready" and not getattr(state, "demo", False):
-        known = "\n".join(f"Already asked: {x.get('q')} -> {x.get('a')}" for x in qa)
-        out: list[str] = []
-        slot = state.jobs.slots["light"]
-        if slot.acquire(timeout=8):
-            try:
-                lm.run([{"role": "user", "content": CLARIFY_PROMPT.format(goal=goal[:600], known=known)}],
-                       60, out.append)
-            except Exception:  # noqa: BLE001 - fall back to the bank
-                out = []
-            finally:
-                slot.release()
-        got = parse_question("".join(out))
-        if got and got[0].lower() not in {str(x.get("q", "")).lower() for x in qa}:
-            question, choices, label, source = got[0], got[1], "Detail", "scout"
-    return {"done": False, "question": question, "choices": choices, "label": label,
-            "kind": kind, "n": asked + 1, "of": MAX_QUESTIONS, "source": source,
+    if lm is None or lm.state != "ready" or getattr(state, "demo", False):
+        return done
+    known = "\n".join(f"Already asked: {x.get('q')} -> {x.get('a') or '(skipped)'}" for x in qa)
+    out: list[str] = []
+    slot = state.jobs.slots["light"]
+    if not slot.acquire(timeout=8):
+        return done
+    try:
+        lm.run([{"role": "user", "content": CLARIFY_PROMPT.format(goal=goal[:1200], known=known)}],
+               80, out.append)
+    except Exception:  # noqa: BLE001 - no question rather than a bad one
+        return done
+    finally:
+        slot.release()
+    text = re.sub(r"<think>[\s\S]*?(</think>|$)", "", "".join(out)).strip()
+    got = parse_question(text)
+    if not got or got[0].lower() in {str(x.get("q", "")).lower() for x in qa}:
+        return done                          # DONE, junk, or a repeat
+    return {"done": False, "question": got[0], "choices": got[1], "label": "Detail",
+            "kind": kind_of(goal), "n": asked + 1, "of": MAX_QUESTIONS, "source": "scout",
             "brief": build_brief(goal, qa, note)}
 
 
