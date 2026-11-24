@@ -100,15 +100,16 @@ class JobBoard:
     # request becomes up to 4 independent parts queued together; finished parts appear as they
     # land, then a short summary leads. Runs on the host, so it finishes with the app closed.
     PLAN_PROMPT = (
-        "You are Scout, writing work for a stronger AI (the crew). Think carefully about what "
-        "this person really needs, using the request and their answers below. Then write:\n"
+        "You are Scout, writing work for a stronger AI (the crew), using the request and the "
+        "person's answers below. Write:\n"
         "1. main: one excellent prompt for the crew. Include the goal, every fact the person gave, "
         "sensible assumptions stated plainly, and the shape of a great answer (sections, a table "
         "where it helps, length).\n"
-        "2. followups: 1 to 3 questions this person will most likely want answered next, each "
-        "with a short title and a complete prompt that stands on its own.\n"
+        "2. followups: 1 to 3 questions this person will likely want answered NEXT, after the main "
+        "answer. The crew must be able to answer them without asking the person anything "
+        "(example for a trip plan: \"What if it rains?\"). Each has a short title and the full question.\n"
         "Reply with ONLY JSON, nothing else:\n"
-        '{{"main": "...", "followups": [{{"title": "...", "prompt": "..."}}]}}\n\nBrief:\n{brief}\n/think')
+        '{{"main": "...", "followups": [{{"title": "...", "prompt": "..."}}]}}\n\nBrief:\n{brief}')
 
     def submit_split(self, messages: list, max_tokens: int = 600, conversation_id: str = "",
                      context_version: int = 0) -> Job:
@@ -140,7 +141,7 @@ class JobBoard:
         with self.slots["light"]:
             try:
                 self.runners["light"]([{"role": "user", "content": self.PLAN_PROMPT.format(brief=request[-6000:])}],
-                                      1400, emit)
+                                      700, emit)
             except Exception:  # noqa: BLE001 - one normal job
                 return []
         text = re.sub(r"<think>[\s\S]*?(</think>|$)", "", "".join(out))

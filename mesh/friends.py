@@ -629,6 +629,9 @@ def handle_post(handler, state, route_path: str) -> bool:
 # when it is loaded and gives a usable question; otherwise from this bank (so the
 # builder always works, and a small model can never derail it).
 MAX_QUESTIONS = 3
+# 11-23 live tests: the 1.7B judged "what is missing" badly (asked facts already given, or
+# DONE to everything). Off until Butch picks who writes the questions; the brief goes straight on.
+ASK_QUESTIONS = False
 KINDS = [  # (kind, trigger words)
     ("plan", "plan,itinerary,trip,party,event,schedule,wedding,vacation,picnic,menu,budget,routine,workout"),
     ("code", "code,debug,script,program,app,function,bug,error,python,javascript,sql,api,website"),
@@ -660,7 +663,7 @@ CLARIFY_PROMPT = (
     "the crew can sensibly assume. If you already understand enough, reply DONE.\n\n"
     "Request: {goal}\n{known}\n\n"
     "Reply with exactly one of:\nDONE\nor\nQUESTION: <one short question ending with ?>\n"
-    "CHOICES: <short option> | <short option> | <short option>\n/think")
+    "CHOICES: <short option> | <short option> | <short option>\n/no_think")
 
 
 def kind_of(goal: str) -> str:
@@ -708,7 +711,7 @@ def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False
     if stop or asked >= MAX_QUESTIONS:
         return done
     lm = getattr(state, "light", None)
-    if lm is None or lm.state != "ready" or getattr(state, "demo", False):
+    if lm is None or lm.state != "ready" or getattr(state, "demo", False) or not ASK_QUESTIONS:
         return done
     known = "\n".join(f"Already asked: {x.get('q')} -> {x.get('a') or '(skipped)'}" for x in qa)
     out: list[str] = []
@@ -717,7 +720,7 @@ def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False
         return done
     try:
         lm.run([{"role": "user", "content": CLARIFY_PROMPT.format(goal=goal[:1200], known=known)}],
-               700, out.append)
+               80, out.append)
     except Exception:  # noqa: BLE001 - no question rather than a bad one
         return done
     finally:
