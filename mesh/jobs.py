@@ -12,6 +12,7 @@ Nothing here invents progress: `text` is exactly what the model has produced.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -205,29 +206,38 @@ class JobBoard:
         with self.lock:
             job.progress = "All parts done. Writing the short version on top…"
         digest = "\n\n".join(f"Part: {p}\n{sj.text.strip()[:2500]}" for p, sj in good)
-        try:
-            summ = self.submit("heavy", [{"role": "user", "content":
-                f"Request:\n{request}\n\nAnswers to its parts:\n{digest}\n\nWrite a short "
-                "summary (3-5 sentences) that answers the request using these. No headings, "
-                "don't mention 'parts'."}], max_tokens=220,
-                conversation_id=job.conversation_id + ":sum", context_version=job.context_version)
-        except Exception:  # noqa: BLE001 - the parts alone are still the answer
-            summ = None
         body = sections()
-        while summ is not None and summ.status not in ("ready", "failed", "cancelled"):
+        # the summary only condenses text already written, so Scout writes it (~17 tok/s on the
+        # Mac vs ~2.5 for a lone crew job: 11-23 live test, crew summary took 87 of 189 s)
+        summary: list[str] = []
+
+        def emit(t: str) -> None:
             if job.cancel.is_set():
-                summ.cancel.set()
-                return self._finish(job, "cancelled")
-            with self.lock:
-                if summ.text.strip():
-                    job.text = f"**In short:** {summ.text.strip()}\n\n{body}"
-            time.sleep(0.4)
+                raise Cancelled()
+            summary.append(t)
+            shown = re.sub(r"<think>[\s\S]*?(</think>|$)", "", "".join(summary)).strip()
+            if shown:
+                with self.lock:
+                    job.text = f"**In short:** {shown}\n\n{body}"
+        emit.restart = lambda: summary.clear()
+        mode = "light" if "light" in self.runners and self.available["light"]()[0] else "heavy"
+        ask = (f"Request:\n{request}\n\nAnswers to its parts:\n{digest}\n\nWrite a short summary "
+               "(3-5 sentences) that answers the request using these. No headings, don't mention "
+               "'parts'. /no_think")
+        cancelled = False
+        with self.slots[mode]:
+            try:
+                self.runners[mode]([{"role": "user", "content": ask}], 220, emit)
+            except Cancelled:
+                cancelled = True
+            except Exception:  # noqa: BLE001 - the parts alone are still the answer
+                summary.clear()
+        if cancelled:
+            return self._finish(job, "cancelled")
+        shown = re.sub(r"<think>[\s\S]*?(</think>|$)", "", "".join(summary)).strip()
         with self.lock:
-            if summ is not None and summ.status == "ready" and summ.text.strip():
-                job.text = f"**In short:** {summ.text.strip()}\n\n{body}"
-                job.tokens += summ.tokens
-            else:
-                job.text = body
+            job.text = f"**In short:** {shown}\n\n{body}" if shown else body
+            job.tokens += len(summary)
             job.progress = ""
         self._finish(job, "ready")
 

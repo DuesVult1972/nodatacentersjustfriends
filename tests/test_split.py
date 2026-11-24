@@ -8,6 +8,9 @@ class SplitJobTest(unittest.TestCase):
     def test_split_and_fallback(self):
         from mesh.jobs import JobBoard
         def light(msgs, mt, emit):
+            if 'short summary' in msgs[-1]['content']:
+                for t in 'SUMMARY': emit(t)
+                return
             for t in '<think>x</think>["Part A?", "Part B?", "Part C?"]': emit(t)
         def heavy(msgs, mt, emit):
             q = msgs[-1]['content']
