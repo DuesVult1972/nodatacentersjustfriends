@@ -109,6 +109,9 @@ class LightModel:
                                 on_token=lambda _t, text: emit(text))
 
 
+REPLY_PREFIX = "\n<<reply starts>>"
+
+
 def messages_ids(tokenizer, messages: list) -> list[int]:
     msgs = [{"role": m["role"], "content": str(m["content"])[:8000]}
             for m in messages[-HISTORY:] if m.get("role") in ("user", "assistant")]
@@ -119,8 +122,14 @@ def messages_ids(tokenizer, messages: list) -> list[int]:
     # Scout's interview + crew planning reason first; without it the 1.7B asked for facts the
     # request already gave)
     think = bool(msgs) and str(msgs[-1]["content"]).rstrip().endswith("/think")
+    # Scout's reply can start with given words (11-23 completion test): the text after
+    # REPLY_PREFIX in the last user message becomes the start of the assistant's turn
+    prefix = ""
+    if msgs and REPLY_PREFIX in str(msgs[-1]["content"]):
+        body, prefix = str(msgs[-1]["content"]).split(REPLY_PREFIX, 1)
+        msgs = msgs[:-1] + [{"role": msgs[-1]["role"], "content": body.rstrip()}]
     text = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True,
-                                         enable_thinking=think)
+                                         enable_thinking=think) + prefix
     return tokenizer.encode(text, add_special_tokens=False)
 
 
