@@ -645,7 +645,7 @@ def handle_post(handler, state, route_path: str) -> bool:
 MAX_QUESTIONS = 3
 # 11-23 live tests: the 1.7B judged "what is missing" badly (asked facts already given, or
 # DONE to everything). Off until Butch picks who writes the questions; the brief goes straight on.
-ASK_QUESTIONS = False
+ASK_QUESTIONS = True    # 11-24: on with completion-style questions on the int8 Scout (19/30 useful, 2 bad)
 KINDS = [  # (kind, trigger words)
     ("plan", "plan,itinerary,trip,party,event,schedule,wedding,vacation,picnic,menu,budget,routine,workout"),
     ("code", "code,debug,script,program,app,function,bug,error,python,javascript,sql,api,website"),
@@ -716,10 +716,47 @@ def build_brief(goal: str, qa: list[dict], note: str = "") -> str:
     return "\n".join(lines)
 
 
+ASK_PREFIX = "Before I start, I just need to know"
+ASK_PREFIX_MORE = "Thanks! One more thing I need to know"
+_STOP_WORDS = set("a an the my me i you your for to of and or in on with is are be it this that do does "
+                  "help write plan make about looking want need some any".split())
+
+
+class _Enough(Exception):
+    """Scout finished its sentence: stop generating."""
+
+
+def _content_words(t: str) -> set:
+    return {w for w in re.findall(r"[a-z0-9$]+", t.lower()) if w not in _STOP_WORDS and len(w) > 2}
+
+
+def _choices_from(q: str) -> list[str]:
+    """'Are you a beginner, intermediate, or advanced runner?' -> Beginner / Intermediate /
+    Advanced runner. The last ' or ' splits off the final option; commas give the middle ones;
+    the first option takes as many trailing words as the next option has."""
+    q = q.strip().rstrip("?").strip()
+    if " or " not in q:
+        return []
+    head, last = q.rsplit(" or ", 1)
+    items = [x.strip() for x in head.rstrip(", ").split(",")]
+    if len(items) > 1:
+        middle = [x for x in items[1:] if x]
+        k = max(1, len(middle[0].split())) if middle else 1
+        opts = [" ".join(items[0].split()[-k:])] + middle + [last]
+    else:
+        k = max(1, len(last.split()) - 1)
+        opts = [" ".join(head.split()[-k:]), last]
+    opts = [o.strip(" ,.;:") for o in opts]
+    if not 2 <= len(opts) <= 4 or any(not o or len(o) > 32 or len(o.split()) > 5 for o in opts):
+        return []
+    return [o[0].upper() + o[1:] for o in opts]
+
+
 def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False) -> dict:
     """The next question for the brief, or done with the finished brief.
-    11-23 (Butch): Scout's model decides every question, or says it understands enough. No
-    fixed list: no model, or nothing usable, means no more questions (the crew assumes)."""
+    11-24: Scout completes "Before I start, I just need to know..." (completion beats instructions
+    for the 1.7B: 19 of 30 useful once it ran in int8). A question that mostly repeats the request
+    is dropped; no question means the brief goes on. No fixed list."""
     asked = len(qa)
     done = {"done": True, "brief": build_brief(goal, qa, note)}
     if stop or asked >= MAX_QUESTIONS:
@@ -727,23 +764,45 @@ def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False
     lm = getattr(state, "light", None)
     if lm is None or lm.state != "ready" or getattr(state, "demo", False) or not ASK_QUESTIONS:
         return done
-    known = "\n".join(f"Already asked: {x.get('q')} -> {x.get('a') or '(skipped)'}" for x in qa)
+    msgs = [{"role": "user", "content": goal[:2000]}]
+    for x in qa:
+        msgs += [{"role": "assistant", "content": str(x.get("q", ""))},
+                 {"role": "user", "content": str(x.get("a") or "skip")}]
+    prefix = ASK_PREFIX if not qa else ASK_PREFIX_MORE
+    msgs[-1] = {"role": "user", "content": msgs[-1]["content"] + REPLY_PREFIX + prefix}
     out: list[str] = []
+
+    def emit(t: str) -> None:
+        out.append(t)
+        text = "".join(out)
+        if re.search(r"[?.!](\s|$)", text.lstrip(" :\n")) and len(text.strip()) > 12:
+            raise _Enough()
     slot = state.jobs.slots["light"]
     if not slot.acquire(timeout=8):
         return done
     try:
-        lm.run([{"role": "user", "content": CLARIFY_PROMPT.format(goal=goal[:1200], known=known)}],
-               80, out.append)
+        lm.run(msgs, 70, emit)
+    except _Enough:
+        pass
     except Exception:  # noqa: BLE001 - no question rather than a bad one
         return done
     finally:
         slot.release()
-    text = re.sub(r"<think>[\s\S]*?(</think>|$)", "", "".join(out)).strip()
-    got = parse_question(text)
-    if not got or got[0].lower() in {str(x.get("q", "")).lower() for x in qa}:
-        return done                          # DONE, junk, or a repeat
-    return {"done": False, "question": got[0], "choices": got[1], "label": "Detail",
+    tail = re.sub(r"[*#`]", "", re.sub(r"\s+", " ", "".join(out))).strip()
+    tail = re.split(r"(?<=[?.!])\s", tail.lstrip(" :"))[0].strip()
+    if len(tail) < 6 or re.search(r"<[^>]+>|\bDONE\b", tail):
+        return done
+    joiner = "" if tail[:1] in ",:" else " "
+    question = (prefix + joiner + tail).replace(": ", ": ", 1)
+    if not question.endswith("?"):
+        question = question.rstrip(".!") + "?"
+    # repeats the request back ("Are you looking for a road trip from X to Y?") -> no question
+    qw, gw = _content_words(tail), _content_words(goal + " " + " ".join(str(x.get("a", "")) for x in qa))
+    if qw and len(qw & gw) / len(qw) >= 0.7:
+        return done
+    if any(_content_words(str(x.get("q", ""))) == qw for x in qa):
+        return done
+    return {"done": False, "question": question[:220], "choices": _choices_from(tail), "label": "Detail",
             "kind": kind_of(goal), "n": asked + 1, "of": MAX_QUESTIONS, "source": "scout",
             "brief": build_brief(goal, qa, note)}
 
