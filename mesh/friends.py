@@ -719,7 +719,8 @@ def build_brief(goal: str, qa: list[dict], note: str = "") -> str:
 ASK_PREFIX = "Before I start, I just need to know"
 ASK_PREFIX_MORE = "Thanks! One more thing I need to know"
 _STOP_WORDS = set("a an the my me i you your for to of and or in on with is are be it this that do does "
-                  "help write plan make about looking want need some any".split())
+                  "help write plan make about looking want need some any before start just know thanks one more thing "
+                  "would like should".split())
 
 
 class _Enough(Exception):
