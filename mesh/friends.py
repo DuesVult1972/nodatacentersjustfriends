@@ -411,6 +411,16 @@ def handle_get(handler, state, route_path: str) -> bool:
         q = parse_qs(urlparse(handler.path).query)
         _json(handler, 200, friends_status(state, (q.get("dev") or [""])[0][:40], _client(handler)))
         return True
+    if route_path == "/static/marked.js":
+        # markdown library for answers (marked v18, MIT); open without the invite like the page code
+        body = (FOX_DIR.parent / "marked.js").read_bytes()
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/javascript; charset=utf-8")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.send_header("Cache-Control", "public, max-age=86400")
+        handler.end_headers()
+        handler.wfile.write(body)
+        return True
     if route_path == "/favicon.ico" or route_path.startswith("/static/fox/") and route_path.endswith(".png"):
         # site icon + link-preview card (PNG: every share preview reads it), open without the invite
         name = "icon-32.png" if route_path == "/favicon.ico" else route_path.rsplit("/", 1)[-1]

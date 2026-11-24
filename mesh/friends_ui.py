@@ -207,7 +207,23 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .av .fox { width: 54px; }
 .msg.bot > .col { min-width: 0; flex: 1; }
 .who { font-size: 12px; color: var(--muted); font-weight: 700; margin-bottom: 3px; }
-.body { white-space: pre-wrap; }
+.body { white-space: normal; overflow-wrap: anywhere; }
+.body > :first-child { margin-top: 0; } .body > :last-child { margin-bottom: 0; }
+.body p, .body ul, .body ol, .body blockquote, .body pre, .body .tablewrap { margin: 0 0 .6em; }
+.body ul, .body ol { padding-left: 1.3em; } .body li { margin: .15em 0; }
+.body h1, .body h2, .body h3, .body h4 { font-family: Rockwell, Georgia, serif; margin: .7em 0 .3em; line-height: 1.2; }
+.body h1 { font-size: 1.3em; } .body h2 { font-size: 1.18em; } .body h3, .body h4 { font-size: 1.05em; }
+.body code { font: .9em ui-monospace, Menlo, Consolas, monospace; background: rgba(0,0,0,.07); padding: .1em .35em; border-radius: 5px; }
+.body pre { position: relative; background: #1f2321; color: #eef3ef; padding: 12px 14px; border-radius: 12px; overflow: auto; }
+.body pre code { background: none; padding: 0; color: inherit; white-space: pre; }
+.body .codecopy { position: absolute; top: 6px; right: 6px; font: 600 12px system-ui, sans-serif; border: 0; border-radius: 8px; padding: 4px 8px; background: #3a4440; color: #fff; cursor: pointer; }
+.body blockquote { border-left: 4px solid rgba(0,0,0,.2); padding-left: .8em; opacity: .9; }
+.body .tablewrap { overflow-x: auto; }
+.body table { border-collapse: collapse; font-size: .95em; }
+.body th, .body td { border: 1px solid rgba(0,0,0,.18); padding: 5px 9px; text-align: left; vertical-align: top; }
+.body th { background: rgba(0,0,0,.06); }
+.body a { color: inherit; text-decoration: underline; }
+.body hr { border: 0; border-top: 1px solid rgba(0,0,0,.18); margin: .8em 0; }
 .say .step { font-size: 12px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .say .q { font-family: var(--display); font-weight: 800; font-size: 18px; line-height: 1.25; }
 .say .sub { color: var(--muted); font-size: 14px; margin-top: 4px; }
@@ -867,7 +883,7 @@ const BUILD = {
       setPose(p, m.status === 'failed' ? 'surprised' : live && !m.content ? 'thinking' : 'happy');
       p.who.textContent = 'Scout' + (m.model ? ' · ' + m.model : '');
       show(p.think, live && !m.content);
-      if (p.body.textContent !== (m.content || '')) p.body.textContent = m.content || '';
+      renderBody(p.body, m.content);
       show(p.body, !!m.content);
       p.note.textContent = m.note || ''; show(p.note, m.status === 'ready' && !!m.note);
       p.err.textContent = m.status === 'failed' ? 'The trail got bumpy. ' + (m.error || '') : ''; show(p.err, m.status === 'failed');
@@ -914,7 +930,7 @@ const BUILD = {
       const tr = crewTrack(m), sig = JSON.stringify(tr);
       if (p.trackSig !== sig) { p.trackSig = sig; p.track.innerHTML = ''; for (const [t, c] of tr) el('li', c, p.track, t); }
       show(p.why, live);
-      if (p.body.textContent !== (m.content || '')) p.body.textContent = m.content || '';
+      renderBody(p.body, m.content);
       show(p.body, !!m.content);
       p.err.textContent = m.status === 'failed' ? (m.error || '') : ''; show(p.err, m.status === 'failed');
       show(p.retry, m.status === 'failed');
@@ -1093,6 +1109,41 @@ async function rememberAnswer(c, m) {
   if (!text) text = 'Asked: ' + ask.split('\n')[0].slice(0, 120);   // Scout had nothing: at least what was asked
   p.memory = (p.memory || []).concat([{ t: Date.now(), chat: c.id, text: text.slice(0, 220) }]).slice(-MEM_MAX);
   save(); if (VIEW === 'chats') paintChats();
+}
+// ---- answers as formatted text (11-23; from the ChatGPT "universal renderer" handoff) ----
+// marked turns the model's markdown into HTML in a detached template; only an allowlist of plain
+// formatting tags is copied into the page (no images, scripts, styles or attributes besides safe
+// links). Hidden <think> text never shows, even half-streamed. No marked = plain text as before.
+const MD_OK = new Set('P H1 H2 H3 H4 H5 H6 UL OL LI BLOCKQUOTE PRE CODE STRONG EM DEL HR BR TABLE THEAD TBODY TR TH TD A'.split(' '));
+function visibleText(t) { return String(t || '').replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace(/^\s+/, ''); }
+function renderBody(box, raw) {
+  const text = visibleText(raw);
+  if (box.dataset.src === text) return;
+  box.dataset.src = text;
+  if (!window.marked || !text) { box.textContent = text; return; }
+  try {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = window.marked.parse(text, { gfm: true, breaks: true });
+    const copy = (node, parent) => {
+      if (node.nodeType === 3) { parent.append(document.createTextNode(node.data)); return; }
+      if (node.nodeType !== 1) return;
+      if (!MD_OK.has(node.tagName)) { parent.append(document.createTextNode(node.tagName === 'IMG' ? '[image left out]' : node.textContent)); return; }
+      const e = document.createElement(node.tagName.toLowerCase());
+      if (node.tagName === 'A') { const h = node.getAttribute('href') || ''; if (/^https?:\/\//i.test(h)) { e.href = h; e.rel = 'noopener noreferrer'; e.target = '_blank'; } }
+      for (const c of node.childNodes) copy(c, e);
+      parent.append(e);
+    };
+    const frag = document.createDocumentFragment();
+    for (const c of tpl.content.childNodes) copy(c, frag);
+    box.replaceChildren(frag);
+    for (const pre of box.querySelectorAll('pre')) {
+      const code = pre.querySelector('code'); if (!code) continue;
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'codecopy'; b.textContent = 'Copy';
+      b.onclick = () => navigator.clipboard.writeText(code.textContent).then(() => { b.textContent = 'Copied ✓'; }, () => { b.textContent = 'Select to copy'; });
+      pre.prepend(b);
+    }
+    for (const t of box.querySelectorAll('table')) { const w = document.createElement('div'); w.className = 'tablewrap'; t.replaceWith(w); w.append(t); }
+  } catch (e) { box.textContent = text; }
 }
 // ---- export (11-21: "export as .csv" made the small Scout invent "1,1,2,3" rows) ----
 // Tables in an answer are turned into a real file by the app itself: exact, instant.
@@ -1750,7 +1801,7 @@ APP_PAGE = (r"""<!doctype html>
 <html lang="en" data-theme="frontier" data-bg="mint"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#dcf2e8">
-<link rel="icon" type="image/png" sizes="32x32" href="/static/fox/icon-32.png"><link rel="apple-touch-icon" href="/static/fox/icon-180.png"><meta property="og:type" content="website"><meta property="og:site_name" content="No Data Centers, Just Friends"><meta property="og:title" content="No Data Centers, Just Friends"><meta property="og:description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><meta property="og:image" content="https://nodatacentersjustfriends.com/static/fox/share.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><title>No Data Centers, Just Friends</title><style>""" + CSS + r"""</style></head>
+<link rel="icon" type="image/png" sizes="32x32" href="/static/fox/icon-32.png"><link rel="apple-touch-icon" href="/static/fox/icon-180.png"><meta property="og:type" content="website"><meta property="og:site_name" content="No Data Centers, Just Friends"><meta property="og:title" content="No Data Centers, Just Friends"><meta property="og:description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><meta property="og:image" content="https://nodatacentersjustfriends.com/static/fox/share.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><title>No Data Centers, Just Friends</title><style>""" + CSS + r"""</style><script src="/static/marked.js"></script></head>
 <body>
 <header class="top"><div class="demo" style="display:none">DEMO DATA — devices, regions, answers and counts on this page are made up</div><div class="wrap">
   <button class="mark" id="home-btn" onclick="go('home')" aria-label="Home">No Data Centers,<br><b>Just Friends</b></button>
