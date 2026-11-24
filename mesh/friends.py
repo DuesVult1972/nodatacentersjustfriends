@@ -792,16 +792,26 @@ def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False
     tail = re.split(r"(?<=[?.!])\s", tail.lstrip(" :"))[0].strip()
     if len(tail) < 6 or re.search(r"<[^>]+>|\bDONE\b", tail):
         return done
-    joiner = "" if tail[:1] in ",:" else " "
-    question = (prefix + joiner + tail).replace(": ", ": ", 1)
+    # "your preferences: - Do you want X?" -> the question after the colon
+    m = re.search(r"[:\-–—]\s*-?\s*((?:do|does|are|is|would|will|what|which|how|who|when|where|should|can|could)\b.+)$",
+                  tail, re.I)
+    if m:
+        tail = m.group(1)
+    tail = tail.lstrip(" ,:-–—")
+    if re.match(r"(?:do|does|are|is|would|will|what|which|how|who|when|where|should|can|could)\b", tail, re.I):
+        question = tail[0].upper() + tail[1:]          # already a full question: show it alone
+    else:
+        question = prefix + " " + tail                # "...need to know your fitness level?"
     if not question.endswith("?"):
         question = question.rstrip(".!") + "?"
     # repeats the request back ("Are you looking for a road trip from X to Y?") -> no question
     qw, gw = _content_words(tail), _content_words(goal + " " + " ".join(str(x.get("a", "")) for x in qa))
     if qw and len(qw & gw) / len(qw) >= 0.7:
         return done
-    if any(_content_words(str(x.get("q", ""))) == qw for x in qa):
-        return done
+    for x in qa:                                      # a second question that re-asks the first
+        pw = _content_words(str(x.get("q", "")))
+        if pw and qw and len(qw & pw) / min(len(qw), len(pw)) >= 0.6:
+            return done
     return {"done": False, "question": question[:220], "choices": _choices_from(tail), "label": "Detail",
             "kind": kind_of(goal), "n": asked + 1, "of": MAX_QUESTIONS, "source": "scout",
             "brief": build_brief(goal, qa, note)}
