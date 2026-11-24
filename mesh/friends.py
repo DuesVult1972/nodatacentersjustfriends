@@ -809,6 +809,12 @@ def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False
     qw, gw = _content_words(tail), _content_words(goal + " " + " ".join(str(x.get("a", "")) for x in qa))
     if qw and len(qw & gw) / len(qw) >= 0.7:
         return done
+    # a choice the person already gave ("bread or cake?" after "how do I bake bread") -> answered
+    said = " " + re.sub(r"[^a-z0-9$]+", " ", (goal + " " + " ".join(str(x.get("a", "")) for x in qa)).lower()) + " "
+    for c in _choices_from(tail):
+        cw = re.sub(r"[^a-z0-9$]+", " ", c.lower()).strip()
+        if cw and f" {cw} " in said:
+            return done
     for x in qa:                                      # a second question that re-asks the first
         pw = _content_words(str(x.get("q", "")))
         if pw and qw and len(qw & pw) / min(len(qw), len(pw)) >= 0.6:

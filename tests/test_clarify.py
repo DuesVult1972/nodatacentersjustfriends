@@ -21,5 +21,16 @@ class ClarifyHelpersTest(unittest.TestCase):
         self.assertLess(len(q2 & g) / len(q2), 0.7)
 
 
+class ChoiceAlreadyGivenTest(unittest.TestCase):
+    def test_bread_or_cake_is_answered(self):
+        import re
+        from mesh.friends import _choices_from
+        goal = "How do I bake bread"
+        said = " " + re.sub(r"[^a-z0-9$]+", " ", goal.lower()) + " "
+        hits = [c for c in _choices_from("Do you want to bake bread or cake?")
+                if f" {re.sub(r'[^a-z0-9$]+', ' ', c.lower()).strip()} " in said]
+        self.assertTrue(hits)
+
+
 if __name__ == "__main__":
     unittest.main()
