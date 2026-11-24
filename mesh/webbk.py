@@ -3179,9 +3179,10 @@ export async function startLocalScout({ info, say, onProgress, signal }) {
   const tok = tokMod.makeTokenizer(await (await fetch('/scout/tokenizer.json', signal ? { signal } : undefined)).json());
   const name = encodeURIComponent(info.path_name);
   const engine = await createEngine(`/shard?model=${name}&start=0&end=${info.layers}`,
-    { onStatus: (m, c) => say('scout: ' + m, c), onProgress, signal, maxCtx: info.max_ctx, maxSessions: 2,
+    { onStatus: (m, c) => say('scout: ' + m, c), onProgress, signal, maxCtx: info.max_ctx, maxSessions: info.sessions || 2,
       headUrl: `/shard/head?model=${name}` });
-  engine.shared = true;          // may also serve Scout's pool for other devices
+  engine.own = true;             // the device's own Scout: never unloaded by pool changes
+  engine.shared = (info.sessions || 2) > 1;   // room for a second conversation = may serve Scout's pool for friends
   let busy = false, tokens = 0, ms = 0;
   return {
     model: info.model,
@@ -3522,7 +3523,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
             const ka = setInterval(() => { try { if (ws.readyState === 1) ws.send(encodeFrame({ op: 'progress', id: header.id, got: 0, total: 0 }, new Uint8Array(0))); } catch (e) {} }, 5000);
             try { shared = await getLocalEngine(header); } catch (e) { shared = null; } finally { clearInterval(ka); }
             if (shared) {
-              if (scoutEngine && scoutEngine !== shared && scoutEngine.dispose && !scoutEngine.shared) scoutEngine.dispose();
+              if (scoutEngine && scoutEngine !== shared && scoutEngine.dispose && !scoutEngine.shared && !scoutEngine.own) scoutEngine.dispose();
               scoutEngine = shared;          // the crew slice (engine) stays loaded beside it
               say('layers ' + header.start + ':' + header.end + ' ready on this device (the same copy Scout uses here)', 'ok');
               ws.send(encodeFrame({ op: 'hello', ok: true, id: header.id, model: header.model,
@@ -3551,8 +3552,8 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
           try { localStorage.setItem('qm_loading', sliceId); } catch (e) {}
           // a Scout-pool load keeps the crew slice aside and becomes scoutEngine at the end
           const crewKeep = header.pool === 'scout' ? engine : null;
-          if (header.pool === 'scout') { if (scoutEngine && scoutEngine.dispose && !scoutEngine.shared) scoutEngine.dispose(); scoutEngine = null; }
-          else if (engine && engine.dispose && !engine.shared) { engine.dispose(); }   // never the device's own Scout
+          if (header.pool === 'scout') { if (scoutEngine && scoutEngine.dispose && !scoutEngine.shared && !scoutEngine.own) scoutEngine.dispose(); scoutEngine = null; }
+          else if (engine && engine.dispose && !engine.shared && !engine.own) { engine.dispose(); }   // never the device's own Scout
           engine = null;
           try {
             const be = await pickBackend();

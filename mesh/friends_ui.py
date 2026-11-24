@@ -1503,6 +1503,7 @@ async function getLocalEngine(h) {
   let info = null;
   try { info = await (await fetch('/scout/local/info?kind=' + deviceKind())).json(); } catch (e) { return null; }
   if (!info.available || info.model !== h.model || h.start !== 0 || h.end !== info.layers) return null;
+  if ((info.sessions || 2) < 2) return null;   // room for its owner only (11-23): friends use the host's Scout
   WK.servesScout = true;
   startScoutHere();
   for (let i = 0; i < 900 && LOCAL.state === 'loading'; i++) await sleep(500);

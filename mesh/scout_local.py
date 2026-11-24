@@ -27,6 +27,7 @@ STATIC = Path(__file__).parent / "static"
 LOCAL_MAX_MS_PER_TOKEN = 125.0
 LOCAL_HEADROOM = 1.25          # room beyond the weights: KV cache, activations, the page
 KV_CTX = 1024                  # tokens of conversation Scout keeps on the device
+DEVICE_SESSIONS = 1            # conversations a device keeps room for (2 = also serves friends)
 
 
 @lru_cache(maxsize=4)
@@ -101,16 +102,17 @@ def info(state, kind: str = "") -> dict:
     cfg, _ = load_config(path)
     q4_layer = _q4_layer_bytes(cfg)
     head = cfg.vocab * cfg.hidden // 2 + cfg.vocab * (cfg.hidden // 64) * 4 + cfg.hidden * 4
-    # two conversations' worth: its owner's, and one for friends it serves as
-    # Scout's pool (a device that runs Scout for itself is the pool for others)
-    kv = 2 * (2 * cfg.layers * KV_CTX * cfg.kv_heads * cfg.head_dim * 4)
+    # one conversation (its owner's) on the device: Butch 11-23, so a Pro Max fits the 1.7B
+    # (two needed 1798 MB, the iPhone 16/17 Pro Max proved 1792). With one, the device does
+    # not serve Scout's pool for friends; they keep using the host's Scout.
+    kv = DEVICE_SESSIONS * (2 * cfg.layers * KV_CTX * cfg.kv_heads * cfg.head_dim * 4)
     need = int((cfg.layers * q4_layer + head + kv) * LOCAL_HEADROOM)
     return {"available": True, "model": Path(path).name + ".q4", "path_name": Path(path).name,
             "layers": cfg.layers, "hidden": cfg.hidden, "vocab": cfg.vocab, "heads": cfg.heads,
             "kv_heads": cfg.kv_heads, "head_dim": cfg.head_dim, "intermediate": cfg.intermediate,
             "weights_mb": round((cfg.layers * q4_layer + head) / 1e6),
             "need_mb": round(need / 1e6), "max_ms_per_token": LOCAL_MAX_MS_PER_TOKEN,
-            "max_ctx": KV_CTX, "eos": [151645, 151643]}
+            "max_ctx": KV_CTX, "sessions": DEVICE_SESSIONS, "eos": [151645, 151643]}
 
 
 def _q4_layer_bytes(cfg) -> int:
