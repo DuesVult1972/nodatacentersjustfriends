@@ -90,9 +90,13 @@ class LightModel:
             cfg, _ = load_config(self.path)
             device = "mps" if torch.backends.mps.is_available() else "cpu"
             dtype = torch.float16 if device == "mps" else torch.float32
-            with GPU_LOCK:   # packed 4-bit on the Mac: ~1 GB for 1.7B, beside the pool's layers
+            # NODATACENTERSJUSTFRIENDS_SCOUT_BITS: 4 (default, packed 4-bit, ~1 GB for 1.7B) or 8
+            # (int8-exact weights held in fp16, ~3.4 GB). 11-24: the same 1.7B asked far worse
+            # questions here than in Ollama's Q4_K_M; 8 tests whether our 4-bit is the cause.
+            bits = int(os.environ.get("NODATACENTERSJUSTFRIENDS_SCOUT_BITS", "4"))
+            with GPU_LOCK:
                 blocks = dequantized_blocks(self.path, 0, cfg.layers, dtype=dtype, device=device,
-                                            q4mac=(device == "mps"))
+                                            q4mac=(device == "mps" and bits == 4), bits=8)
                 runner = BlockRunner(cfg, blocks, 0, device=device, dtype=dtype, max_sessions=6)
             stage = LocalStage(runner, (0, cfg.layers), name="light")
             self.coord = Coordinator(self.path, HostPipeline([stage], cfg), device=device,
