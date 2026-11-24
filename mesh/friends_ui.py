@@ -1378,7 +1378,7 @@ async function startScoutHere() {
   LOCAL.state = 'loading'; LOCAL.model = dec.model || 'Scout';
   if (VIEW === 'gear') paintGear();
   try {
-    const info = await (await fetch('/scout/local/info')).json();
+    const info = await (await fetch('/scout/local/info?kind=' + deviceKind())).json();
     if (!info.available) throw new Error(info.why || 'Scout’s small model isn’t available right now');
     const mod = await loadShader();
     store.set('qm_scout_crash', Date.now());          // cleared when the load finishes: a killed page leaves it
@@ -1462,6 +1462,12 @@ function say(s) {
   }
   paintWelcome(); paintPulse(); paintStrip(); if (VIEW === 'gear') paintGear();
 }
+// phone or computer, for Scout on the device (Decision #178: phones only). iPadOS reports
+// itself as a Mac, so a touch screen on "Macintosh" counts as a tablet (phone class).
+function deviceKind() {
+  const ua = navigator.userAgent || '';
+  return /iPhone|iPad|iPod|Android/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'phone' : 'computer';
+}
 function token() {
   const t = new URLSearchParams(location.search).get('token');
   if (t) { store.set('ndc_token', t); return t; }
@@ -1495,7 +1501,7 @@ async function getLocalEngine(h) {
   const dec = store.get('qm_scout_local', null);
   if (!dec || !dec.ok) return null;
   let info = null;
-  try { info = await (await fetch('/scout/local/info')).json(); } catch (e) { return null; }
+  try { info = await (await fetch('/scout/local/info?kind=' + deviceKind())).json(); } catch (e) { return null; }
   if (!info.available || info.model !== h.model || h.start !== 0 || h.end !== info.layers) return null;
   WK.servesScout = true;
   startScoutHere();

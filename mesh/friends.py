@@ -463,7 +463,8 @@ def _scout_local_get(handler, state, route_path: str) -> bool:
     lm = getattr(state, "light", None)
     path = getattr(lm, "path", None)
     if route_path == "/scout/local/info":
-        _json(handler, 200, sl.info(state))
+        kind = (parse_qs(urlparse(handler.path).query).get("kind") or [""])[0]
+        _json(handler, 200, sl.info(state, "phone" if kind == "phone" else "computer"))
         return True
     if route_path == "/scout/tokenizer.js":
         body = (sl.STATIC / "scout_tok.js").read_bytes()

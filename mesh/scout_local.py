@@ -80,14 +80,19 @@ def head_shard(model_dir, cache_dir="shards") -> tuple[dict, bytes]:
     return manifest, blob
 
 
-def info(state) -> dict:
+def info(state, kind: str = "") -> dict:
     """What a device needs to decide by itself whether it can run Scout."""
     lm = getattr(state, "light", None)
     path = getattr(lm, "path", None)
     if not path or getattr(state, "demo", False):
         return {"available": False, "why": "no small model on this host" if not path else "demo mode"}
     import os
-    if os.environ.get("NODATACENTERSJUSTFRIENDS_DEVICE_SCOUT") == "0":
+    mode = os.environ.get("NODATACENTERSJUSTFRIENDS_DEVICE_SCOUT", "")
+    if mode == "phones" and kind != "phone":
+        # Decision #178 (11-23): capable phones run Scout 1.7B themselves; computers give
+        # their memory to the crew and use the host's Scout
+        return {"available": False, "why": "computers give their memory to the crew; Scout answers from the host"}
+    if mode == "0":
         # a big crew model needs every bit of device memory (11-21, 30B on the PC):
         # Scout answers from the host and devices keep nothing back for it
         return {"available": False, "why": "Scout runs on the host while the crew needs all device memory"}

@@ -24,7 +24,7 @@
 set -e
 cd "$(dirname "$0")/.."
 NEW=0; [ "$1" = "--new-invite" ] && { NEW=1; shift; }
-CREW="${1:-models/Qwen3-1.7B}"; SCOUT="${2:-models/Qwen3-0.6B}"
+CREW="${1:-models/Qwen3-1.7B}"; SCOUT="${2:-models/Qwen3-1.7B}"   # one light model, 1.7B (Decision #178); 0.6B is test-only
 RUN="${NODATACENTERSJUSTFRIENDS_RUN_DIR:-$HOME/.nodatacentersjustfriends/online}"; mkdir -p "$RUN"; chmod 700 "$RUN"
 umask 077
 if [ "$NEW" = 1 ] || [ ! -s "$RUN/invite_token" ]; then
