@@ -115,8 +115,12 @@ def messages_ids(tokenizer, messages: list) -> list[int]:
     # one leading "about this project" note (project memory, 11-21) is kept
     if messages and messages[0].get("role") == "system":
         msgs = [{"role": "system", "content": str(messages[0]["content"])[:2000]}] + msgs
+    # thinking stays off for chats (fast); a prompt ending in /think turns it on (11-23:
+    # Scout's interview + crew planning reason first; without it the 1.7B asked for facts the
+    # request already gave)
+    think = bool(msgs) and str(msgs[-1]["content"]).rstrip().endswith("/think")
     text = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True,
-                                         enable_thinking=False)
+                                         enable_thinking=think)
     return tokenizer.encode(text, add_special_tokens=False)
 
 
@@ -656,7 +660,7 @@ CLARIFY_PROMPT = (
     "the crew can sensibly assume. If you already understand enough, reply DONE.\n\n"
     "Request: {goal}\n{known}\n\n"
     "Reply with exactly one of:\nDONE\nor\nQUESTION: <one short question ending with ?>\n"
-    "CHOICES: <short option> | <short option> | <short option>\n/no_think")
+    "CHOICES: <short option> | <short option> | <short option>\n/think")
 
 
 def kind_of(goal: str) -> str:
@@ -713,7 +717,7 @@ def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False
         return done
     try:
         lm.run([{"role": "user", "content": CLARIFY_PROMPT.format(goal=goal[:1200], known=known)}],
-               80, out.append)
+               700, out.append)
     except Exception:  # noqa: BLE001 - no question rather than a bad one
         return done
     finally:

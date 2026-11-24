@@ -108,7 +108,7 @@ class JobBoard:
         "2. followups: 1 to 3 questions this person will most likely want answered next, each "
         "with a short title and a complete prompt that stands on its own.\n"
         "Reply with ONLY JSON, nothing else:\n"
-        '{{"main": "...", "followups": [{{"title": "...", "prompt": "..."}}]}}\n\nBrief:\n{brief}')
+        '{{"main": "...", "followups": [{{"title": "...", "prompt": "..."}}]}}\n\nBrief:\n{brief}\n/think')
 
     def submit_split(self, messages: list, max_tokens: int = 600, conversation_id: str = "",
                      context_version: int = 0) -> Job:
