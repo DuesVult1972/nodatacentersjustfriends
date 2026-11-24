@@ -594,6 +594,8 @@ def handle_post(handler, state, route_path: str) -> bool:
                 job = submit_auto(state, messages, dev, _client(handler), **kw)
             elif mode == "heavy" and not eligibility(state, dev, _client(handler))[0]:
                 raise RuntimeError(eligibility(state, dev, _client(handler))[1])
+            elif mode == "heavy" and body.get("split"):   # a built brief: parts run at once (11-23)
+                job = state.jobs.submit_split(messages, **kw)
             else:                            # explicit mode: development/tests only
                 job = state.jobs.submit(mode, messages, **kw)
         except RuntimeError as exc:

@@ -39,6 +39,7 @@ class Job:
     tokens: int = 0
     error: str = ""
     note: str = ""                 # why it was routed here (shown to the user)
+    progress: str = ""             # split jobs: "2 of 3 parts done" (shown while it works)
     queued_at: float = field(default_factory=time.time)
     started_at: float = 0.0
     done_at: float = 0.0
@@ -47,6 +48,7 @@ class Job:
     def public(self, position: int | None = None) -> dict:
         out = {"id": self.id, "mode": self.mode, "status": self.status, "model": self.model,
                "text": self.text, "tokens": self.tokens, "error": self.error, "note": self.note,
+               "progress": self.progress,
                "conversation_id": self.conversation_id,
                "context_version": self.context_version,
                "queued_at": self.queued_at, "started_at": self.started_at or None,
@@ -91,6 +93,143 @@ class JobBoard:
             self._trim()
         threading.Thread(target=self._run, args=(job,), daemon=True).start()
         return job
+
+    # -- split: one request -> parts run at once on the crew -> one answer (Butch 11-23) ------
+    # The crew does ~1.9x the work with 2 questions in flight (PC + Mac both busy), so a big
+    # request becomes up to 4 independent parts queued together; finished parts appear as they
+    # land, then a short summary leads. Runs on the host, so it finishes with the app closed.
+    SPLIT_PROMPT = ("Split the request below into 2 to 4 smaller questions that can each be "
+                    "answered on its own and that together cover the whole request. If it is "
+                    "already small, reply with just one. Reply with ONLY a JSON array of "
+                    "strings, nothing else. /no_think\n\nRequest:\n")
+
+    def submit_split(self, messages: list, max_tokens: int = 600, conversation_id: str = "",
+                     context_version: int = 0) -> Job:
+        ok, why, model = self.available["heavy"]()
+        if not ok:
+            raise RuntimeError(why)
+        if not messages or messages[-1].get("role") != "user":
+            raise ValueError("last message must be the user's")
+        job = Job(id=uuid.uuid4().hex[:12], mode="heavy", messages=messages, max_tokens=max_tokens,
+                  conversation_id=conversation_id, context_version=context_version, model=model,
+                  note="Scout split this into parts the crew works on at the same time")
+        with self.lock:
+            self.jobs[job.id] = job
+            self.order.append(job.id)
+            self._trim()
+        threading.Thread(target=self._run_split, args=(job,), daemon=True).start()
+        return job
+
+    def _plan_parts(self, request: str) -> list[str]:
+        """Scout (the light model) proposes the parts; anything unusable -> one part."""
+        import re
+        if "light" not in self.runners or not self.available["light"]()[0]:
+            return [request]
+        out: list[str] = []
+
+        def emit(t: str) -> None:
+            out.append(t)
+        emit.restart = lambda: out.clear()
+        slot = self.slots["light"]
+        slot.acquire()
+        try:
+            self.runners["light"]([{"role": "user", "content": self.SPLIT_PROMPT + request[-6000:]}], 300, emit)
+        except Exception:  # noqa: BLE001 - fall back to one part
+            return [request]
+        finally:
+            slot.release()
+        text = re.sub(r"<think>[\s\S]*?(</think>|$)", "", "".join(out))
+        m = re.search(r"\[[\s\S]*\]", text)
+        try:
+            parts = json.loads(m.group(0)) if m else []
+        except ValueError:
+            parts = []
+        parts = [str(x).strip()[:400] for x in parts if isinstance(x, str) and str(x).strip()]
+        return parts[:4] if len(parts) >= 2 else [request]
+
+    def _run_split(self, job: Job) -> None:
+        request = str(job.messages[-1].get("content", ""))
+        context = job.messages[:-1]
+        with self.lock:
+            job.status = "processing"
+            job.started_at = time.time()
+            job.progress = "Scout is splitting this into parts…"
+        parts = self._plan_parts(request)
+        if len(parts) < 2:                       # nothing to split: one normal crew answer
+            with self.lock:
+                job.status = "queued"
+                job.progress = ""
+                job.note = ""
+            return self._run(job)
+        subs: list[Job] = []
+        try:
+            for part in parts:
+                ask = (f"{request}\n\n---\nAnswer ONLY this part of the request above, fully and "
+                       f"on its own: {part}")
+                subs.append(self.submit("heavy", context + [{"role": "user", "content": ask}],
+                                        max_tokens=job.max_tokens,
+                                        conversation_id=job.conversation_id + ":part",
+                                        context_version=job.context_version))
+        except Exception as exc:  # noqa: BLE001
+            for sj in subs:
+                sj.cancel.set()
+            with self.lock:
+                job.error = str(exc)[:300]
+            return self._finish(job, "failed")
+
+        def sections(done_only: bool = True) -> str:
+            blocks = []
+            for part, sj in zip(parts, subs):
+                if sj.status == "ready" or (not done_only and sj.text):
+                    blocks.append(f"### {part}\n\n{sj.text.strip()}")
+            return "\n\n".join(blocks)
+
+        while True:                              # parts run at once; show each as it lands
+            if job.cancel.is_set():
+                for sj in subs:
+                    sj.cancel.set()
+                return self._finish(job, "cancelled")
+            n_done = sum(1 for sj in subs if sj.status in ("ready", "failed", "cancelled"))
+            with self.lock:
+                job.text = sections()
+                job.tokens = sum(sj.tokens for sj in subs)
+                job.progress = f"{n_done} of {len(parts)} parts done"
+            if n_done == len(parts):
+                break
+            time.sleep(0.5)
+        good = [(p, sj) for p, sj in zip(parts, subs) if sj.status == "ready" and sj.text.strip()]
+        if not good:
+            with self.lock:
+                job.error = "; ".join(sj.error for sj in subs if sj.error)[:300] or "no part finished"
+            return self._finish(job, "failed")
+        with self.lock:
+            job.progress = "All parts done. Writing the short version on top…"
+        digest = "\n\n".join(f"Part: {p}\n{sj.text.strip()[:2500]}" for p, sj in good)
+        try:
+            summ = self.submit("heavy", [{"role": "user", "content":
+                f"Request:\n{request}\n\nAnswers to its parts:\n{digest}\n\nWrite a short "
+                "summary (3-5 sentences) that answers the request using these. No headings, "
+                "don't mention 'parts'."}], max_tokens=220,
+                conversation_id=job.conversation_id + ":sum", context_version=job.context_version)
+        except Exception:  # noqa: BLE001 - the parts alone are still the answer
+            summ = None
+        body = sections()
+        while summ is not None and summ.status not in ("ready", "failed", "cancelled"):
+            if job.cancel.is_set():
+                summ.cancel.set()
+                return self._finish(job, "cancelled")
+            with self.lock:
+                if summ.text.strip():
+                    job.text = f"**In short:** {summ.text.strip()}\n\n{body}"
+            time.sleep(0.4)
+        with self.lock:
+            if summ is not None and summ.status == "ready" and summ.text.strip():
+                job.text = f"**In short:** {summ.text.strip()}\n\n{body}"
+                job.tokens += summ.tokens
+            else:
+                job.text = body
+            job.progress = ""
+        self._finish(job, "ready")
 
     def get(self, job_id: str) -> dict | None:
         with self.lock:

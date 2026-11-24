@@ -803,7 +803,7 @@ function crewText(m) {
   const age = (Date.now() - (m.t0 || 0)) / 1000, live = m.status === 'queued' || m.status === 'processing';
   if (live && age < 2.5) return 'Firing up the crew!';
   if (m.status === 'queued') return 'Waiting for a free crew' + (m.queue_position ? ` (#${m.queue_position} in line)` : '');
-  if (m.status === 'processing') return 'The crew is working on it…';
+  if (m.status === 'processing') return m.progress ? 'The crew is on it: ' + m.progress : 'The crew is working on it…';
   if (m.status === 'ready') return 'The crew figured it out!';
   if (m.status === 'failed') return 'The trail got bumpy.';
   if (m.status === 'cancelled') return 'Called off.';
@@ -1024,7 +1024,7 @@ async function poll(c, m) {
       j = await r.json();
     } catch (e) { await sleep(2000); continue; }
     const was = m.status, wasPos = m.queue_position;
-    Object.assign(m, { status: j.status, content: j.text, model: j.model || m.model, error: j.error, queue_position: j.queue_position });
+    Object.assign(m, { status: j.status, content: j.text, model: j.model || m.model, error: j.error, queue_position: j.queue_position, progress: j.progress || '' });
     if (m.kind === 'crew' && j.status === 'processing' && was === 'queued') clip('Your spot came up! The crew is working on it now.', 'map');
     else if (m.kind === 'crew' && j.status === 'queued' && wasPos && j.queue_position < wasPos) clip(`Moving up: you’re #${j.queue_position} in line.`, 'map');
     upd(c); if (m.kind === 'scout' && CUR === c && VIEW === 'chat') window.scrollTo(0, document.body.scrollHeight);
@@ -1060,7 +1060,7 @@ async function submit(c, m, mode, messages) {
   if (mode === 'light') messages = scoutContext(messages, pc.length);
   if (pc) messages = [{ role: 'system', content: pc }].concat(messages);
   try {
-    const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 400 });
+    const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 400, split: mode === 'heavy' && !!m.brief });
     Object.assign(m, { job: j.id, model: j.model, status: j.status, note: j.note || m.note, t0: Date.now(), queue_position: j.queue_position });
     upd(c); poll(c, m);
   } catch (e) { m.status = 'failed'; m.error = e.message; upd(c); }
