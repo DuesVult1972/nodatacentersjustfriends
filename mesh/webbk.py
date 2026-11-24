@@ -3302,6 +3302,10 @@ export function startWorkerPage({ say, reload, onState, getLocalEngine }) {
   let crashed = '';
   try { crashed = localStorage.getItem('qm_loading') || ''; localStorage.removeItem('qm_loading'); } catch (e) {}
   if (crashed) say('this page was closed while loading ' + crashed + ' (probably out of memory); telling the host', 'bad');
+  // A normal reload, close or navigation fires pagehide; a tab killed for memory does not. So a
+  // person reloading mid-load is never learned as a crash (11-24: a reload at layer 19 cut the PC
+  // from 45 layers to 19 and the crew could not load).
+  try { addEventListener('pagehide', () => { try { localStorage.removeItem('qm_loading'); } catch (e) {} }); } catch (e) {}
   try {
     if (navigator.storage && navigator.storage.persist) {
       navigator.storage.persist().then((ok) => reportDiag('persistent storage: ' + ok)).catch(() => {});
