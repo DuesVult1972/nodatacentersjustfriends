@@ -1060,7 +1060,7 @@ async function submit(c, m, mode, messages) {
   if (mode === 'light') messages = scoutContext(messages, pc.length);
   if (pc) messages = [{ role: 'system', content: pc }].concat(messages);
   try {
-    const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 400, split: mode === 'heavy' && !!m.brief });
+    const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 900, split: mode === 'heavy' && !!m.brief });
     Object.assign(m, { job: j.id, model: j.model, status: j.status, note: j.note || m.note, t0: Date.now(), queue_position: j.queue_position });
     upd(c); poll(c, m);
   } catch (e) { m.status = 'failed'; m.error = e.message; upd(c); }
