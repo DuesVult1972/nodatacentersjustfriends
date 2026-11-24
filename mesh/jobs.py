@@ -176,17 +176,31 @@ class JobBoard:
                 job.progress = ""
                 job.note = "Scout wrote the crew's prompt" if parts else ""
             return self._run(job)
-        subs: list[Job] = []
+        # 11-24: 4 parts at once on a 2-machine crew all finished together after ~6.5 min (every
+        # part ran to 600 tokens). Now: main first with one follow-up beside it (2 at once costs a
+        # 2-stage crew almost nothing per answer), the rest start as slots free; follow-ups short.
+        WINDOW = 2
+        FOLLOWUP_TOKENS = min(260, job.max_tokens)
+        subs: list = [None] * len(parts)
+
+        def start(k: int) -> None:
+            title, prompt = parts[k]
+            if k == 0:
+                ask, mt = prompt, job.max_tokens
+            else:
+                ask = (f"Background (the person's original request):\n{request}\n\n---\n{prompt}\n\n"
+                       "Answer briefly: under 150 words.")
+                mt = FOLLOWUP_TOKENS
+            subs[k] = self.submit("heavy", context + [{"role": "user", "content": ask}], max_tokens=mt,
+                                  conversation_id=job.conversation_id + f":part{k}",
+                                  context_version=job.context_version)
         try:
-            for k, (title, prompt) in enumerate(parts):
-                ask = prompt if k == 0 else f"Background (the person's original request):\n{request}\n\n---\n{prompt}"
-                subs.append(self.submit("heavy", context + [{"role": "user", "content": ask}],
-                                        max_tokens=job.max_tokens,
-                                        conversation_id=job.conversation_id + ":part",
-                                        context_version=job.context_version))
+            for k in range(min(WINDOW, len(parts))):
+                start(k)
         except Exception as exc:  # noqa: BLE001
             for sj in subs:
-                sj.cancel.set()
+                if sj is not None:
+                    sj.cancel.set()
             with self.lock:
                 job.error = str(exc)[:300]
             return self._finish(job, "failed")
@@ -194,27 +208,37 @@ class JobBoard:
         def sections(done_only: bool = True) -> str:
             blocks = []
             for (title, _), sj in zip(parts, subs):
-                if sj.status == "ready" or (not done_only and sj.text):
+                if sj is not None and (sj.status == "ready" or (not done_only and sj.text)):
                     blocks.append(f"### {title}\n\n{sj.text.strip()}")
             return "\n\n".join(blocks)
 
-        while True:                              # parts run at once; show each as it lands
+        nxt = min(WINDOW, len(parts))
+        while True:                              # main first; each part shows as it lands
             if job.cancel.is_set():
                 for sj in subs:
-                    sj.cancel.set()
+                    if sj is not None:
+                        sj.cancel.set()
                 return self._finish(job, "cancelled")
-            n_done = sum(1 for sj in subs if sj.status in ("ready", "failed", "cancelled"))
+            running = sum(1 for sj in subs if sj is not None and sj.status not in ("ready", "failed", "cancelled"))
+            while nxt < len(parts) and running < WINDOW:
+                try:
+                    start(nxt)
+                except Exception:  # noqa: BLE001 - a follow-up that can't start is skipped
+                    subs[nxt] = None
+                nxt += 1
+                running += 1
+            n_done = sum(1 for k, sj in enumerate(subs) if k < nxt and (sj is None or sj.status in ("ready", "failed", "cancelled")))
             with self.lock:
                 job.text = sections()
-                job.tokens = sum(sj.tokens for sj in subs)
+                job.tokens = sum(sj.tokens for sj in subs if sj is not None)
                 job.progress = f"{n_done} of {len(parts)} answers done (main + {len(parts) - 1} follow-up{'s' if len(parts) > 2 else ''})"
             if n_done == len(parts):
                 break
             time.sleep(0.5)
-        good = [(p, sj) for p, sj in zip(parts, subs) if sj.status == "ready" and sj.text.strip()]
+        good = [(p, sj) for p, sj in zip(parts, subs) if sj is not None and sj.status == "ready" and sj.text.strip()]
         if not good:
             with self.lock:
-                job.error = "; ".join(sj.error for sj in subs if sj.error)[:300] or "no part finished"
+                job.error = "; ".join(sj.error for sj in subs if sj is not None and sj.error)[:300] or "no part finished"
             return self._finish(job, "failed")
         with self.lock:
             job.progress = "All parts done. Writing the short version on top…"
