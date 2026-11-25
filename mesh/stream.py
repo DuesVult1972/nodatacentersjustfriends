@@ -71,6 +71,10 @@ class Drafter:
         x = hidden.float()
         normed = (x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.cfg.eps)) \
             * self.norm.float()
+        # guesses only: fp16 is plenty, and widening the 151k-row head every step cost
+        # ~39 ms per guess on the Mac (11-25); fp16 ~7 ms
+        if self.head.dtype == torch.float16:
+            return torch.nn.functional.linear(normed.half(), self.head).float()
         return torch.nn.functional.linear(normed, self.head.float())
 
     def feed(self, session: str, start: int, tokens: list[int]) -> torch.Tensor:
@@ -217,6 +221,76 @@ class _StageWorker:
                 self.out_q.put({"error": f"{self.stage.name}: {exc}", "epoch": item["epoch"]})
             finally:
                 self.slots.release()
+
+
+class DraftAdapter:
+    """A Drafter (Scout's small model) in the shape Coordinator's k-token speculative
+    decoding expects (prefill / step / truncate / layers). 11-25: the assembly line feeds
+    one guess per trip (1.13x on the 30B crew, 77% accepted); checking k guesses in ONE
+    trip down the chain is the textbook way to save round trips."""
+
+    def __init__(self, drafter: "Drafter", name: str = "scout"):
+        self.d = drafter
+        self.layers = name
+
+    def reset(self, session: str) -> None:
+        with GPU_LOCK:
+            self.d.runner.reset(session)
+
+    def truncate(self, session: str, keep: int) -> None:
+        with GPU_LOCK:
+            if self.d.runner.session_positions(session) > keep:
+                self.d.runner.truncate(session, keep)
+
+    def prefill(self, session: str, ids: list[int]):
+        with GPU_LOCK:                      # one guessing session at a time: free the old ones
+            for old in [k for k in list(getattr(self.d.runner, "kv", {})) if k != session]:
+                self.d.runner.reset(old)
+        return self.d.feed(session, 0, list(ids))
+
+    def step(self, session: str, position: int, token: int):
+        return self.d.feed(session, position, [int(token)])
+
+
+class ScoutDraft:
+    """Scout's own loaded model (friends.LightModel) as the guesser: no second copy in
+    memory (11-25: loading a separate 1.7B drafter tripped the host's memory watchdog).
+    Uses only sessions it made itself, so Scout's answers to people are untouched."""
+
+    def __init__(self, light):
+        self.coord = light.coord
+        self.runner = light.coord.pipeline.stages[0].runner
+        self.layers = light.name
+        self.mine: set = set()
+
+    def reset(self, session: str) -> None:
+        with GPU_LOCK:
+            self.runner.reset(session)
+        self.mine.discard(session)
+
+    def truncate(self, session: str, keep: int) -> None:
+        with GPU_LOCK:
+            if self.runner.session_positions(session) > keep:
+                self.runner.truncate(session, keep)
+
+    def _run(self, session: str, start: int, ids: list[int]):
+        with GPU_LOCK:
+            if self.runner.session_positions(session) > start:
+                self.runner.truncate(session, start)
+            index = torch.tensor(ids, device=self.coord.device)
+            x = self.coord.embed.index_select(0, index).to(self.runner.dtype)
+            out = self.runner.forward(session, start, x)
+            return self.coord._logits(out[-1]).cpu()
+
+    def prefill(self, session: str, ids: list[int]):
+        for old in list(self.mine):
+            if old != session:
+                self.reset(old)
+        self.mine.add(session)
+        return self._run(session, 0, list(ids))
+
+    def step(self, session: str, position: int, token: int):
+        return self._run(session, position, [int(token)])
 
 
 def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: int = 96,

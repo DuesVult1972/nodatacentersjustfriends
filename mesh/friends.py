@@ -100,8 +100,9 @@ class LightModel:
                                             int8=(bits == 8))   # true int8 storage (11-24)
                 runner = BlockRunner(cfg, blocks, 0, device=device, dtype=dtype, max_sessions=6)
             stage = LocalStage(runner, (0, cfg.layers), name="light")
+            # no float32 head copy for Scout (+1.2 GB; 11-25 the watchdog stopped the host)
             self.coord = Coordinator(self.path, HostPipeline([stage], cfg), device=device,
-                                     dtype=torch.float32)
+                                     dtype=torch.float32, head_f32=False)
             self.state = "ready"
             print(json.dumps({"event": "light_ready", "model": self.name}), flush=True)
         except Exception as exc:  # noqa: BLE001 - shown on the page

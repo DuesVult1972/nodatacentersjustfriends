@@ -6,6 +6,7 @@ layer range in-process, so the requesting device contributes compute too.
 from __future__ import annotations
 
 import secrets
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -519,7 +520,7 @@ class GenerationResult:
 
 class Coordinator:
     def __init__(self, model_dir: str | Path, pipeline: Pipeline, device: str = "cpu",
-                 dtype=torch.float32, draft_layers: int = 0):
+                 dtype=torch.float32, draft_layers: int = 0, head_f32: bool = True):
         self.model_dir = str(model_dir)
         self.cfg = pipeline.cfg
         self.pipeline = pipeline
@@ -536,6 +537,17 @@ class Coordinator:
         # contiguous read. (A block of columns of a transposed copy made MPS copy
         # the whole 1.2 GB head per block: ~6 GB swings per token on 8B, 11-17.)
         self.head_matrix = head if head.dtype != torch.float32 else head.t().contiguous()
+        # 11-25: the bf16 head widened block by block on every word cost ~34 ms of a 216 ms
+        # crew token on the Mac; one float32 copy (~1.2 GB for a 151k x 2048 head) gives
+        # bit-identical logits in ~13 ms. NODATACENTERSJUSTFRIENDS_HEAD_F32=0 keeps the old way.
+        self.head_rows_f32 = None
+        if head_f32 and head.dtype != torch.float32 and os.environ.get("NODATACENTERSJUSTFRIENDS_HEAD_F32", "1") != "0":
+            from .qwen3 import GPU_LOCK as _GL
+            with _GL:
+                self.head_rows_f32 = head.float()
+            if not draft_layers:
+                self.head_matrix = None
+                self.head = self.head_rows_f32
         self.draft = None
         if draft_layers:
             self.draft = DraftModel(model_dir, self.cfg, draft_layers, self.device,
@@ -570,6 +582,8 @@ class Coordinator:
         x = hidden.to(self.device).float()
         normed = (x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.cfg.eps)) * self.norm.float()
         normed = normed.float()
+        if self.head_rows_f32 is not None:
+            return torch.nn.functional.linear(normed, self.head_rows_f32)
         head = self.head_matrix
         if head.dtype == torch.float32:
             return normed @ head
@@ -620,6 +634,8 @@ class Coordinator:
                 raise ValueError("speculative decoding supports greedy sampling only")
             if self.draft is None:
                 raise ValueError("speculation needs a draft model (draft_layers > 0)")
+            # 11-25: this path never freed its sessions (crew + draft): after a few
+            # answers the Mac stage refused with "session limit reached"
             return self._generate_speculative(ids, max_tokens, speculate_k, on_token,
                                               prefill_chunk)
 
@@ -735,6 +751,16 @@ class Coordinator:
         """
         session = session_id()
         draft_session = session + "-draft"
+        try:
+            return self._speculate(ids, max_tokens, k, on_token, session, draft_session)
+        finally:
+            for reset in (lambda: self.pipeline.reset(session), lambda: self.draft.reset(draft_session)):
+                try:
+                    reset()
+                except Exception:  # noqa: BLE001 - cleanup must never mask the answer
+                    pass
+
+    def _speculate(self, ids, max_tokens, k, on_token, session, draft_session) -> GenerationResult:
         tokens = list(ids)
         trace: list[dict] = []
         recovered: list[str] = []

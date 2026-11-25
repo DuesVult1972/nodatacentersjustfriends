@@ -631,6 +631,12 @@ document.getElementById('go').onclick=async()=>{
                             st.page_split = [0.0, 0.0]
                     t_chat = __import__("time").perf_counter()
                     WAN["ms"] = opts["wan_ms"]
+                    if mode == "spec":          # 11-25: Scout guesses k tokens, crew checks them in one trip
+                        res = _run_spec(state, coordinator, prompt, max_tokens, opts, emit,
+                                        int(payload.get("k", 4)))
+                        print(json.dumps({"event": "spec_done", "prompt": prompt[:60], **res}), flush=True)
+                        WAN["ms"] = 0.0
+                        return
                     if mode == "stream":
                         out = _run_stream(state, coordinator, prompt, max_tokens, opts, emit)
                         print(json.dumps({"event": "stream_done", "prompt": prompt[:60],
@@ -675,6 +681,42 @@ document.getElementById('go').onclick=async()=>{
 
 
 _DRAFT_LOCK = threading.Lock()
+
+
+def _run_spec(state, coordinator, prompt, max_tokens, opts, emit, k):
+    """k-token speculative decoding with a Drafter (default Scout's 1.7B, 4-bit on the Mac)."""
+    import os
+    import time as _t
+
+    from .stream import DraftAdapter, Drafter, ScoutDraft
+
+    light = getattr(state, "light", None)
+    if not opts.get("draft") and light is not None and light.state == "ready":
+        guesser = ScoutDraft(light)          # Scout's loaded model guesses: no second copy
+    else:
+        want = opts.get("draft") or os.environ.get("NODATACENTERSJUSTFRIENDS_LIGHT") or "models/Qwen3-1.7B"
+        with _DRAFT_LOCK:
+            pool = state.__dict__.setdefault("drafters", {})
+            if want not in pool:
+                pool[want] = Drafter(want)
+        guesser = DraftAdapter(pool[want], Path(want).name)
+    old = coordinator.draft
+    coordinator.draft = guesser
+    try:
+        t0 = _t.perf_counter()
+        r = coordinator.generate(prompt, max_tokens=max_tokens, temperature=0.0, on_token=emit,
+                                 speculate_k=max(1, min(int(k), 7)))
+        wall = _t.perf_counter() - t0
+    finally:
+        coordinator.draft = old
+    gen = len(r.tokens) - r.prompt_tokens
+    sp = r.speculation or {}
+    return {"k": k, "generated": gen, "decode_ms": round(r.decode_ms, 1), "prefill_ms": round(r.prefill_ms, 1),
+            "tok_per_s": round(gen / (r.decode_ms / 1000.0), 2) if r.decode_ms else None,
+            "wall_s": round(wall, 2), "rounds": sp.get("rounds"), "accepted": sp.get("accepted"),
+            "drafted": sp.get("drafted"), "acceptance_rate": round(sp.get("acceptance_rate", 0), 3),
+            "tokens_per_trip": round(gen / sp["rounds"], 2) if sp.get("rounds") else None,
+            "text": r.text[:120], "token_ids": r.tokens[r.prompt_tokens:]}
 
 
 def _run_stream(state, coordinator, prompt, max_tokens, opts, emit):
