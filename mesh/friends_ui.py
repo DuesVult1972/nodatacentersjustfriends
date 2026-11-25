@@ -125,6 +125,11 @@ body[data-view="gear"] footer.composer, body[data-view="welcome"] footer.compose
   .mark { font-size: 15px; }
   footer.composer { bottom: 62px !important; }
   .view { padding-bottom: 90px; }
+  main#v-chat.wrap, body[data-view="chat"] footer.composer .wrap { padding: 0 6px; }
+  .msg.bot { gap: 6px; }
+  .av, .av .fox { width: 30px; }
+  .msg.bot .say { padding-left: 12px; padding-right: 12px; }
+  .msg.user { max-width: 92%; }
   body[data-view="home"] .view, body[data-view="chat"] .view { padding-bottom: 220px; }   /* clear of chat box + tabs */
   #clippy { bottom: 178px !important; right: 6px; }
   #clippy:not(.talking) { display: none !important; }   /* phones: Scout pops up only to say something */
@@ -224,7 +229,11 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .msg.user { align-self: flex-end; max-width: 86%; background: var(--sky); border: var(--bw) solid var(--ink);
   border-radius: 18px 18px 4px 18px; padding: 10px 14px; white-space: pre-wrap; font-weight: 500; }
 [data-theme="mono"] .msg.user { background: #f2f2f2; }
-.msg.bot { display: flex; gap: 14px; align-items: flex-start; max-width: 96%; }
+.msg.bot { display: flex; gap: 14px; align-items: flex-start; max-width: 100%; }
+/* answers use more of the screen (Butch 11-24): the chat runs wider on desktop, phones get a small
+   fox and thin margins so the text takes nearly the full width */
+main#v-chat.wrap { max-width: 1120px; }
+body[data-view="chat"] footer.composer .wrap { max-width: 1120px; }
 .av { width: 54px; flex: none; }
 .av .fox { width: 54px; }
 .msg.bot > .col { min-width: 0; flex: 1; }
