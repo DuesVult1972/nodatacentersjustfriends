@@ -375,6 +375,34 @@ def s_silent_connection(ref):
         r.stop()
 
 
+def s_slow_replacement(ref):
+    """A device is lost mid-answer and the only standby takes 30 s to load (longer than
+    grace + load idle): the answer keeps waiting while the load makes progress and
+    finishes identical to the reference (DEVICE_RULES gap 4)."""
+    r = Run("slow_replacement", workers=3, mac_max=16, budgets=["ios=100"], grace=6, load_idle=10)
+    try:
+        r.sim("a", probe={"ms_per_layer": 10, "kind": "ios"}, slow_ms=15)
+        r.sim("b", probe={"ms_per_layer": 10, "kind": "ios"}, slow_ms=15)
+        r.sim("c", probe={"ms_per_layer": 60, "kind": "ios"})
+        r.wait("chat_ready")
+        r.sim("spare", probe={"ms_per_layer": 30, "kind": "ios"}, slow_load_s=30)
+        time.sleep(4)
+        result = {}
+        t = threading.Thread(target=lambda: result.setdefault("text", r.ask(PROMPTS[1])))
+        t.start()
+        time.sleep(2.5)
+        serving = [e["name"] for e in r.events() if e.get("event") == "worker_hello"]
+        victim = next(n for n in ("a", "b") if n in serving)
+        r.kill_sim(victim)
+        t.join(300)
+        assert result.get("text") == ref[PROMPTS[1]], f"answer differs: {result.get('text')!r}"
+        waits = [e.get("seconds", 0) for e in r.events() if e.get("event") == "recovered"]
+        assert waits and max(waits) > 16, f"no long recovery recorded: {waits}"
+        print(f"    answer waited {max(waits):.0f} s for the slow replacement")
+    finally:
+        r.stop()
+
+
 def s_concurrent(ref):
     """Throughput mode: 1, 2 and 4 chats in the chain at once. Every answer must
     match the one-at-a-time reference; total words/s should rise with chats."""

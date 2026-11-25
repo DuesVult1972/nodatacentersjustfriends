@@ -86,7 +86,23 @@ globalThis.WebSocket = class SimSocket extends RealWS {
       if (header.op === 'probe' && header.ok && profile.probe) {
         return super.send(build({ ...header, ...profile.probe }, blob));
       }
+      if (header.op === 'hello' && header.ok && profile.slow_load_s && header.start !== undefined) {
+        // a slow device's load: the reply comes slow_load_s later, with download
+        // progress frames meanwhile (bytes moving = alive), like a phone on slow Wi-Fi
+        let got = 0; const total = 1e9;
+        const tick = setInterval(() => { got += 1e7; try { super.send(build({ op: 'progress', got, total }, new Uint8Array(0))); } catch (e) {} }, 2000);
+        setTimeout(() => { clearInterval(tick); post({ type: 'loaded', layers }); try { super.send(data); } catch (e) {} },
+                   profile.slow_load_s * 1000);
+        return;
+      }
       if (header.op === 'hello' && header.ok) post({ type: 'loaded', layers });
+      // a device whose math is wrong (bad driver, broken kernel, or dishonest):
+      // its activations come back as garbage (11-25, DEVICE_RULES gap 3)
+      if (header.op === 'forward' && header.ok !== false && profile.corrupt && blob.length) {
+        const bad = new Uint8Array(blob);
+        for (let i = 0; i < bad.length; i += 3) bad[i] ^= 0x5a;
+        return super.send(build(header, bad));
+      }
       if (header.op === 'forward' && profile.slow_ms) {
         const wait = profile.slow_ms * layers * (header.n || 1);
         setTimeout(() => { try { super.send(data); } catch (e) {} }, wait);

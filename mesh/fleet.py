@@ -56,6 +56,7 @@ class LoadFailed(Exception):
 
 CRASH_TTL = 24 * 3600   # a crash lowers the limit for a day, then it is retried
 LOAD_SETTLE_S = 60.0    # a device that dies this soon after loading failed that load
+RECOVER_MAX_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_RECOVER_MAX_S", "900"))  # an answer waits at most this long
 
 
 class DeviceLimits:
@@ -324,20 +325,38 @@ class FleetPipelineMixin:
     fleet = None
 
     def recover(self, suspect=None, wait: float | None = None) -> list[str]:
+        """Wait for dropped seats to fill again. 11-25 gap 4 (DEVICE_RULES rule 8): the
+        base wait is grace + load idle, but it keeps going as long as the fleet is
+        visibly fixing it (a replacement loading with progress, or a re-plan under way),
+        up to RECOVER_MAX_S, so a slow replacement or a re-plan doesn't fail the answer."""
         fleet = self.fleet
         dropped = [i for i, peer in enumerate(fleet.seats) if peer is None or not peer.alive]
         if not dropped:
             return []
         names = [fleet.seat_names[i] for i in dropped]
         log("recovery_waiting", workers=names)
-        deadline = time.time() + (wait if wait is not None else fleet.grace + fleet.load_idle)
+        begin = time.time()
+        base = begin + (wait if wait is not None else fleet.grace + fleet.load_idle)
+        seats_then = fleet.seats
         with fleet.cond:
-            while time.time() < deadline:
-                if all(fleet.seats[i] is not None and fleet.seats[i].alive for i in dropped):
-                    log("recovered", workers=names)
+            while True:
+                now = time.time()
+                if fleet.seats is not seats_then:          # a re-plan published a new chain
+                    if all(p is not None and p.alive for p in fleet.seats):
+                        log("recovered", workers=names, how="re-plan", seconds=round(now - begin, 1))
+                        return names
+                elif all(fleet.seats[i] is not None and fleet.seats[i].alive for i in dropped):
+                    log("recovered", workers=names, seconds=round(now - begin, 1))
                     return names
+                working = fleet.building or any(
+                    now - getattr(fleet.filling_peer.get(i), "last_seen", 0) < fleet.load_idle
+                    for i in dropped if i in fleet.filling)
+                if now >= base and not (working and now - begin < RECOVER_MAX_S):
+                    break
+                if working and now >= base:
+                    fleet.status = "a device dropped; the crew is reloading its part"
                 fleet.cond.wait(0.25)
-        log("recovery_timeout", workers=names)
+        log("recovery_timeout", workers=names, seconds=round(time.time() - begin, 1))
         return []
 
     def check_alive(self, timeout: float = 5.0) -> None:
@@ -438,6 +457,8 @@ class Fleet:
         self.ranges: list[tuple[int, int]] = []
         self.vacant_since: dict[int, float] = {}
         self.filling: set[int] = set()
+        self.filling_peer: dict[int, object] = {}  # seat index -> the replacement loading it
+        self.building = False                      # a full measure/plan/load is under way
         self.local = None
         self.local_start = None
         self.pipeline = None
@@ -910,6 +931,15 @@ class Fleet:
     def build(self) -> None:
         """Measure, plan, load and publish. Holds the chat lock: no prompt runs
         while layers move."""
+        self.building = True
+        try:
+            self._build()
+        finally:
+            self.building = False
+            with self.cond:
+                self.cond.notify_all()
+
+    def _build(self) -> None:
         with self.state.chat_lock:
             self.status = "measuring devices"
             peers = self._alive_peers()
@@ -1041,6 +1071,9 @@ class Fleet:
             try:
                 self.build()
             except PlanWaiting as exc:
+                self.building = False      # nothing to wait for: the crew can't form yet
+                with self.cond:
+                    self.cond.notify_all()
                 self.status = "waiting for more devices: " + str(exc)
                 log("plan_waiting", error=str(exc))
                 self._wait_change(mark)
@@ -1054,6 +1087,7 @@ class Fleet:
             # left (the planner says if that is not enough memory)
             self.min_workers = 1
             self._supervise()
+            self.building = True       # answers waiting on a dropped seat keep waiting (gap 4)
             log("replanning", reason=self.status)
 
     def _supervise(self) -> None:
@@ -1112,6 +1146,7 @@ class Fleet:
 
     def _fill(self, index: int, peer) -> None:
         self.filling.add(index)
+        self.filling_peer[index] = peer
 
         def run():
             span = self.ranges[index]
@@ -1135,6 +1170,9 @@ class Fleet:
                     layers=list(span))
             finally:
                 self.filling.discard(index)
+                self.filling_peer.pop(index, None)
+                with self.cond:
+                    self.cond.notify_all()
 
         threading.Thread(target=run, daemon=True).start()
 

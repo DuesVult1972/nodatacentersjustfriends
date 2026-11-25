@@ -15,6 +15,8 @@
 //   probe       fields that replace the speed check's answer, e.g.
 //               {"ms_per_layer": 14, "kind": "ios"}
 //   slow_ms     extra ms per layer per forward (a slow device)
+//   slow_load_s a load takes this long (progress frames meanwhile)
+//   corrupt     its forward replies come back as garbage (a device whose math is wrong)
 //   mem_layers  the "page" is killed while loading more layers than this
 //   drop_load   close the connection (a network drop) during the Nth load (1-based)
 //   freeze_load freeze the page (socket stays open) during the Nth load
