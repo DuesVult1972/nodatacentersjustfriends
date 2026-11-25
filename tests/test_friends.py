@@ -120,7 +120,7 @@ class PagesTest(unittest.TestCase):
     def test_pages_serve(self):
         for path, needle in (("/", "Let me gather some information"),
                              ("/worker", "Let me gather some information"),   # same app
-                             ("/classic", "<html"), ("/worker/classic", "Contribute this device")):
+                             ):
             status, body = self.get(path)
             self.assertEqual(status, 200, path)
             self.assertIn(needle, body, path)
@@ -149,22 +149,6 @@ class PagesTest(unittest.TestCase):
         self.assertEqual(out["do"], "scout")
         _, out = self.post("/scout/plan", {"text": "Plan a weekend trip for my family"})
         self.assertEqual(out["do"], "build")             # host is eligible + crew up
-
-    def test_clarify_asks_then_finishes(self):
-        goal = "Plan a weekend trip for my family"
-        # 11-23: no fixed question list; without Scout's model (demo) there are no questions
-        _, q1 = self.post("/scout/clarify", {"goal": goal, "qa": []})
-        self.assertTrue(q1["done"])
-        qa = [{"label": "Who", "q": "Who is going?", "a": "Family of four"},
-              {"label": "When", "q": "When?", "a": "skip"},
-              {"label": "Limits", "q": "budget?", "a": "Under $500"}]
-        _, done = self.post("/scout/clarify", {"goal": goal, "qa": qa, "note": "We live in SC"})
-        self.assertTrue(done["done"])
-        self.assertIn("- Who: Family of four", done["brief"])
-        self.assertNotIn("When", done["brief"])             # skipped answers stay out
-        self.assertIn("About this project: We live in SC", done["brief"])
-        _, early = self.post("/scout/clarify", {"goal": goal, "qa": qa[:1], "stop": True})
-        self.assertTrue(early["done"])                      # "that's enough, build it"
 
     def test_status_counts_are_distinct(self):
         _, body = self.get("/friends/status")
@@ -335,13 +319,6 @@ class ProjectMemoryTest(unittest.TestCase):
         messages_ids(t, [{"role": "user", "content": "hi"}, {"role": "system", "content": "sneaky"}])
         self.assertEqual([m["role"] for m in t.seen], ["user"])         # only a LEADING note counts
 
-    def test_brief_carries_project_memory(self):
-        from mesh.friends import build_brief
-        b = build_brief("Plan dinners", [], "About this project (Meals): vegan\nWhat we have worked out in this project so far:\n- no nuts")
-        self.assertIn("no nuts", b)
-        self.assertEqual(b.count("About this project"), 1)
-
-
 class FitContextTest(unittest.TestCase):
     """11-21: a long follow-up overran a device's conversation room ("!!!!")."""
 
@@ -369,19 +346,6 @@ class FitContextTest(unittest.TestCase):
         ids, mt = fit_context(self.Tok(), [{"role": "user", "content": "hi there"}], 600, ctx=2048)
         self.assertEqual(ids, ["user", "hi", "there"])
         self.assertEqual(mt, 600)
-
-
-class BuilderTest(unittest.TestCase):
-    def test_kinds_and_parse(self):
-        from mesh.friends import kind_of, parse_question
-        self.assertEqual(kind_of("write an email to my landlord"), "write")
-        self.assertEqual(kind_of("debug this python script"), "code")
-        self.assertEqual(kind_of("compare two phones"), "compare")
-        self.assertEqual(kind_of("tell me about whales in depth"), "other")
-        self.assertEqual(parse_question("QUESTION: How many people are going?\nCHOICES: 2 | 4 | 6"),
-                         ("How many people are going?", ["2", "4", "6"]))
-        self.assertIsNone(parse_question("Sure! Here is a plan for your trip."))
-        self.assertIsNone(parse_question("QUESTION: no question mark here"))
 
 
 class RouteTest(unittest.TestCase):

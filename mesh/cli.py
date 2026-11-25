@@ -292,40 +292,6 @@ def cmd_chat(args) -> int:
     return 0
 
 
-def cmd_web(args) -> int:
-    """Local browser UI over a nodes.json cluster (or a single local model)."""
-    from .cluster import load_cluster
-    from .coordinator import Pipeline, plan_layers
-    from .qwen3 import load_config
-
-    _apply_tls(args)
-    if args.nodes:
-        cluster, cfg = load_cluster(args.nodes)
-        pipeline = Pipeline.from_spec(cluster.model_path, cluster.nodes)
-        model_path, model_id = cluster.model_path, cluster.model_id
-        device = args.coordinator_device or cluster.coordinator_device
-        dtype = cluster.dtype
-    else:
-        cfg, _ = load_config(args.model)
-        ranges = plan_layers(cfg, [1.0])
-        cluster = None
-        model_path, model_id = args.model, args.model_id
-        device, dtype = args.coordinator_device or "mps", args.dtype
-        pipeline = Pipeline.from_spec(model_path, [
-            NodeSpec(name="local", layers=ranges[0], local=True, device=device,
-                     dtype=dtype, model_id=model_id)])
-    try:
-        coordinator = Coordinator(model_path, pipeline, device=device,
-                                  dtype=getattr(torch, dtype), draft_layers=args.draft_layers)
-        from .webui import serve
-
-        serve(coordinator, model_id, pipeline.plan(), host=args.host, port=args.port,
-              model_path=model_path, hidden=cfg.hidden, tls=args.tls)
-    finally:
-        pipeline.close()
-    return 0
-
-
 def cmd_demo(args) -> int:
     cfg, _ = load_config(args.model)
     names = args.roles.split(",")
@@ -607,22 +573,6 @@ def main(argv=None) -> int:
                       help="link to the /worker page of a running `mesh host`")
     link.add_argument("--json", action="store_true")
     link.set_defaults(func=None)
-
-    web = sub.add_parser("web", help="browser chat UI over a cluster")
-    web.add_argument("--nodes", default=None, help="nodes.json (omit for a local-only model)")
-    web.add_argument("--model", default="models/Qwen3-0.6B")
-    web.add_argument("--model-id", default="local")
-    web.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
-    web.add_argument("--coordinator-device", default=None, choices=["cpu", "mps"])
-    web.add_argument("--draft-layers", type=int, default=0)
-    web.add_argument("--host", default="127.0.0.1")
-    web.add_argument("--port", type=int, default=8765)
-    web.add_argument("--tls", action="store_true",
-                     help="serve HTTPS with a self-signed cert (WGPU needs a secure "
-                          "context; plain http on a LAN IP disables WebGPU)")
-    web.add_argument("--tls-ca")
-    web.add_argument("--tls-insecure", action="store_true")
-    web.set_defaults(func=cmd_web)
 
     plan = sub.add_parser("plan", help="can this cluster run that model, and how fast?")
     plan.add_argument("--config", required=True, help="model config.json (no weights needed)")

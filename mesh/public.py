@@ -34,7 +34,7 @@ UPLOAD_MBPS = float(os.environ.get("NODATACENTERSJUSTFRIENDS_UPLOAD_MBPS", "12")
 ALLOW_GET = {"/", "/worker", "/probe", "/friends/status", "/shader.js", "/shard", "/shard/head",
              "/scout/local/info", "/scout/tokenizer.json", "/scout/tokenizer.js", "/ws", "/diag/report", "/favicon.ico", "/static/marked.js"}
 ALLOW_GET_PREFIX = ("/static/fox/", "/jobs/")
-ALLOW_POST = {"/jobs", "/scout/plan", "/scout/clarify", "/device/identify", "/probe/report"}
+ALLOW_POST = {"/jobs", "/scout/plan", "/device/identify", "/probe/report"}
 ALLOW_POST_SUFFIX = ("/cancel",)          # /jobs/<id>/cancel
 # the "need an invite" page shows the fox; the page's own code files are plain client code (no
 # secrets, no compute) and load without the code, because some iPhones' Safari does not send the

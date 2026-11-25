@@ -23,151 +23,6 @@ from . import public
 from .link import lan_addresses
 from .wsproto import WSSocket, handshake
 
-WORKER_PAGE = """<!doctype html>
-<html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Nodatacentersjustfriends — worker</title>
-<style>
- :root { color-scheme: dark; }
- body { font: 15px/1.5 -apple-system, system-ui, sans-serif; margin: 0;
-        background: #0e1116; color: #e6e9ef; }
- main { max-width: 680px; margin: 0 auto; padding: 22px 20px 50px; }
- h1 { font-size: 19px; margin: 0 0 6px; }
- pre { background: #151a22; border: 1px solid #242a35; border-radius: 10px;
-       padding: 14px; white-space: pre-wrap; }
- .ok { color: #6ee7a8; } .bad { color: #ff8080; } .muted { color: #8b94a7; }
- #btn { padding: 10px 18px; border-radius: 9px; border: 0; background: #4f7cff;
-        color: #fff; font: inherit; font-weight: 600; }
- #chat { margin: 18px 0; }
- #ask { display: flex; gap: 8px; }
- #prompt { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 9px;
-           border: 1px solid #2c3442; background: #151a22; color: #e6e9ef; font: inherit; }
- #send { padding: 10px 16px; border-radius: 9px; border: 0; background: #2fb37a;
-         color: #fff; font: inherit; font-weight: 600; }
- #send:disabled { opacity: .5; }
- #answer { min-height: 1.5em; }
- #stats { font-size: 13px; }
-</style></head>
-<body><main>
-<h1>Contribute this device</h1>
-<p class="muted">Keeps this tab in the foreground. The coordinator sends layer work
-here; nothing else is uploaded.</p>
-<button id="btn" onclick="go()">Start contributing</button>
-<button id="clear" onclick="clearSaved()" style="margin-left:8px;padding:10px 14px;border-radius:9px;border:1px solid #2c3442;background:transparent;color:#e6e9ef;font:inherit">Remove saved layers</button>
-<p class="muted">Starts automatically and reconnects by itself. The button is only a fallback.</p>
-<p style="margin:10px 0 4px"><span id="me" style="font-weight:600"></span>
-<a href="#" id="rename" style="margin-left:8px;color:#8fb0ff;font-size:13px">rename</a></p>
-<div id="fleet" class="muted" style="font-size:13px;line-height:1.6"></div>
-<section id="chat">
-<form id="ask" autocomplete="off">
-  <input id="prompt" placeholder="Ask the mesh something" enterkeyhint="send">
-  <button id="send" type="submit">Ask</button>
-</form>
-<pre id="answer" class="muted">This device helps run the model and can ask it too.
-Keep this tab open while it answers.</pre>
-<div id="stats" class="muted"></div>
-</section>
-<pre id="log">idle</pre>
-<script type="module">
-import { startWorkerPage, clearSavedSlices } from '/shader.js';
-const el = document.getElementById('log');
-const lines = [];
-const say = (s, cls) => {
-  lines.push(cls ? `<span class="${cls}">${s}</span>` : s);
-  el.innerHTML = lines.slice(-14).join('\\n');
-};
-// Starts by itself and keeps itself connected (see startWorkerPage in the
-// engine code, which the device simulator runs too).
-let page = null;
-function go() {
-  if (page) { page.go(); return; }
-  page = startWorkerPage({ say, reload: () => location.reload() });
-  document.getElementById('me').textContent = 'This device: ' + page.name;
-}
-window.go = go;
-window.clearSaved = () => clearSavedSlices(say);
-// Safari never tells a page its exact model, so the host guesses from the
-// screen ('iPhone X/XS/11 Pro/mini'). Name it once here ('iPhone 11 Pro'); the
-// device remembers and the host uses that name from then on.
-document.getElementById('rename').addEventListener('click', (ev) => {
-  ev.preventDefault();
-  const now = (document.getElementById('me').textContent || '').replace('This device: ', '');
-  const typed = (prompt('Name this device (e.g. iPhone 11 Pro, iPad 8):', now) || '').trim();
-  if (!typed) return;
-  try { localStorage.setItem('qm_name', typed.slice(0, 32)); } catch (e) {}
-  location.reload();
-});
-// Every device in the mesh, so a missing one is easy to spot from any device.
-const fleetEl = document.getElementById('fleet');
-async function showFleet() {
-  try {
-    const s = await (await fetch('/status', { cache: 'no-store' })).json();
-    if (!s.devices) { fleetEl.textContent = ''; return; }
-    const mark = { serving: '●', standby: '○', missing: '✕' };
-    fleetEl.innerHTML = '<b>' + (s.status || '') + '</b><br>' + s.devices.map((d) =>
-      `${mark[d.state] || '?'} ${d.name}${d.layers ? ' · layers ' + d.layers.join('-') : ''}` +
-      (d.ms_per_layer && d.ms_per_layer < 1e5 ? ` <span class="muted">· ${d.ms_per_layer} ms/layer · ${d.round_trip_ms} ms trip · fits ${d.max_layers}` +
-        `${d.kind && d.kind.includes('webgl') ? ' · WebGL' : d.kind && d.kind.includes('cpu') ? ' · CPU' : ''}</span>` : '') +
-      `${d.state === 'missing' ? ' <span class="bad">missing: open or reload its page</span>' : ''}` +
-      `${d.state === 'standby' ? ' <span class="muted">standby</span>' : ''}`).join('<br>') +
-      (s.mac_layers ? `<br>● host Mac · ${s.mac_layers} layers` : '');
-  } catch (e) { /* host restarting */ }
-}
-setInterval(showFleet, 4000);
-showFleet();
-// Ask from this same tab: if this device opened a separate chat tab, iOS would
-// pause this one and the model's layers that live here would stall mid-answer.
-const form = document.getElementById('ask');
-const promptEl = document.getElementById('prompt');
-const sendEl = document.getElementById('send');
-const answerEl = document.getElementById('answer');
-const statsEl = document.getElementById('stats');
-form.addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  const prompt = promptEl.value.trim();
-  if (!prompt) return;
-  sendEl.disabled = true;
-  promptEl.blur();
-  answerEl.className = '';
-  answerEl.textContent = '';
-  statsEl.textContent = 'thinking…';
-  const t0 = performance.now();
-  let first = 0, chars = 0;
-  try {
-    const resp = await fetch('/chat', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, max_tokens: 200 }),
-    });
-    if (!resp.ok) {
-      const err = await resp.json().catch(() => ({ error: 'HTTP ' + resp.status }));
-      throw new Error(err.error || ('HTTP ' + resp.status));
-    }
-    const reader = resp.body.getReader();
-    const dec = new TextDecoder();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const text = dec.decode(value, { stream: true });
-      if (text && !first) first = performance.now();
-      chars += text.length;
-      answerEl.textContent += text;
-      statsEl.textContent = 'answering…';
-    }
-    const secs = (performance.now() - t0) / 1000;
-    statsEl.textContent = `answered in ${secs.toFixed(1)} s` +
-      (first ? ` · first words after ${((first - t0) / 1000).toFixed(1)} s` : '');
-  } catch (e) {
-    answerEl.className = 'bad';
-    answerEl.textContent = 'could not ask: ' + e.message;
-    statsEl.textContent = '';
-  } finally {
-    sendEl.disabled = false;
-  }
-});
-go();
-</script>
-</main></body></html>
-"""
 
 
 class HostState:
@@ -225,7 +80,7 @@ def code_version() -> str:
     from .webbk import ENGINE_JS, SHADER
 
     from .friends_ui import APP_PAGE   # devices run the friends app now
-    return hashlib.sha1((SHADER + ENGINE_JS + WORKER_PAGE + APP_PAGE).encode()).hexdigest()[:12]
+    return hashlib.sha1((SHADER + ENGINE_JS + APP_PAGE).encode()).hexdigest()[:12]
 
 
 def make_handler(state: HostState):
@@ -250,11 +105,6 @@ def make_handler(state: HostState):
             if not public.gate(self, state, "GET"):       # online: invite + allow-list + limits
                 return
             if friends.handle_get(self, state, route):
-                return
-            if route == "/classic":
-                from .webui import PAGE
-
-                self._send(200, PAGE.encode(), "text/html; charset=utf-8")
                 return
             if route == "/status":
                 stages = ([{"name": st.name, "layers": list(st.layers)}
@@ -348,9 +198,6 @@ document.getElementById('go').onclick=async()=>{
                 print(json.dumps({"event": "page_diag", "worker": query.get("name", [""])[0],
                                   "msg": message}), flush=True)
                 self._send(200, b'{"ok":true}', "application/json")
-                return
-            if route == "/worker/classic":
-                self._send(200, WORKER_PAGE.encode(), "text/html; charset=utf-8")
                 return
             if route == "/shader.js":
                 body = ("window.SHADER_SRC = " + json.dumps(SHADER) + ";\n"

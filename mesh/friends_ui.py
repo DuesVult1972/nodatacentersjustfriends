@@ -256,7 +256,6 @@ body[data-view="chat"] footer.composer .wrap { max-width: 1120px; }
 .body a { color: inherit; text-decoration: underline; }
 .body hr { border: 0; border-top: 1px solid rgba(0,0,0,.18); margin: .8em 0; }
 .say .step { font-size: 12px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
-.say .q { font-family: var(--display); font-weight: 800; font-size: 18px; line-height: 1.25; }
 .say .sub { color: var(--muted); font-size: 14px; margin-top: 4px; }
 .building { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; color: var(--muted); }
 .dots i { display: inline-block; width: 7px; height: 7px; margin: 0 2px; border-radius: 50%; background: var(--ink); animation: bounce 1s infinite; }
@@ -619,7 +618,7 @@ function route() {
   $('footer.composer').style.display = (h === 'home' || h === 'chat') ? '' : 'none';
   $('#clippy').classList.toggle('low', !(h === 'home' || h === 'chat'));
   $('#clippy').style.display = h === 'welcome' ? 'none' : '';
-  $('#prompt').placeholder = h === 'chat' && CUR && CUR.build && CUR.build.phase === 'asking' ? 'Answer Scout, or tap a choice' : h === 'chat' ? 'Message Scout' : 'Tell Scout what you want to do today';
+  $('#prompt').placeholder = h === 'chat' ? 'Message Scout' : 'Tell Scout what you want to do today';
   grow();
   if (changed || h === 'chat') window.scrollTo(0, h === 'chat' ? document.body.scrollHeight : 0);
   if (h === 'home') { paintHome(); if (changed) setTimeout(() => heroFrame(2, 1100), 350); } if (h === 'chats') paintChats(); if (h === 'chat') { paintChatHead(); render(true); } paintStop();
@@ -899,21 +898,10 @@ const BUILD = {
       p.say.innerHTML = '';
       if (m.step) el('div', 'step', p.say, m.step);
       if (m.pending) { const b = el('div', 'building', p.say); el('span', '', b, m.text); el('span', 'dots', b).innerHTML = '<i></i><i></i><i></i>'; return; }
-      el('div', m.q ? 'q' : 'body', p.say, m.text);
+      el('div', 'body', p.say, m.text);
       if (m.sub) el('div', 'sub', p.say, m.sub);
       if (m.file) { const fb = el('button', 'btn small', p.say, '⬇ Download ' + m.file.name); fb.type = 'button'; fb.style.marginTop = '10px';
                     fb.onclick = () => saveFile(m.file.name, m.file.text, m.file.mime || 'text/plain'); }
-      if (m.choices || m.q) {
-        const chips = el('div', 'chips' + (m.q && !m.answer ? ' live' : ''), p.say);
-        for (const c of m.choices || []) {
-          const b = el('button', 'chip' + (m.answer === c ? ' picked' : ''), chips, c); b.type = 'button'; b.disabled = !!m.answer;
-          b.onclick = () => answer(c);
-        }
-        if (m.q && !m.answer) {
-          const sk = el('button', 'chip', chips, 'Skip'); sk.type = 'button'; sk.onclick = () => answer('skip');
-          const en = el('button', 'chip', chips, 'That’s enough, build it'); en.type = 'button'; en.dataset.act = 'enough'; en.onclick = () => enough();
-        }
-      }
       if (m.action === 'join' && !(ST && ST.me && ST.me.eligible)) { const b = el('button', 'btn green small', p.say, 'Join the crew'); b.style.marginTop = '8px'; b.onclick = () => go('welcome'); }
     };
     return p;
@@ -1293,7 +1281,6 @@ async function send(text) {
       return sendChange(c, job);
     }
   }
-  if (b && b.phase === 'asking' && b.pending) { pushMsg(c, { kind: 'user', content: text }); return answer(text, true); }
   if (/\b(export|download|save|turn|convert|give|make|send)\b[^.?!]*\b(csv|spreadsheet|excel|google sheets?)\b/i.test(text)) {
     const src = [...c.msgs].reverse().find((x) => (x.kind === 'crew' || x.kind === 'scout') && x.status === 'ready' && csvOf(x.content));
     pushMsg(c, { kind: 'user', content: text });
@@ -1304,13 +1291,6 @@ async function send(text) {
       pushMsg(c, { kind: 'fox', pose: 'surprised', text: 'There’s no table in this chat to export yet. Ask for the plan “as a table” first, then I can hand it over as a CSV file.' });
     }
     touch(c); return;
-  }
-  if (b && b.phase === 'review') {
-    pushMsg(c, { kind: 'user', content: text });
-    const brief = c.msgs.find((m) => m.key === b.brief);
-    if (brief) { brief.text += '\n- Also: ' + text; upd(c); }
-    pushMsg(c, { kind: 'fox', pose: 'clever', text: 'Added that to the brief. Anything else, or send it to the crew?' });
-    return;
   }
   pushMsg(c, { kind: 'user', content: text });
   let plan;
@@ -1369,55 +1349,15 @@ function startBuild(c, goal, why) {
   // 11-25 Deep Brief (Butch): no questions first and no rewrite. The request goes straight
   // to the crew: Scout plans the questions, the crew answers them in parallel waves and
   // writes one brief, with things you didn't ask about.
-  c.build = { goal, qa: [], phase: 'asking', pending: null, auto: true };
+  c.build = { goal, auto: true };
   pushMsg(c, { kind: 'fox', pose: 'calling', text: `Ooh, this one’s crew-sized (${why}). I’ll plan the questions and the crew will answer them all at once, then write you one brief.`,
     sub: store.get('ndc_explained', false) ? 'It includes things you didn’t ask about.' :
       'The crew is friends’ devices pooled together. Big jobs take a few minutes, so feel free to keep browsing or start another chat. Your brief will include things you didn’t ask about.' });
   store.set('ndc_explained', true);
   clip('Planning the questions for the crew…', 'thinking', 5000);
-  nextQuestion(c, true);
-}
-async function nextQuestion(c, stop) {
-  const b = c.build; if (!b) return;
-  const wait = pushMsg(c, { kind: 'fox', pose: 'thinking', pending: true, text: 'Helping build the prompt for the crew' });
-  let r;
-  try { r = await post('/scout/clarify', { goal: b.goal, qa: b.qa, note: projNote(c), stop: !!stop }); }
-  catch (e) { r = { done: true, brief: b.goal + (b.qa.length ? '\n\n' + b.qa.filter((x) => x.a !== 'skip').map((x) => '- ' + x.label + ': ' + x.a).join('\n') : '') }; }
-  c.msgs.splice(c.msgs.indexOf(wait), 1);
-  if (c.build !== b) { upd(c); return; }
-  if (r.done || stop) {
-    if (b.auto) { const bm = pushMsg(c, { kind: 'brief', text: r.brief, sent: false }); return sendBrief(bm); }
-    return review(c, r.brief);
-  }
-  b.pending = { label: r.label, q: r.question };
-  const m = pushMsg(c, { kind: 'fox', pose: 'thinking', q: true, text: r.question, choices: r.choices, step: `Building the prompt · question ${r.n} of ${r.of}` });
-  b.pending.key = m.key;
-  touch(c);
-  $('#prompt').placeholder = 'Answer Scout, or tap a choice'; grow();
-}
-function answer(a, typed) {
-  const c = CUR, b = c && c.build; if (!b || !b.pending) return;
-  const qm = c.msgs.find((m) => m.key === b.pending.key);
-  if (qm) qm.answer = typed ? '—' : a;
-  if (!typed) pushMsg(c, { kind: 'user', content: a === 'skip' ? 'Skip' : a });
-  b.qa.push({ label: b.pending.label, q: b.pending.q, a });
-  b.pending = null; upd(c);
-  nextQuestion(c);
-}
-function enough() {
-  const c = CUR, b = c && c.build; if (!b) return;
-  const qm = b.pending && c.msgs.find((m) => m.key === b.pending.key);
-  if (qm) qm.answer = '—';
-  b.pending = null; pushMsg(c, { kind: 'user', content: 'That’s enough, build it' });
-  nextQuestion(c, true);
-}
-function review(c, brief) {
-  c.build.phase = 'review';
-  pushMsg(c, { kind: 'fox', pose: 'clever', text: 'Here’s the brief I’ll hand the crew. Change anything you like, or type more to add it.' });
-  const m = pushMsg(c, { kind: 'brief', text: brief, sent: false });
-  c.build.brief = m.key; touch(c);
-  $('#prompt').placeholder = 'Add anything else for the crew'; grow();
-  clip('The brief is ready. Have a look, then send it to the crew.', 'clever');
+  const note = projNote(c).trim();
+  const brief = goal.trim() + (note ? '\n\n' + (note.startsWith('About this project') ? note : 'About this project: ' + note).slice(0, 1600) : '');
+  sendBrief(pushMsg(c, { kind: 'brief', text: brief, sent: false }));
 }
 function startOver(m) {
   const c = CUR; c.build = null; m.sent = true; m.cancelled = true;

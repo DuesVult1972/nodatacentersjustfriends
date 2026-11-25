@@ -11,10 +11,9 @@ be in the pool and have answered real work (forwards). The host Mac always count
 NODATACENTERSJUSTFRIENDS_OPEN_CREW=1 turns the check off for development.
 
     /                 the app: device check (first visit), home, chats + projects,
-                      the prompt-builder, map, gear (pages in friends_ui.py)
+                      map, gear (pages in friends_ui.py)
     /worker           the same app, opened on the device check
     /scout/plan       Scout answers, or build a brief for the crew?
-    /scout/clarify    the next clarifying question, or the finished brief
     /friends/status   live counts, regions (privacy-thresholded), gear, eligibility
     /jobs ...         job board (mesh/jobs.py)
     /static/fox/*     the Fox Scout poses (cut from Butch's character sheet)
@@ -579,17 +578,12 @@ def handle_post(handler, state, route_path: str) -> bool:
             return True
         _json(handler, 200, out)
         return True
-    if route_path in ("/scout/plan", "/scout/clarify"):
+    if route_path == "/scout/plan":
         try:
             body = _body(handler)
-            if route_path == "/scout/plan":
-                out = plan_for(state, str(body.get("text", ""))[:8000],
-                               str(handler.headers.get("X-NDC-Device", ""))[:40], _client(handler),
-                               joining=handler.headers.get("X-NDC-Joining") == "1")
-            else:
-                qa = [x for x in (body.get("qa") or []) if isinstance(x, dict)][:MAX_QUESTIONS]
-                out = clarify(state, str(body.get("goal", ""))[:4000], qa, str(body.get("note", ""))[:1600],
-                              bool(body.get("stop")))
+            out = plan_for(state, str(body.get("text", ""))[:8000],
+                           str(handler.headers.get("X-NDC-Device", ""))[:40], _client(handler),
+                           joining=handler.headers.get("X-NDC-Joining") == "1")
         except (ValueError, json.JSONDecodeError) as exc:
             _json(handler, 400, {"error": str(exc)})
             return True
@@ -649,223 +643,6 @@ def handle_post(handler, state, route_path: str) -> bool:
     return False
 
 
-
-
-# ---------------------------------------------------------------------------
-# the prompt-builder: Scout asks a few clarifying questions before a crew job
-# ---------------------------------------------------------------------------
-# The crew is friends' devices pooled together, so crew jobs wait in line. A sharp
-# prompt gets one good answer instead of several retries; Scout spends the wait
-# up front helping the user say what they want. Questions come from Scout's model
-# when it is loaded and gives a usable question; otherwise from this bank (so the
-# builder always works, and a small model can never derail it).
-MAX_QUESTIONS = 3
-# 11-23 live tests: the 1.7B judged "what is missing" badly (asked facts already given, or
-# DONE to everything). Off until Butch picks who writes the questions; the brief goes straight on.
-ASK_QUESTIONS = False   # 11-25 Deep Brief (Butch): no questions first; Scout plans the crew's questions instead
-KINDS = [  # (kind, trigger words)
-    ("plan", "plan,itinerary,trip,party,event,schedule,wedding,vacation,picnic,menu,budget,routine,workout"),
-    ("code", "code,debug,script,program,app,function,bug,error,python,javascript,sql,api,website"),
-    ("write", "write,essay,email,letter,report,post,story,speech,cover letter,caption,blog,article,poem,outline"),
-    ("compare", "compare,research,analyze,analyse,versus,vs,which is better,pros and cons,review,strategy"),
-]
-BANK = {   # kind -> [(label for the brief, question, choices)]
-    "plan": [("Who", "Who is this for, and how many people?", ["Just me", "Family", "A group of friends"]),
-             ("When", "When is it, and how long should it run?", ["This weekend", "One day", "A full week"]),
-             ("Limits", "Any budget or must-haves I should pass on?", ["Keep it cheap", "No limits", "Kid-friendly"])],
-    "code": [("Tools", "What language or tools are you using?", ["Python", "JavaScript", "Not sure"]),
-             ("Problem", "What should it do, or what's going wrong right now?", []),
-             ("Answer", "Do you want just the code, or an explanation too?", ["Just the code", "Code + explanation", "Walk me through it"])],
-    "write": [("Reader", "Who's going to read it?", ["A customer", "My boss", "Friends", "The public"]),
-              ("Tone", "What tone should it have?", ["Friendly", "Professional", "Funny"]),
-              ("Length", "How long should it be?", ["A short paragraph", "About one page", "Long and detailed"])],
-    "compare": [("Use", "What will you use this for? What decision is it helping with?", []),
-                ("Focus", "Anything to focus on or rule out?", ["Price", "Quality", "Ease of use"]),
-                ("Depth", "How deep should the crew go?", ["Quick summary", "Pros and cons table", "Deep dive"])],
-    "other": [("Goal", "What will you do with the answer? What's the end goal?", []),
-              ("Details", "Any details the crew should know (who, where, limits)?", []),
-              ("Shape", "What shape should the answer take?", ["A short list", "Step by step", "A detailed write-up"])],
-}
-CLARIFY_PROMPT = (
-    "You are Scout. A person wants a stronger AI (the crew) to help with the request below. "
-    "Your job is to understand what they really need before the crew starts. Read the request "
-    "and the answers so far. If ONE missing detail would clearly change the crew's answer, ask "
-    "it. Never ask about anything the request or the answers already say. Never ask for things "
-    "the crew can sensibly assume. If you already understand enough, reply DONE.\n\n"
-    "Request: {goal}\n{known}\n\n"
-    "Reply with exactly one of:\nDONE\nor\nQUESTION: <one short question ending with ?>\n"
-    "CHOICES: <short option> | <short option> | <short option>\n/no_think")
-
-
-def kind_of(goal: str) -> str:
-    low = goal.lower()
-    for kind, words in KINDS:
-        for w in words.split(","):
-            if re.search(r"\b" + re.escape(w) + r"\b", low):
-                return kind
-    return "other"
-
-
-def parse_question(text: str) -> tuple[str, list[str]] | None:
-    """QUESTION/CHOICES lines from Scout's model, or None when unusable."""
-    q = re.search(r"QUESTION:\s*(.+)", text)
-    if not q:
-        return None
-    question = q.group(1).strip().strip('"').split("CHOICES:")[0].strip()
-    if not (8 <= len(question) <= 160 and question.endswith("?")):
-        return None
-    choices = []
-    c = re.search(r"CHOICES:\s*(.+)", text)
-    if c:
-        choices = [x.strip(' ."<>') for x in c.group(1).split("|")]
-        choices = [x for x in choices if 0 < len(x) <= 40][:4]
-    return question, choices
-
-
-def build_brief(goal: str, qa: list[dict], note: str = "") -> str:
-    lines = [goal.strip()]
-    got = [x for x in qa if str(x.get("a", "")).strip() and x.get("a") != "skip"]
-    if got:
-        lines += ["", "Details from my chat with Scout:"]
-        lines += [f"- {x.get('label') or x.get('q')}: {str(x['a']).strip()}" for x in got]
-    if note.strip():
-        lines += ["", note.strip()[:1600] if note.strip().startswith("About this project") else "About this project: " + note.strip()[:1600]]
-    return "\n".join(lines)
-
-
-ASK_PREFIX = "Before I start, I just need to know"
-ASK_PREFIX_MORE = "Thanks! One more thing I need to know"
-_STOP_WORDS = set("a an the my me i you your for to of and or in on with is are be it this that do does "
-                  "help write plan make about looking want need some any before start just know thanks one more thing "
-                  "would like should".split())
-
-
-class _Enough(Exception):
-    """Scout finished its sentence: stop generating."""
-
-
-def _content_words(t: str) -> set:
-    return {w for w in re.findall(r"[a-z0-9$]+", t.lower()) if w not in _STOP_WORDS and len(w) > 2}
-
-
-_ABBREV = {"e.g", "i.e", "etc", "vs", "approx", "min", "max", "no", "mr", "mrs", "dr", "st"}
-
-
-def _sentence_end(t: str) -> int:
-    """Index just past the first real sentence end ('. ' + a new sentence, or a line break after
-    text that doesn't introduce a list), ignoring e.g. / etc.; -1 if none yet."""
-    for m in re.finditer(r"([.!])(\s+)(?=\S)|\n", t):
-        if m.group(0) == "\n" or (m.group(2) and "\n" in m.group(2)):
-            before = t[:m.start()].rstrip()
-            if before and not before.endswith((":", "-", "—")) and len(before) > 12:
-                return m.start() + (1 if m.group(1) else 0)
-            continue
-        word = re.search(r"([A-Za-z.]+)$", t[:m.start()])
-        if word and word.group(1).lower().rstrip(".") in _ABBREV:
-            continue
-        return m.start() + 1
-    return -1
-
-
-def _choices_from(q: str) -> list[str]:
-    """'Are you a beginner, intermediate, or advanced runner?' -> Beginner / Intermediate /
-    Advanced runner. The last ' or ' splits off the final option; commas give the middle ones;
-    the first option takes as many trailing words as the next option has."""
-    q = q.strip().rstrip("?").strip()
-    if " or " not in q:
-        return []
-    head, last = q.rsplit(" or ", 1)
-    items = [x.strip() for x in head.rstrip(", ").split(",")]
-    if len(items) > 1:
-        middle = [x for x in items[1:] if x]
-        k = max(1, len(middle[0].split())) if middle else 1
-        opts = [" ".join(items[0].split()[-k:])] + middle + [last]
-    else:
-        k = max(1, len(last.split()) - 1)
-        opts = [" ".join(head.split()[-k:]), last]
-    opts = [o.strip(" ,.;:") for o in opts]
-    if not 2 <= len(opts) <= 4 or any(not o or len(o) > 32 or len(o.split()) > 5 for o in opts):
-        return []
-    return [o[0].upper() + o[1:] for o in opts]
-
-
-def clarify(state, goal: str, qa: list[dict], note: str = "", stop: bool = False) -> dict:
-    """The next question for the brief, or done with the finished brief.
-    11-24: Scout completes "Before I start, I just need to know..." (completion beats instructions
-    for the 1.7B: 19 of 30 useful once it ran in int8). A question that mostly repeats the request
-    is dropped; no question means the brief goes on. No fixed list."""
-    asked = len(qa)
-    done = {"done": True, "brief": build_brief(goal, qa, note)}
-    if stop or asked >= MAX_QUESTIONS:
-        return done
-    lm = getattr(state, "light", None)
-    if lm is None or lm.state != "ready" or getattr(state, "demo", False) or not ASK_QUESTIONS:
-        return done
-    msgs = [{"role": "user", "content": goal[:2000]}]
-    for x in qa:
-        msgs += [{"role": "assistant", "content": str(x.get("q", ""))},
-                 {"role": "user", "content": str(x.get("a") or "skip")}]
-    prefix = ASK_PREFIX if not qa else ASK_PREFIX_MORE
-    msgs[-1] = {"role": "user", "content": msgs[-1]["content"] + REPLY_PREFIX + prefix}
-    out: list[str] = []
-
-    def emit(t: str) -> None:
-        out.append(t)
-        text = "".join(out)
-        # stop at the question mark or a real sentence end, never at "e.g." / "etc." or at a
-        # line that only introduces a list ("your preferences:\n- Do you want...")
-        body = text.lstrip(" :\n")
-        if len(body.strip()) > 12 and ("?" in body or _sentence_end(body) > 0):
-            raise _Enough()
-    slot = state.jobs.slots["light"]
-    if not slot.acquire(timeout=8):
-        return done
-    try:
-        lm.run(msgs, 90, emit)
-    except _Enough:
-        pass
-    except Exception:  # noqa: BLE001 - no question rather than a bad one
-        return done
-    finally:
-        slot.release()
-    tail = re.sub(r"[*#`]", "", re.sub(r"\s+", " ", "".join(out))).strip()
-    tail = tail.lstrip(" :")
-    if "?" in tail:
-        tail = tail[:tail.index("?") + 1]                           # through the question mark
-    elif _sentence_end(tail) > 0:
-        tail = tail[:_sentence_end(tail)]
-    tail = tail.strip()
-    if len(tail) < 6 or re.search(r"<[^>]+>|\bDONE\b", tail):
-        return done
-    # "your preferences: - Do you want X?" -> the question after the colon
-    m = re.search(r"[:\-–—]\s*-?\s*((?:do|does|are|is|would|will|what|which|how|who|when|where|should|can|could)\b.+)$",
-                  tail, re.I)
-    if m:
-        tail = m.group(1)
-    tail = tail.lstrip(" ,:-–—")
-    if re.match(r"(?:do|does|are|is|would|will|what|which|how|who|when|where|should|can|could)\b", tail, re.I):
-        question = tail[0].upper() + tail[1:]          # already a full question: show it alone
-    else:
-        question = prefix + " " + tail                # "...need to know your fitness level?"
-    if not question.endswith("?"):
-        question = question.rstrip(".!") + "?"
-    # repeats the request back ("Are you looking for a road trip from X to Y?") -> no question
-    qw, gw = _content_words(tail), _content_words(goal + " " + " ".join(str(x.get("a", "")) for x in qa))
-    if qw and len(qw & gw) / len(qw) >= 0.7:
-        return done
-    # a choice the person already gave ("bread or cake?" after "how do I bake bread") -> answered
-    said = " " + re.sub(r"[^a-z0-9$]+", " ", (goal + " " + " ".join(str(x.get("a", "")) for x in qa)).lower()) + " "
-    for c in _choices_from(tail):
-        cw = re.sub(r"[^a-z0-9$]+", " ", c.lower()).strip()
-        if cw and f" {cw} " in said:
-            return done
-    for x in qa:                                      # a second question that re-asks the first
-        pw = _content_words(str(x.get("q", "")))
-        if pw and qw and len(qw & pw) / min(len(qw), len(pw)) >= 0.6:
-            return done
-    return {"done": False, "question": question[:220], "choices": _choices_from(tail), "label": "Detail",
-            "kind": kind_of(goal), "n": asked + 1, "of": MAX_QUESTIONS, "source": "scout",
-            "brief": build_brief(goal, qa, note)}
 
 
 def plan_for(state, text: str, dev: str, client: str, joining: bool = False) -> dict:

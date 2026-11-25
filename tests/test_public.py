@@ -121,10 +121,10 @@ class PublicGateTest(unittest.TestCase):
 
     def test_developer_pages_are_closed_to_the_internet(self):
         auth = {**REMOTE, "Cookie": "ndc_token=demo"}
-        for path in ("/classic", "/worker/classic", "/fleet", "/diag/echo"):
+        for path in ("/fleet", "/diag/echo"):
             self.assertEqual(self.req(path, auth)[0], 404, path)
         self.assertEqual(self.req("/chat", auth, {"prompt": "hi"})[0], 404)
-        self.assertEqual(self.req("/classic")[0], 200)                                  # still fine locally
+        self.assertEqual(self.req("/status")[0], 200)                                    # still fine locally
 
     def test_wrong_codes_lock_out(self):
         for _ in range(11):
