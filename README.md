@@ -36,6 +36,8 @@ PYTHONPATH=. .venv/bin/python scripts/simfleet.py # simulated devices end to end
 | `mesh/jobs.py`, `deepbrief.py` | crew job board, Deep Brief |
 | `mesh/stream.py` | speculative decoding (Scout guesses, crew checks) |
 
+**How devices join, serve, drop and come back: [docs/DEVICE_RULES.md](docs/DEVICE_RULES.md).**
+
 The project's running record (status, decisions, measurements) lives in the lab
 repo: `Openclawlab/Projects/Nodatacentersjustfriends/STATUS.md`.
 
