@@ -1,7 +1,6 @@
 """Coordinator: owns the session, tokenizer, sampling and the layer pipeline.
 
-A coordinator is also a worker: nodes listed with ``"local": true`` execute their
-layer range in-process, so the requesting device contributes compute too.
+The pipeline is host.HostPipeline (device pages over WebSocket + the host's own layers).
 """
 from __future__ import annotations
 
@@ -12,83 +11,17 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import numpy as np
 import torch
 
 from .qwen3 import GPU_LOCK
 
-from .protocol import Connection, RemoteError, connect, hello
-from .qwen3 import (BlockRunner, Qwen3Config, load_blocks, load_config, load_edges,
+from .protocol import RemoteError
+from .qwen3 import (BlockRunner, Qwen3Config, load_blocks, load_edges,
                     resolve_device)
 
 
 class PlanError(ValueError):
     pass
-
-
-class VerificationError(RuntimeError):
-    """A worker's activations disagreed with its replica's."""
-
-    def __init__(self, message: str, stage_name: str):
-        super().__init__(message)
-        self.stage_name = stage_name
-
-
-@dataclass
-class NodeSpec:
-    name: str
-    host: str = "127.0.0.1"
-    port: int = 9100
-    token: str = ""
-    layers: tuple[int, int] | None = None
-    local: bool = False
-    device: str = "cpu"
-    dtype: str = "float32"
-    standby: bool = False
-    latency_ms: float = 0.0
-    model_id: str = "default"
-    weight: float = 1.0
-    memory_gb: float = 0.0
-
-    @classmethod
-    def from_dict(cls, raw: dict) -> "NodeSpec":
-        layers = raw.get("layers")
-        if layers is not None:
-            layers = (int(layers[0]), int(layers[1]))
-        return cls(
-            name=str(raw["name"]),
-            host=str(raw.get("host", "127.0.0.1")),
-            port=int(raw.get("port", 9100)),
-            token=str(raw.get("token", "")),
-            layers=layers,
-            local=bool(raw.get("local", False)),
-            device=str(raw.get("device", "cpu")),
-            dtype=str(raw.get("dtype", "float32")),
-            standby=bool(raw.get("standby", False)),
-            latency_ms=float(raw.get("latency_ms", 0.0)),
-            model_id=str(raw.get("model_id", "default")),
-            weight=float(raw.get("weight", 1.0)),
-            memory_gb=float(raw.get("memory_gb", 0.0)),
-        )
-
-
-def plan_layers(cfg: Qwen3Config, weights: list[float]) -> list[tuple[int, int]]:
-    """Split every layer into contiguous ranges proportional to ``weights``."""
-    if not weights or any(w <= 0 for w in weights):
-        raise PlanError("weights must be positive")
-    total = sum(weights)
-    ranges, used = [], 0
-    for index, weight in enumerate(weights):
-        if index == len(weights) - 1:
-            end = cfg.layers
-        else:
-            end = used + max(1, int(round(cfg.layers * weight / total)))
-            end = min(end, cfg.layers - (len(weights) - index - 1))
-        ranges.append((used, end))
-        used = end
-    if used != cfg.layers:
-        raise PlanError("planner failed to cover all layers")
-    return ranges
 
 
 class StreamText:
@@ -115,309 +48,6 @@ class StreamText:
 
 def session_id() -> str:
     return uuid.uuid4().hex
-
-
-class Stage:
-    """One contiguous layer range, either in-process or on a remote peer."""
-
-    def __init__(self, spec: NodeSpec, layers: tuple[int, int], cfg: Qwen3Config):
-        self.spec = spec
-        self.layers = layers
-        self.cfg = cfg
-        self.runner: BlockRunner | None = None
-        self.conn: Connection | None = None
-        self.info: dict = {}
-        self.standby_conn: Connection | None = None
-        self.standby_spec: NodeSpec | None = None
-        self.recovered = 0
-        self.last_ms = 0.0
-        self.verified_tokens = 0
-        self.max_verify_diff = 0.0
-        self.mismatches = 0
-        self.quarantined = False
-        self.verify_tolerance = 0.02
-        self.replaced_from: str | None = None
-
-    # -- lifecycle ----------------------------------------------------------
-    def open(self, model_dir) -> None:
-        if self.spec.local:
-            dtype = {"float32": torch.float32, "bfloat16": torch.bfloat16,
-                     "float16": torch.float16}[self.spec.dtype]
-            start, end = self.layers
-            blocks = load_blocks(model_dir, self.cfg, start, end, dtype=dtype,
-                                 device=self.spec.device)
-            self.runner = BlockRunner(self.cfg, blocks, start,
-                                      device=self.spec.device, dtype=dtype)
-            self.info = dict(self.runner.stats(), name=self.spec.name,
-                             transport="in-process")
-            return
-        self.conn = connect(self.spec.host, self.spec.port)
-        self.info = hello(self.conn, self.spec.token)
-        hosted = self.info.get("models", {})
-        if hosted and self.spec.model_id not in hosted:
-            raise PlanError(
-                f"worker {self.spec.name} does not host model {self.spec.model_id!r} "
-                f"(has {sorted(hosted)})")
-        if hosted:
-            remote_layers = tuple(hosted[self.spec.model_id].get("layers", ()))
-        else:
-            remote_layers = tuple(self.info.get("layers", ()))
-        if remote_layers != self.layers:
-            raise PlanError(
-                f"worker {self.spec.name} reports layers {remote_layers}, "
-                f"plan expects {self.layers}"
-            )
-        self.info["transport"] = "tcp"
-
-    def attach_standby(self, spec: NodeSpec, conn: Connection, info: dict) -> None:
-        self.standby_conn = conn
-        self.standby_spec = spec
-        self.info["standby"] = {"name": spec.name, "device": info.get("device"),
-                                "host": spec.host, "port": spec.port}
-
-    # -- execution ----------------------------------------------------------
-    def _remote_forward(self, conn: Connection, token: str, session: str, start: int,
-                        x: torch.Tensor) -> torch.Tensor:
-        # Artificial one-way delay per direction, used to model WAN latency.
-        half = self.spec.latency_ms / 2000.0
-        if half:
-            time.sleep(half)
-        hidden = self.cfg.hidden
-        n = x.shape[0]
-        blob = np.ascontiguousarray(
-            x.detach().to("cpu", torch.float32).numpy(), dtype="<f4"
-        ).tobytes()
-        reply, payload = conn.request(
-            {"op": "forward", "session": session, "start": start, "n": n,
-             "dtype": "f4", "token": token, "hidden": hidden,
-             "model": self.spec.model_id}, blob)
-        if len(payload) != n * hidden * 4:
-            raise RemoteError(
-                f"worker returned {len(payload)} bytes, expected {n * hidden * 4}")
-        self.last_ms = float(reply.get("ms", 0.0))
-        if half:
-            time.sleep(half)
-        array = np.frombuffer(payload, dtype="<f4").reshape(n, hidden)
-        return torch.from_numpy(array.copy())
-
-    def forward(self, session: str, start: int, x: torch.Tensor,
-                mirror: bool = False) -> torch.Tensor:
-        if self.runner is not None:
-            begin = time.perf_counter()
-            out = self.runner.forward(session, start, x)
-            self.last_ms = (time.perf_counter() - begin) * 1000.0
-            # The pipeline speaks CPU float32 activations; local Metal work
-            # happens inside the runner and the result comes back to the host.
-            out = out.to("cpu")
-        else:
-            if self.conn is None:
-                raise ConnectionError(f"stage {self.spec.name} is offline")
-            out = self._remote_forward(self.conn, self.spec.token, session, start, x)
-
-        if mirror and self.standby_conn is not None and self.standby_spec is not None:
-            shadow = self._remote_forward(self.standby_conn, self.standby_spec.token,
-                                          session, start, x)
-            diff = float((shadow - out).abs().max())
-            scale = float(out.abs().max()) + 1e-6
-            relative = diff / scale
-            self.verified_tokens += int(x.shape[0])
-            self.max_verify_diff = max(self.max_verify_diff, relative)
-            if relative > self.verify_tolerance:
-                self.mismatches += 1
-                self.quarantined = True
-                raise VerificationError(
-                    f"{self.spec.name} disagrees with its replica "
-                    f"(relative {relative:.4f} > {self.verify_tolerance})",
-                    self.spec.name)
-        return out
-
-    def reset(self, session: str) -> None:
-        if self.runner is not None:
-            self.runner.reset(session)
-            return
-        if self.conn is None:
-            return
-        self.conn.request({"op": "reset", "session": session, "token": self.spec.token,
-                           "model": self.spec.model_id})
-
-    def truncate(self, session: str, keep: int) -> None:
-        """Roll back a session to `keep` positions (speculation rejected drafts)."""
-        if self.runner is not None:
-            self.runner.truncate(session, keep)
-            return
-        if self.conn is None:
-            return
-        self.conn.request({"op": "truncate", "session": session, "keep": keep,
-                           "token": self.spec.token, "model": self.spec.model_id})
-
-    def worker_stats(self) -> dict:
-        if self.runner is not None:
-            return dict(self.runner.stats(), name=self.spec.name,
-                        transport="in-process", model=self.spec.model_id)
-        if self.conn is None:
-            raise ConnectionError(f"stage {self.spec.name} is offline")
-        reply, _ = self.conn.request({"op": "stats", "session": "-",
-                                      "token": self.spec.token,
-                                      "model": self.spec.model_id})
-        data = reply["stats"]
-        data.setdefault("model", self.spec.model_id)
-        return data
-
-    def alive(self) -> bool:
-        try:
-            self.worker_stats()
-            return True
-        except Exception:  # noqa: BLE001 - liveness probe treats any error as dead
-            return False
-
-    def failover(self) -> bool:
-        """Promote a standby replica holding the same layer range."""
-        if self.conn is not None:
-            self.conn.close()
-        if self.standby_conn is None or self.standby_spec is None:
-            self.conn = None
-            return False
-        self.replaced_from = self.spec.name
-        self.spec = self.standby_spec
-        self.conn = self.standby_conn
-        self.standby_conn = None
-        self.standby_spec = None
-        self.info.pop("standby", None)
-        self.recovered += 1
-        return True
-
-    def close(self) -> None:
-        for conn in (self.conn, self.standby_conn):
-            if conn is not None:
-                conn.close()
-        self.conn = None
-
-    def describe(self) -> dict:
-        return {
-            "name": self.spec.name,
-            "model": self.spec.model_id,
-            "layers": list(self.layers),
-            "layer_count": self.layers[1] - self.layers[0],
-            "device": self.info.get("device", "unknown"),
-            "transport": self.info.get("transport", "tcp"),
-            "host": self.spec.host,
-            "port": self.spec.port,
-            "standby": (None if self.standby_spec is None else
-                        {"name": self.standby_spec.name, "host": self.standby_spec.host,
-                         "port": self.standby_spec.port}),
-            "latency_ms": self.spec.latency_ms,
-            "replaced_from": self.replaced_from,
-            "recoveries": self.recovered,
-        }
-
-
-class Pipeline:
-    def __init__(self, cfg: Qwen3Config, stages: list[Stage]):
-        self.cfg = cfg
-        self.stages = stages
-        # Shadow verification: 0 disables it; >0 mirrors every token through the
-        # standby replica so a dishonest or broken primary is caught immediately.
-        self.verify_every = 0
-
-    @classmethod
-    def from_spec(cls, model_dir: str | Path, nodes: list[NodeSpec]) -> "Pipeline":
-        cfg, _ = load_config(model_dir)
-        primary = sorted([n for n in nodes if not n.standby],
-                         key=lambda node: (node.layers or (1 << 30, 0))[0])
-        if not primary:
-            raise PlanError("no primary nodes")
-        stages, cursor = [], 0
-        for node in primary:
-            if node.layers is None:
-                raise PlanError(f"node {node.name} missing layer assignment")
-            start, end = node.layers
-            if start != cursor:
-                raise PlanError(f"layer gap/overlap at {start} (expected {cursor}) for {node.name}")
-            stages.append(Stage(node, (start, end), cfg))
-            cursor = end
-        if cursor != cfg.layers:
-            raise PlanError(f"plan covers {cursor} of {cfg.layers} layers")
-        models = {node.model_id for node in primary}
-        if len(models) > 1:
-            raise PlanError(f"one pipeline must serve one model, got {sorted(models)}")
-        pipeline = cls(cfg, stages)
-        for stage in stages:
-            stage.open(model_dir)
-        for node in nodes:
-            if not node.standby:
-                continue
-            target = next((s for s in stages if s.layers == node.layers), None)
-            if target is None:
-                raise PlanError(f"standby {node.name} has no matching primary range")
-            conn = connect(node.host, node.port)
-            info = hello(conn, node.token)
-            if tuple(info.get("layers", ())) != node.layers:
-                raise PlanError(f"standby {node.name} reports wrong layers")
-            target.attach_standby(node, conn, info)
-        return pipeline
-
-    def forward(self, session: str, start: int, x: torch.Tensor) -> torch.Tensor:
-        mirror = self.verify_every > 0
-        for stage in self.stages:
-            x = stage.forward(session, start, x, mirror=mirror)
-        return x
-
-    def reset(self, session: str) -> None:
-        for stage in self.stages:
-            try:
-                stage.reset(session)
-            except (RemoteError, ConnectionError, OSError):
-                pass
-
-    def truncate(self, session: str, keep: int) -> None:
-        for stage in self.stages:
-            stage.truncate(session, keep)
-
-    def recover(self, suspect: str | None = None) -> list[str]:
-        """Promote standbys for dead stages and for an explicitly suspect peer.
-
-        Returns "primary->replacement" strings for every peer that was replaced.
-        """
-        replaced = []
-        for stage in self.stages:
-            accused = suspect is not None and stage.spec.name == suspect
-            if not accused and stage.alive():
-                continue
-            name = stage.spec.name
-            if stage.failover():
-                replaced.append(f"{name}->{stage.spec.name}")
-        return replaced
-
-    def healthy(self) -> bool:
-        return all(stage.alive() for stage in self.stages)
-
-    def stats(self) -> list[dict]:
-        out = []
-        for stage in self.stages:
-            try:
-                data = stage.worker_stats()
-            except (RemoteError, ConnectionError, OSError) as exc:
-                data = {"name": stage.spec.name, "error": str(exc)}
-            data["recoveries"] = stage.recovered
-            data["last_ms"] = round(stage.last_ms, 3)
-            data["verified_tokens"] = stage.verified_tokens
-            data["verify_max_rel_diff"] = round(stage.max_verify_diff, 5)
-            data["mismatches"] = stage.mismatches
-            data["quarantined"] = stage.quarantined
-            out.append(data)
-        return out
-
-    def plan(self) -> list[dict]:
-        return [stage.describe() for stage in self.stages]
-
-    def close(self) -> None:
-        for stage in self.stages:
-            stage.close()
-
-    @property
-    def total_layers(self) -> int:
-        return sum(end - start for start, end in (s.layers for s in self.stages))
-
 
 
 class DraftModel:
@@ -519,7 +149,7 @@ class GenerationResult:
 
 
 class Coordinator:
-    def __init__(self, model_dir: str | Path, pipeline: Pipeline, device: str = "cpu",
+    def __init__(self, model_dir: str | Path, pipeline, device: str = "cpu",
                  dtype=torch.float32, draft_layers: int = 0, head_f32: bool = True):
         self.model_dir = str(model_dir)
         self.cfg = pipeline.cfg
@@ -854,16 +484,6 @@ class Coordinator:
         else:
             hidden = x
         try:
-            return self.pipeline.forward(session, start, hidden)
-        except VerificationError as exc:
-            # A peer disagreed with its replica: quarantine that peer, promote the
-            # replica and replay the prefix so both sides agree on a clean KV.
-            replaced = self.pipeline.recover(suspect=exc.stage_name)
-            if not replaced:
-                raise RuntimeError(
-                    f"{exc} and no replica is available to replace the peer") from exc
-            recovered.extend(f"quarantined {name}" for name in replaced)
-            self._rebuild(session, tokens_before)
             return self.pipeline.forward(session, start, hidden)
         except (RemoteError, ConnectionError, OSError, ValueError) as exc:
             replaced = self.pipeline.recover()

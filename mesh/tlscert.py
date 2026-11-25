@@ -27,7 +27,6 @@ def local_names() -> list[str]:
             names.append(f"{hostname.split('.')[0]}.local")
     except OSError:
         pass
-    from .link import lan_addresses
 
     names.extend(lan_addresses())
     seen, ordered = set(), []
@@ -72,3 +71,29 @@ def wrap_server(server, cert: Path, key: Path) -> None:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certfile=str(cert), keyfile=str(key))
     server.socket = context.wrap_socket(server.socket, server_side=True)
+
+
+def lan_addresses() -> list[str]:
+    """IPv4 addresses this machine has on its local network, best first."""
+    found: list[str] = []
+    # The routing trick: connect a UDP socket (no packets sent) and read the
+    # local address the OS chose. This is the interface that reaches the LAN.
+    for probe in ("10.255.255.255", "192.168.255.255", "8.8.8.8"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect((probe, 1))
+                address = sock.getsockname()[0]
+        except OSError:
+            continue
+        if address and not address.startswith("127.") and address not in found:
+            found.append(address)
+    if found:
+        return found
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            address = info[4][0]
+            if not address.startswith("127.") and address not in found:
+                found.append(address)
+    except OSError:
+        pass
+    return found

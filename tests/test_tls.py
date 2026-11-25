@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mesh.link import build_link, https_open
 from mesh.tlscert import ensure_cert, local_names
 
 
@@ -38,12 +37,6 @@ class TlsTests(unittest.TestCase):
             self.assertFalse(created_again)
             self.assertEqual(first.stat().st_mtime_ns, stamp)
 
-    def test_link_uses_https_when_asked(self):
-        self.assertEqual(build_link("10.0.0.5", 8765, "/diag", "https"),
-                         "https://10.0.0.5:8765/diag")
-
-    def test_plain_port_is_not_tls(self):
-        self.assertFalse(https_open("127.0.0.1", 9, timeout=0.3))
 
 
 if __name__ == "__main__":

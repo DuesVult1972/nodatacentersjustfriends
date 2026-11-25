@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import public
-from .link import lan_addresses
+from .tlscert import lan_addresses
 from .wsproto import WSSocket, handshake
 
 
