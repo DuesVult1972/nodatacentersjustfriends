@@ -3247,6 +3247,12 @@ export async function exportSavedSlices(say) {
       n++; mb += (await fh.getFile()).size / 1e6;
       say(`saved ${n}/${keys.length} layer files to the folder (${mb.toFixed(0)} MB)`, 'muted');
     }
+    // the device's id travels with its layers: the same machine on the home address and on the
+    // website stays ONE device with one set of limits (11-24: two ids, 45 vs 42 layers)
+    try {
+      const id = localStorage.getItem('qm_dev');
+      if (id) { const w = await (await dir.getFileHandle('device_id.txt', { create: true })).createWritable(); await w.write(id); await w.close(); }
+    } catch (e) {}
     say(`done: ${n} layer files (${(mb / 1000).toFixed(1)} GB) saved. Open the other address and load them from this folder.`, 'ok');
   } catch (e) { if (e && e.name !== 'AbortError') say('could not save layers: ' + e.message, 'bad'); }
 }
@@ -3267,6 +3273,10 @@ export async function importSavedSlices(say) {
       say(`loaded ${n} layer files (${mb.toFixed(0)} MB)`, 'muted');
     }
     try { localStorage.setItem('qm_used', JSON.stringify(used)); } catch (e) {}
+    try {                                   // same machine: take the device id it had over there
+      const id = (await (await (await dir.getFileHandle('device_id.txt')).getFile()).text()).trim();
+      if (/^[a-z0-9]{6,20}$/.test(id) && localStorage.getItem('qm_dev') !== id) { localStorage.setItem('qm_dev', id); say('this computer keeps its device id from the other address', 'muted'); }
+    } catch (e) {}
     say(n ? `done: ${n} layer files (${(mb / 1000).toFixed(1)} GB) loaded. Tap Contribute (or reload) and the host will use them.`
           : 'no saved layer files in that folder', n ? 'ok' : 'bad');
   } catch (e) { if (e && e.name !== 'AbortError') say('could not load layers: ' + e.message, 'bad'); }
