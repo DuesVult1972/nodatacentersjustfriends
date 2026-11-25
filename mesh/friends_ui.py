@@ -94,6 +94,27 @@ nav.tabs button:active, .btn:active { transform: translate(3px, 3px); box-shadow
 .note { font-size: 13px; color: var(--muted); }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .view[hidden] { display: none !important; }
+.menu-btn { background: none; border: 0; padding: 8px 6px; margin-right: 6px; cursor: pointer; display: inline-flex; flex-direction: column; gap: 4px; }
+.menu-btn i { display: block; width: 22px; height: 3px; border-radius: 2px; background: var(--ink); }
+#drawer { position: fixed; top: 0; left: 0; bottom: 0; width: min(320px, 86vw); z-index: 30; background: var(--bg);
+  border-right: var(--bw) solid var(--ink); padding: 14px 12px calc(14px + env(safe-area-inset-bottom)); overflow-y: auto;
+  transform: translateX(-105%); transition: transform .2s ease-out; box-shadow: var(--pop); }
+body.drawer-open #drawer { transform: none; }
+#drawer-back { position: fixed; inset: 0; z-index: 29; background: rgba(0,0,0,.25); opacity: 0; transition: opacity .2s; }
+body.drawer-open #drawer-back { opacity: 1; }
+#drawer .dhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 18px; }
+#drawer .x { background: none; border: 0; font-size: 26px; cursor: pointer; line-height: 1; }
+#drawer .row { gap: 8px; margin-bottom: 8px; }
+#drawer .dsec { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 4px 6px; }
+#drawer .ditem { display: flex; justify-content: space-between; gap: 8px; width: 100%; text-align: left; background: none; border: 0;
+  border-radius: 10px; padding: 9px 10px; font: inherit; color: inherit; cursor: pointer; overflow: hidden; }
+#drawer .ditem:hover, #drawer .ditem.on { background: rgba(0,0,0,.07); }
+#drawer .ditem.proj { font-weight: 700; }
+#drawer .ditem.sub { padding-left: 26px; font-size: 14px; }
+#drawer .ditem .when { font-size: 12px; color: var(--muted); flex: none; }
+/* the chat box belongs to Home and the chat; elsewhere it only covered the bottom of the list */
+body[data-view="chats"] footer.composer, body[data-view="map"] footer.composer,
+body[data-view="gear"] footer.composer, body[data-view="welcome"] footer.composer { display: none; }
 .view { padding-bottom: 40px; }
 .view.enter { animation: enter .26s ease-out; }
 @keyframes enter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
@@ -104,6 +125,7 @@ nav.tabs button:active, .btn:active { transform: translate(3px, 3px); box-shadow
   .mark { font-size: 15px; }
   footer.composer { bottom: 62px !important; }
   .view { padding-bottom: 90px; }
+  body[data-view="home"] .view, body[data-view="chat"] .view { padding-bottom: 220px; }   /* clear of chat box + tabs */
   #clippy { bottom: 178px !important; right: 6px; }
   #clippy:not(.talking) { display: none !important; }   /* phones: Scout pops up only to say something */
   #thread { padding-bottom: 280px; }
@@ -440,7 +462,7 @@ function standbyCheck() {
   if (!WK.started || isOnline() || !ST || !ST.me || !ST.me.eligible) return;
   const mine = (ST.gear || []).find((g) => g.this);
   if (!mine || mine.state !== 'standby') return;
-  WK.standby = true; WK.cls = ''; WK.phase = 'online'; WK.pct = 100;
+  WK.standby = true; WK.cls = ''; WK.phase = 'online'; WK.pct = 100; WK.reconnecting = 0;
   WK.now = 'On standby: the crew has what it needs right now, and this device steps in when it’s needed.';
   if (!WK.cheered) { WK.cheered = true; if (!WK.quiet) { if (VIEW === 'welcome') paintWelcome(); cheer(); } afterOnline(); }
   paintStrip(); paintPulse();
@@ -575,6 +597,7 @@ function route() {
   if (h.startsWith('chat/')) { const c = DB.chats[h.slice(5)]; if (c) { CUR = c; h = 'chat'; } else h = 'home'; }
   if (!['welcome', 'home', 'chats', 'chat', 'map', 'gear'].includes(h)) h = 'home';
   const changed = VIEW !== h; VIEW = h;
+  document.body.dataset.view = h; closeDrawer();
   // a tip belongs to the screen it was said on: clear it when the screen changes
   if (changed || (h === 'chat' && innerWidth < 1200)) { $('#clip-b').hidden = true; $('#clippy').classList.remove('talking'); clearTimeout(clip.h); }
   for (const v of document.querySelectorAll('main.view')) {
@@ -719,6 +742,45 @@ function undoDelete() {
 window.undoDelete = undoDelete;
 function startNewProject() { EDIT = { kind: 'new-proj' }; paintChats(); }
 window.startNewProject = startNewProject;
+// ---- sidebar (Butch 11-24: projects + older chats in a side menu like ChatGPT; on phones the
+// chat box covered the list) ----
+function paintDrawer() {
+  const box = $('#drawerbox'); if (!box) return;
+  box.innerHTML = '';
+  const projs = Object.values(DB.projects).sort((a, b) => b.created - a.created);
+  if (projs.length) {
+    el('div', 'dsec', box, 'Projects');
+    for (const p of projs) {
+      const b = el('button', 'ditem proj', box, '📁 ' + p.name); b.type = 'button';
+      b.onclick = () => { OPENPROJ = p.id; go('chats'); };
+      for (const c of chatsSorted(p.id).slice(0, 4)) {
+        const cb = el('button', 'ditem sub' + (CUR && CUR.id === c.id ? ' on' : ''), box, c.title || 'New chat'); cb.type = 'button';
+        cb.onclick = () => go('chat/' + c.id);
+      }
+    }
+  }
+  const loose = chatsSorted().filter((c) => !c.project);
+  el('div', 'dsec', box, loose.length ? 'Chats' : 'No chats yet');
+  for (const c of loose.slice(0, 60)) {
+    const b = el('button', 'ditem' + (CUR && CUR.id === c.id ? ' on' : ''), box, c.title || 'New chat'); b.type = 'button';
+    el('span', 'when', b, ago(c.updated));
+    b.onclick = () => go('chat/' + c.id);
+  }
+}
+function openDrawer() {
+  paintDrawer();
+  $('#drawer').hidden = false; $('#drawer-back').hidden = false;
+  requestAnimationFrame(() => document.body.classList.add('drawer-open'));
+  $('#menu-btn').setAttribute('aria-expanded', 'true');
+}
+function closeDrawer() {
+  const d = $('#drawer'); if (!d || d.hidden) return;
+  document.body.classList.remove('drawer-open');
+  $('#menu-btn').setAttribute('aria-expanded', 'false');
+  setTimeout(() => { if (!document.body.classList.contains('drawer-open')) { d.hidden = true; $('#drawer-back').hidden = true; } }, 220);
+}
+window.openDrawer = openDrawer; window.closeDrawer = closeDrawer;
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
 function paintChats() {
   const box = $('#chatsbox'); if (!box || VIEW !== 'chats') return;
   box.innerHTML = '';
@@ -1430,6 +1492,20 @@ function say(s) {
   }
   if ((m = plain.match(/^Scout can run on this device \(([^,]+), about (\d+) ms per word\)/))) WK.scoutLocal = { ok: true, model: m[1], ms: +m[2] };
   else if ((m = plain.match(/^Scout will use the network: (.*)$/))) WK.scoutLocal = { ok: false, why: m[1] };
+  // A device that was already in (online or standby) and briefly reconnects stays quiet: no
+  // "connecting…" strip unless it is still out after 20 s (Butch 11-24: the phone flashed it every
+  // few seconds while working fine). The setup steps it re-runs on rejoin stay silent too.
+  if (WK.cheered && /^(connecting as|connected to coordinator|host gone|lost touch)/.test(plain)) {
+    WK.reconnecting = WK.reconnecting || Date.now();
+    clearTimeout(WK.reconnectT);
+    WK.reconnectT = setTimeout(() => {
+      if (WK.reconnecting && !isOnline()) { WK.now = 'Lost touch with the network. Reconnecting by itself; keep this tab open.'; paintStrip(); paintPulse(); }
+      WK.reconnecting = 0;
+    }, 20000);
+    return;
+  }
+  if (WK.cheered && WK.reconnecting && Date.now() - WK.reconnecting < 20000 &&
+      /^(measuring this device|this looks like|memory test|layers: |using saved layers|checking saved layers)/.test(plain)) return;
   if (plain.startsWith('connecting as')) wstep('connect');
   else if (plain === 'connected to coordinator') wstep('connect');
   else if (plain.startsWith('measuring this device')) wstep('speed');
@@ -1821,6 +1897,7 @@ APP_PAGE = (r"""<!doctype html>
 <link rel="icon" type="image/png" sizes="32x32" href="/static/fox/icon-32.png"><link rel="apple-touch-icon" href="/static/fox/icon-180.png"><meta property="og:type" content="website"><meta property="og:site_name" content="No Data Centers, Just Friends"><meta property="og:title" content="No Data Centers, Just Friends"><meta property="og:description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><meta property="og:image" content="https://nodatacentersjustfriends.com/static/fox/share.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><title>No Data Centers, Just Friends</title><style>""" + CSS + r"""</style><script src="/static/marked.js"></script></head>
 <body>
 <header class="top"><div class="demo" style="display:none">DEMO DATA — devices, regions, answers and counts on this page are made up</div><div class="wrap">
+  <button class="menu-btn" id="menu-btn" onclick="openDrawer()" aria-label="Chats and projects" aria-controls="drawer" aria-expanded="false"><i></i><i></i><i></i></button>
   <button class="mark" id="home-btn" onclick="go('home')" aria-label="Home">No Data Centers,<br><b>Just Friends</b></button>
   <button class="why-btn" id="why-btn" onclick="toggleWhy()" aria-expanded="false" aria-controls="why-pop">why?</button>
   <div class="spacer"></div>
@@ -1844,6 +1921,10 @@ APP_PAGE = (r"""<!doctype html>
     <li><b>Nobody owns it.</b> Any device can help, and the network finds the fastest friends nearby.</li>
     <li><b>Why the wait sometimes:</b> big jobs take turns on friends’ devices. While you wait, Scout helps you shape a better question.</li>
   </ul></div>
+<div id="drawer-back" hidden onclick="closeDrawer()"></div>
+<aside id="drawer" aria-label="Chats and projects" hidden><div class="dhead"><b>Your chats</b><button class="x" onclick="closeDrawer()" aria-label="Close">×</button></div>
+  <div class="row"><button class="btn small" onclick="go('chat/' + newChat().id)">+ New chat</button><button class="btn alt small" onclick="go('chats'); setTimeout(() => startNewProject(), 50)">+ New project</button></div>
+  <div id="drawerbox"></div></aside>
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="undo" role="status" aria-live="polite" hidden><span></span><button type="button" onclick="undoDelete()">Undo</button></div>
 <main class="view wrap" id="v-welcome" hidden><div id="welcomebox"></div></main>
