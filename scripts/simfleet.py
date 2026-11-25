@@ -410,7 +410,7 @@ def s_lying_device(ref):
     try:
         r.sim("a", probe={"ms_per_layer": 10, "kind": "ios"})
         r.sim("b", probe={"ms_per_layer": 10, "kind": "ios"})
-        r.sim("liar", probe={"ms_per_layer": 10, "kind": "ios"}, corrupt=True)
+        r.sim("liar", probe={"ms_per_layer": 8, "kind": "ios"}, corrupt=True)   # fastest: always seated
         bad = r.wait("device_failed_math", timeout=180)
         assert bad["name"] == "liar", f"the wrong device failed: {bad}"
         honest = [e for e in r.events() if e.get("event") == "math_check" and e.get("ok")]
