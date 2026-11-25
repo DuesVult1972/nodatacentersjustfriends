@@ -102,3 +102,32 @@ class ScoutPoolTest(unittest.TestCase):
         self.assertIsNone(plan_scout(devs, 28, crew_ok=lambda taken: False))
         p = plan_scout(devs, 28, crew_ok=lambda taken: "a" not in taken)                    # crew needs "a"
         self.assertEqual(p["names"], ["b"])
+
+
+class WeakDevicesTest(unittest.TestCase):
+    """Decision #180: only devices that hold a real share and keep up carry layers."""
+
+    def test_small_and_slow_devices_carry_nothing(self):
+        from mesh.planner import Device, carries_layers, min_layers
+        self.assertEqual(min_layers(28), 2)            # 5% of 28, rounded up
+        self.assertEqual(min_layers(94), 5)            # the 235B: 5 of 94 layers at least
+        why = carries_layers([Device("pc", 1.7, 48), Device("phone", 33, 1),
+                              Device("cpu-laptop", 60, 10), Device("ipad", 9, 6)], 48)
+        self.assertEqual(why["pc"], "")
+        self.assertEqual(why["ipad"], "")             # 9 ms is within 8x of 1.7 ms
+        self.assertIn("minimum", why["phone"])
+        self.assertIn("fastest", why["cpu-laptop"])
+
+    def test_a_pool_of_only_weak_devices_has_no_speed_cut(self):
+        from mesh.planner import Device, carries_layers
+        why = carries_layers([Device("a", 40, 4), Device("b", 50, 4)], 28)
+        self.assertEqual(why, {"a": "", "b": ""})
+
+
+class MinSliceTest(unittest.TestCase):
+    def test_no_slice_under_the_minimum(self):
+        from mesh.planner import Device, plan_latency, plan_throughput
+        devs = [Device("a", 10, 25), Device("b", 10, 25)]
+        for plan in (plan_latency(devs, 28, 2.0, 25, min_slice=2),
+                     plan_throughput(devs, 28, 2.0, 25, head_ms=5, min_slice=2)):
+            self.assertTrue(all(k == 0 or k >= 2 for k in plan["layers"].values()), plan)

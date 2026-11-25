@@ -55,6 +55,7 @@ class LoadFailed(Exception):
 # Learned per-device memory limits
 
 CRASH_TTL = 24 * 3600   # a crash lowers the limit for a day, then it is retried
+LOAD_SETTLE_S = 60.0    # a device that dies this soon after loading failed that load
 
 
 class DeviceLimits:
@@ -177,6 +178,24 @@ class DeviceLimits:
             return True
         return False
 
+    def died_after_load(self, dev: str, model: str, layers: int) -> bool:
+        """The page died within LOAD_SETTLE_S of finishing a load of `layers`. Counted apart
+        from `fails` (a successful load clears those, and this device loads fine every time
+        before it dies). Twice within a day = a crash at that size. Returns True then."""
+        if not dev or layers <= 0:
+            return False
+        now = time.time()
+        with self._lock:
+            settle = self._entry(dev, model).setdefault("settle_fails", {})
+            count, t = settle.get(str(layers), [0, 0])
+            count = 1 if now - t >= CRASH_TTL else count + 1
+            settle[str(layers)] = [count, now]
+            self._save()
+        if count >= 2:
+            self.crashed(dev, model, layers)
+            return True
+        return False
+
     def crashed(self, dev: str, model: str, layers: int, precise: bool = False) -> None:
         """`layers` failed (the page was killed or stopped while holding that many).
         precise: the device said exactly which layer, so layers - 1 is proven.
@@ -281,6 +300,8 @@ def _peer_class():
             self.joined = time.time()
 
         def _lost(self, why: str) -> None:
+            if not getattr(self, "lost_why", None):
+                self.lost_why = why
             super()._lost(why)
             self.gone.set()
 
@@ -320,9 +341,22 @@ class FleetPipelineMixin:
         return []
 
     def check_alive(self, timeout: float = 5.0) -> None:
-        if any(peer is None or not peer.alive for peer in self.fleet.seats):
-            self.recover()
-        super().check_alive(timeout)
+        """Before a prompt: every seat answers, or the prompt waits for its seat to
+        fill (rule 8 of docs/DEVICE_RULES.md). 11-25 gap 1: a device that dropped
+        between the seat check and its stats call ("X is reconnecting") failed the
+        answer instead of waiting."""
+        for attempt in range(3):
+            if any(peer is None or not peer.alive for peer in self.fleet.seats):
+                self.recover()
+            try:
+                return super().check_alive(timeout)
+            except (ConnectionError, OSError, RuntimeError, TimeoutError) as exc:
+                if attempt == 2:
+                    raise
+                log("check_alive_retry", error=str(exc)[:160],
+                    note="a device dropped just before the answer: waiting for its seat")
+                with self.fleet.cond:
+                    self.fleet.cond.wait(0.5)    # let the drop reach the seat list
 
 
 class ScoutStage:
@@ -434,6 +468,7 @@ class Fleet:
                           "layer_bytes": int(_layer_params(lcfg) * (0.5 + 4 / 64)) + 4 * (
                               lcfg.heads * lcfg.head_dim * 2 + lcfg.hidden * 2
                               + lcfg.kv_heads * lcfg.head_dim * 2 + lcfg.intermediate * 2)}
+        self._no_layers: dict[str, str] = {}     # device name -> why it carries no layers (#180)
         self.scout_seats: list = []
         self.scout_names: list[str] = []
         self.scout_ranges: list[tuple[int, int]] = []
@@ -499,6 +534,20 @@ class Fleet:
             note="this device gets fewer layers from now on")
 
     def _on_lost(self, peer) -> None:
+        # 11-25 (DEVICE_RULES rule 6): a page killed right after its load finished, or by
+        # its first work, leaves no crash marker (the load completed), so the host kept
+        # handing it the same slice and an answer failed every time it died ("tonight").
+        # Dying within LOAD_SETTLE_S of a load counts as a failed load of that size; twice
+        # = a learned limit, like any other failed load.
+        loaded = getattr(peer, "loaded", None)
+        at = getattr(peer, "loaded_at", 0.0)
+        alive_elsewhere = "reconnected" in (getattr(peer, "lost_why", "") or "")   # the page is fine
+        if loaded and at and not alive_elsewhere and time.time() - at < LOAD_SETTLE_S:
+            layers = loaded[2] - loaded[1]
+            learned = self.limits.died_after_load(peer.dev, loaded[0], layers)
+            log("device_died_after_load", name=peer.name, layers=layers,
+                seconds=round(time.time() - at, 1), learned=learned,
+                note="fewer layers from now on" if learned else "once is noted; twice is a limit")
         with self.cond:
             if self.peers.get(peer.name) is peer:
                 del self.peers[peer.name]
@@ -586,6 +635,16 @@ class Fleet:
         return self.limits.cap(peer.dev, self.model_id, budget_layers, m.get("kind"),
                                use_kind=use_kind)
 
+    def _may_carry(self, peer) -> bool:
+        """Decision #180 against the devices serving now (a standby taking a seat)."""
+        from .planner import Device, carries_layers
+
+        pool = [p for p in self.seats if p is not None and p.alive] + [peer]
+        devs = [Device(p.name, self.measured[self._key(p)]["ms_per_layer"], self._max_layers(p),
+                       self.measured[self._key(p)]["round_trip_ms"])
+                for p in pool if self._key(p) in self.measured]
+        return not carries_layers(devs, self.cfg.layers).get(peer.name, "")
+
     def _mac_info(self):
         if self._mac_cache is None:
             import torch
@@ -657,11 +716,26 @@ class Fleet:
         from .planner import (Device, PlanError, plan_latency, plan_throughput,
                               ranges_from_plan)
 
+        from .planner import carries_layers, min_layers
+
         mac_ms, mac_cap, _ = self._mac_info()
         def devices_for(use_kind):
-            return [Device(p.name, self.measured[self._key(p)]["ms_per_layer"],
+            devs = [Device(p.name, self.measured[self._key(p)]["ms_per_layer"],
                            self._max_layers(p, use_kind),
                            self.measured[self._key(p)]["round_trip_ms"]) for p in peers]
+            # Decision #180: a device under the minimum share, or far slower than the
+            # fastest, never carries layers (it stays connected for seeding/checking)
+            why = carries_layers(devs, self.cfg.layers)
+            for d in devs:
+                if why[d.name]:
+                    if not quiet and self._no_layers.get(d.name) != why[d.name]:
+                        log("device_no_layers", name=d.name, why=why[d.name],
+                            note="stays connected; weak devices seed and check, not compute")
+                    self._no_layers[d.name] = why[d.name]
+                    d.max_layers = 0
+                else:
+                    self._no_layers.pop(d.name, None)
+            return devs
 
         # Never plan a device above what a same-kind sibling crashed at: that
         # risks a second crash, and two in a row needs a person to reload the
@@ -670,13 +744,18 @@ class Fleet:
         try:
             if self.objective == "throughput":
                 plan = plan_throughput(devices, self.cfg.layers, mac_ms, mac_cap,
-                                       head_ms=float(os.environ.get("NODATACENTERSJUSTFRIENDS_HEAD_MS", "5")))
+                                       head_ms=float(os.environ.get("NODATACENTERSJUSTFRIENDS_HEAD_MS", "5")),
+                                       min_slice=min_layers(self.cfg.layers))
             else:
-                plan = plan_latency(devices, self.cfg.layers, mac_ms, mac_cap)
+                plan = plan_latency(devices, self.cfg.layers, mac_ms, mac_cap,
+                                    min_slice=min_layers(self.cfg.layers))
         except PlanError as exc:
             held = sum(min(d.max_layers, self.cfg.layers) for d in devices) + mac_cap
+            skipped = sum(1 for d in devices if d.name in self._no_layers)
             raise PlanWaiting(f"{exc}; short by {self.cfg.layers - held} layer(s): "
-                              f"add a device") from exc
+                              f"add a strong device"
+                              + (f" ({skipped} connected device(s) are too small or slow to "
+                                 f"carry layers)" if skipped else "")) from exc
         names, ranges, local_start = ranges_from_plan(plan, [d.name for d in devices])
         have = {}
         for p in peers:
@@ -715,6 +794,8 @@ class Fleet:
             header.update(shard_model=Path(self.light["path"]).name, pool="scout")
         reply, _ = peer._call(header, timeout=3600, idle=self.load_idle)
         setattr(peer, attr, (model_id, start, end))
+        if not scout:
+            peer.loaded_at = time.time()      # a death soon after this counts against the load
         # the page can take several conversations' rows in one frame (11-25 batching)
         setattr(peer, "multi_scout" if scout else "multi", bool(reply.get("multi")))
         peer.have.add(f"{model_id}:{start}-{end}")
@@ -853,6 +934,12 @@ class Fleet:
             self.status = "loading this Mac's layers"
             self._build_local(local_start)
             stages = [by_name[n] for n in names]
+            # 11-25: a device that died after its load but before this point was published
+            # into the chain; its seat never started the grace clock, so the host never
+            # re-planned and every answer waited on a dead seat. Re-plan now instead.
+            dead = [p.name for p in stages if not p.alive]
+            if dead:
+                raise LoadFailed(dead)
             for peer, span in zip(stages, ranges):
                 peer.layers = span
             with self.cond:
@@ -985,6 +1072,8 @@ class Fleet:
                 self.cond.wait(1.0)
                 vacant = [i for i, p in enumerate(self.seats)
                           if (p is None or not p.alive) and i not in self.filling]
+                for i in vacant:                     # a seat that died unseen starts its clock now
+                    self.vacant_since.setdefault(i, time.time())
                 busy_now = {id(p) for p in self.seats if p is not None}
                 fresh = [p for p in self.peers.values() if p.alive and id(p) not in busy_now
                          and self._key(p) not in self.measured and p.name not in self._probing]
@@ -1002,14 +1091,15 @@ class Fleet:
             for i in vacant:
                 start, end = self.ranges[i]
                 need = end - start
-                same = [p for p in spare if p.dev and p.dev == self.seat_devs[i]]
+                same = [p for p in spare if p.dev and p.dev == self.seat_devs[i]
+                        and (self._key(p) not in self.measured or self._max_layers(p) >= need)]
                 pick = same[0] if same else None
                 waited = time.time() - self.vacant_since.get(i, time.time())
                 if pick is None and waited >= min(5.0, self.grace):
                     # another device that can hold these layers (prefer the fastest)
                     self._measure(spare)
                     fits = [p for p in spare if p.alive and self._key(p) in self.measured
-                            and self._max_layers(p) >= need]
+                            and self._max_layers(p) >= need and self._may_carry(p)]
                     fits.sort(key=lambda p: self.measured[self._key(p)]["ms_per_layer"])
                     pick = fits[0] if fits else None
                 if pick is not None:
@@ -1065,6 +1155,7 @@ class Fleet:
                                 "pool": ("crew+scout" if i is not None and j is not None else
                                          "crew" if i is not None else "scout" if j is not None else None),
                                 "state": "serving" if (i is not None or j is not None) else "standby",
+                                "no_layers": self._no_layers.get(p.name) or None,   # #180: why it carries none
                                 "ms_per_layer": m.get("ms_per_layer"),
                                 "round_trip_ms": m.get("round_trip_ms"),
                                 "model": (m.get("ident") or {}).get("label"),

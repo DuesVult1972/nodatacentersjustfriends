@@ -73,6 +73,12 @@ globalThis.WebSocket = class SimSocket extends RealWS {
   // a connection that silently stops delivering (half-open): the page's
   // handler never sees another frame and no error ever fires
   set onmessage(fn) { super.onmessage = (ev) => { if (!deaf) fn(ev); }; }
+  // 11-25: listeners added with addEventListener (the page's watchdog uses one)
+  // must go deaf too, or the watchdog keeps hearing frames and never fires
+  addEventListener(type, fn, opts) {
+    if (type !== 'message') return super.addEventListener(type, fn, opts);
+    return super.addEventListener(type, (ev) => { if (!deaf) fn(ev); }, opts);
+  }
   get onmessage() { return super.onmessage; }
   send(data) {
     try {

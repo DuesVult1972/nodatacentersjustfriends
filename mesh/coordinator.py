@@ -149,6 +149,8 @@ class GenerationResult:
 
 
 class Coordinator:
+    MAX_RECOVERIES = 3
+
     def __init__(self, model_dir: str | Path, pipeline, device: str = "cpu",
                  dtype=torch.float32, draft_layers: int = 0, head_f32: bool = True):
         self.model_dir = str(model_dir)
@@ -483,18 +485,31 @@ class Coordinator:
                 hidden = self.embed.index_select(0, index).to(self.dtype)
         else:
             hidden = x
+        lost = (RemoteError, ConnectionError, OSError, ValueError)
         try:
             return self.pipeline.forward(session, start, hidden)
-        except (RemoteError, ConnectionError, OSError, ValueError) as exc:
+        except lost as first:
+            exc = first
+        # 11-25 gap 1 (DEVICE_RULES rule 8): the device that came back can drop again
+        # during the replay, and a drop can reach the seat list a moment after the
+        # error. Wait and replay up to MAX_RECOVERIES times before failing the answer.
+        for attempt in range(self.MAX_RECOVERIES):
             replaced = self.pipeline.recover()
+            if not replaced:
+                time.sleep(0.5)                       # let the drop reach the seat list
+                replaced = self.pipeline.recover()
             if not replaced:
                 raise RuntimeError(
                     f"worker lost and no standby replica available: {exc}") from exc
             recovered.extend(replaced)
-            # KV state on the surviving/replacement peers is gone: rebuild the
-            # whole prefix through the new pipeline before retrying this step.
-            self._rebuild(session, tokens_before)
-            return self.pipeline.forward(session, start, hidden)
+            try:
+                # KV state on the surviving/replacement peers is gone: rebuild the
+                # whole prefix through the new pipeline before retrying this step.
+                self._rebuild(session, tokens_before)
+                return self.pipeline.forward(session, start, hidden)
+            except lost as again:
+                exc = again
+        raise RuntimeError(f"a device kept dropping ({self.MAX_RECOVERIES} recoveries): {exc}") from exc
 
     def _rebuild(self, session: str, prefix: list[int], chunk: int = 64) -> None:
         self.pipeline.reset(session)

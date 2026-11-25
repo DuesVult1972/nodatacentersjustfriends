@@ -139,13 +139,15 @@ class Run:
                 raise AssertionError(f"answer differs for {p!r}:\n  got {got!r}\n  ref {ref[p]!r}")
 
     def stop(self) -> None:
-        for name in list(self.sims):
-            self.kill_sim(name)
+        # host first: devices killed by the test's own shutdown must not be learned
+        # as devices that died after loading (11-25: it wrote strikes into limits.json)
         self.host.send_signal(signal.SIGINT)
         try:
             self.host.wait(10)
         except subprocess.TimeoutExpired:
             self.host.kill()
+        for name in list(self.sims):
+            self.kill_sim(name)
         subprocess.run(["pkill", "-f", f"simdevice.mjs {HOST}"], check=False)
         # simulated devices' saved slices: hundreds of MB per scenario; keep the
         # logs and the device ids/limits, drop the slices
@@ -299,44 +301,57 @@ def s_waits_for_more(ref):
         r.stop()
 
 
+WEAK = ("iphone-old", "iphone-old2", "ipad")     # 1-layer devices: under the minimum share
+
+
+def _tonight_devices(r, drop=True):
+    for n in ("iphone", "iphone-2", "iphone-3"):
+        r.sim(n, probe={"ms_per_layer": 14, "kind": "ios"}, mem_layers=2)
+    r.sim("iphone-old", probe={"ms_per_layer": 33, "kind": "ios-webgl"}, mem_layers=1,
+          **({"drop_load": 2} if drop else {}))              # its screen slept once
+    r.sim("iphone-old2", probe={"ms_per_layer": 38, "kind": "ios-webgl"}, mem_layers=1)
+    r.sim("ipad", probe={"ms_per_layer": 52, "kind": "ios-webgl"}, mem_layers=1)
+    r.sim("mac", ua="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1",
+          probe={"ms_per_layer": 50, "kind": "desktop-webgl"}, mem_layers=3)
+
+
+def _chain_names(r) -> set:
+    last = [e for e in r.events() if e.get("event") == "chat_ready"][-1]
+    return {s["name"] for s in last["stages"]}
+
+
 def s_tonight(ref):
     """Replay of 2026-11-16's 8B evening: 7 devices like Butch's, every memory
-    limit unknown at the start; must reach a working chain with no help."""
+    limit unknown at the start. Decision #180: the three 1-layer devices end up
+    carrying nothing (they stay connected); the chain is the rest; no help needed."""
     # 0.6B stand-ins for the real limits: WebGPU iPhones die above 2 layers,
     # WebGL ones above 1, the Mac mini above 3 (Intel graphics memory). The host
-    # starts with default budgets (25 layers) and must learn all of it.
+    # starts with default budgets (25 layers) and must learn all of it. 3 x 2 + 3
+    # + the host's 19 = 28: the strong devices alone hold the model.
     r = Run("tonight", workers=6, mac_max=19, grace=8)
     try:
-        for n in ("iphone", "iphone-2", "iphone-3"):
-            r.sim(n, probe={"ms_per_layer": 14, "kind": "ios"}, mem_layers=2)
-        r.sim("iphone-old", probe={"ms_per_layer": 33, "kind": "ios-webgl"}, mem_layers=1,
-              drop_load=2)                                   # its screen slept once
-        r.sim("iphone-old2", probe={"ms_per_layer": 38, "kind": "ios-webgl"}, mem_layers=1)
-        r.sim("ipad", probe={"ms_per_layer": 52, "kind": "ios-webgl"}, mem_layers=1)
-        r.sim("mac", ua="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1",
-              probe={"ms_per_layer": 50, "kind": "desktop-webgl"}, mem_layers=3)
+        _tonight_devices(r)
         begin = time.time()
         r.wait("chat_ready", timeout=420)
         crashes = r.count("device_crashed_loading")
         print(f"    working chain after {time.time() - begin:.0f} s, {crashes} crash report(s), "
               f"{r.count('plan')} plan(s)")
         r.check_answers(ref)
+        chain = _chain_names(r)
+        assert not chain & set(WEAK), f"weak devices carry layers: {sorted(chain & set(WEAK))}"
+        print(f"    chain: {sorted(chain)}; no layers: {sorted({e['name'] for e in r.events() if e.get('event') == 'device_no_layers'})}")
     finally:
         r.stop()
     r2 = Run("tonight", workers=6, mac_max=19, grace=8, limits=r.limits)
     try:
-        for n in ("iphone", "iphone-2", "iphone-3"):
-            r2.sim(n, probe={"ms_per_layer": 14, "kind": "ios"}, mem_layers=2)
-        r2.sim("iphone-old", probe={"ms_per_layer": 33, "kind": "ios-webgl"}, mem_layers=1)
-        r2.sim("iphone-old2", probe={"ms_per_layer": 38, "kind": "ios-webgl"}, mem_layers=1)
-        r2.sim("ipad", probe={"ms_per_layer": 52, "kind": "ios-webgl"}, mem_layers=1)
-        r2.sim("mac", ua="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1",
-               probe={"ms_per_layer": 50, "kind": "desktop-webgl"}, mem_layers=3)
+        _tonight_devices(r2, drop=False)
         begin = time.time()
         r2.wait("chat_ready", timeout=240)
         print(f"    next evening: working chain after {time.time() - begin:.0f} s, "
               f"{r2.count('device_crashed_loading')} crash(es)")
         assert r2.count("device_crashed_loading") == 0, "crashed again on the next evening"
+        assert not _chain_names(r2) & set(WEAK), "weak devices carry layers on the next evening"
+        r2.check_answers(ref)
     finally:
         r2.stop()
 

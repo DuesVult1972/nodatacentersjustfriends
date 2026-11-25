@@ -35,8 +35,44 @@ class PlanError(ValueError):
     pass
 
 
+# Decision #180 (Butch 11-25): only devices that hold a real share and keep up carry
+# layers. Every device in the chain adds one internet trip per word and its own drop
+# risk; an old phone holding ~1% of the model costs more than it gives. Below these
+# lines a device never carries layers, even when the pool is short of memory (the host
+# waits for a strong device); weak devices seed slices and check math instead.
+import os as _os
+
+MIN_SHARE = float(_os.environ.get("NODATACENTERSJUSTFRIENDS_MIN_SHARE", "0.05"))   # of the model's layers
+SPEED_FACTOR = float(_os.environ.get("NODATACENTERSJUSTFRIENDS_SPEED_FACTOR", "8"))  # x the fastest device
+
+
+def min_layers(total_layers: int) -> int:
+    """The smallest slice worth a seat: MIN_SHARE of the model, at least 1 layer."""
+    return max(1, -(-int(total_layers * MIN_SHARE * 1000) // 1000))
+
+
+def carries_layers(devices: list[Device], total_layers: int) -> dict[str, str]:
+    """name -> "" if the device may carry layers, else why not (Decision #180).
+    Speed is compared with the fastest device that holds a real share; the host is
+    not compared (it always runs the last layers and the output head)."""
+    need = min_layers(total_layers)
+    big = [d for d in devices if min(d.max_layers, total_layers) >= need]
+    fastest = min((d.ms_per_layer for d in big), default=None)
+    out = {}
+    for d in devices:
+        if min(d.max_layers, total_layers) < need:
+            out[d.name] = (f"holds {max(0, d.max_layers)} layer(s), under the {need}-layer "
+                           f"minimum ({MIN_SHARE:.0%} of the model)")
+        elif fastest and d.ms_per_layer > SPEED_FACTOR * fastest:
+            out[d.name] = (f"{d.ms_per_layer:.1f} ms per layer, over {SPEED_FACTOR:g}x the "
+                           f"fastest device ({fastest:.1f} ms)")
+        else:
+            out[d.name] = ""
+    return out
+
+
 def plan_latency(devices: list[Device], total_layers: int, mac_ms_per_layer: float,
-                 mac_max_layers: int, mac_min_layers: int = 1) -> dict:
+                 mac_max_layers: int, mac_min_layers: int = 1, min_slice: int = 1) -> dict:
     """Returns {"layers": {device_name: n}, "mac_layers": n, "ms_per_token": t}.
 
     Devices keep their given order; the Mac always runs the last layers (it
@@ -58,6 +94,8 @@ def plan_latency(devices: list[Device], total_layers: int, mac_ms_per_layer: flo
             if cost == inf:
                 continue
             for k in range(0, min(cap, total_layers - used) + 1):
+                if 0 < k < min_slice:
+                    continue                   # Decision #180: no slices under the minimum
                 extra = 0.0 if k == 0 else device.round_trip_ms + k * device.ms_per_layer
                 if cost + extra < nxt[used + k][0]:
                     nxt[used + k] = (cost + extra, picks + [k])
@@ -93,7 +131,7 @@ def ranges_from_plan(plan: dict, order: list[str]) -> tuple[list[str], list[tupl
 # --- throughput objective (ChatGPT, 11-18; tests: tests/test_planner_throughput.py)
 def plan_throughput(devices: list[Device], total_layers: int,
                     mac_ms_per_layer: float, mac_max_layers: int,
-                    mac_min_layers: int = 1, head_ms: float = 60.0) -> dict:
+                    mac_min_layers: int = 1, head_ms: float = 60.0, min_slice: int = 1) -> dict:
     """Minimize maximum pipeline stage time; break ties by minimum total latency.
 
     Return {layers: {name: int}, mac_layers: int, bottleneck_ms: float,
@@ -128,6 +166,8 @@ def plan_throughput(devices: list[Device], total_layers: int,
             nxt = {}
             for used, (latency, picks) in best.items():
                 for k in range(min(cap, total_layers-used)+1):
+                    if 0 < k < min_slice:
+                        continue
                     stage = d.round_trip_ms + k*d.ms_per_layer if k else 0.0
                     if stage > bound + 1e-10:
                         continue
