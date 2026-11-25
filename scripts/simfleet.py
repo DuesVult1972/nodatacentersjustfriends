@@ -403,6 +403,28 @@ def s_slow_replacement(ref):
         r.stop()
 
 
+def s_lying_device(ref):
+    """A device whose math is wrong (bad driver or dishonest) is caught by the load
+    check, dropped and kept out of the chain; answers stay identical (gap 3)."""
+    r = Run("lying_device", workers=3, mac_max=16, budgets=["ios=100"], grace=6)
+    try:
+        r.sim("a", probe={"ms_per_layer": 10, "kind": "ios"})
+        r.sim("b", probe={"ms_per_layer": 10, "kind": "ios"})
+        r.sim("liar", probe={"ms_per_layer": 10, "kind": "ios"}, corrupt=True)
+        bad = r.wait("device_failed_math", timeout=180)
+        assert bad["name"] == "liar", f"the wrong device failed: {bad}"
+        honest = [e for e in r.events() if e.get("event") == "math_check" and e.get("ok")]
+        assert {e["name"] for e in honest} >= {"a", "b"} - {bad["name"]} or honest, "no honest device passed"
+        before = r.count("chat_ready")
+        r.wait("chat_ready", timeout=180, after=before)          # the chain without it
+        assert "liar" not in _chain_names(r), "the liar is still in the chain"
+        r.check_answers(ref)
+        print(f"    caught the liar; honest checks passed: "
+              f"{sorted({e['name'] for e in honest})}")
+    finally:
+        r.stop()
+
+
 def s_concurrent(ref):
     """Throughput mode: 1, 2 and 4 chats in the chain at once. Every answer must
     match the one-at-a-time reference; total words/s should rise with chats."""

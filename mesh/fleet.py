@@ -56,6 +56,8 @@ class LoadFailed(Exception):
 
 CRASH_TTL = 24 * 3600   # a crash lowers the limit for a day, then it is retried
 LOAD_SETTLE_S = 60.0    # a device that dies this soon after loading failed that load
+CHECK_EVERY_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_CHECK_EVERY_S", "900"))  # repeat math check while idle
+BAD_MATH_TTL = 24 * 3600   # a device that failed the math check carries no layers for a day
 RECOVER_MAX_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_RECOVER_MAX_S", "900"))  # an answer waits at most this long
 
 
@@ -106,6 +108,8 @@ class DeviceLimits:
         iPhones should not each have to crash to learn the same limit)."""
         if not dev:
             return layers
+        if self.math_banned(dev, model):
+            return 0                               # failed the math check: no layers for a day
         with self._lock:
             own = dict(self.data.get(dev, {}).get(model, {}))
             kind = kind or self.data.get(dev, {}).get("_kind")
@@ -135,6 +139,18 @@ class DeviceLimits:
             # some sibling happened to be given, which says nothing about limits)
             return max(0, min(layers, max(own.get("ok_layers", 0), crash - 1)))
         return layers
+
+    def bad_math(self, dev: str, model: str) -> None:
+        if not dev:
+            return
+        with self._lock:
+            self._entry(dev, model)["bad_math_t"] = time.time()
+            self._save()
+
+    def math_banned(self, dev: str, model: str) -> bool:
+        with self._lock:
+            t = self.data.get(dev, {}).get(model, {}).get("bad_math_t", 0)
+        return bool(dev) and time.time() - t < BAD_MATH_TTL
 
     def set_kind(self, dev: str, kind: str | None) -> None:
         if dev and kind and self.data.get(dev, {}).get("_kind") != kind:
@@ -747,6 +763,9 @@ class Fleet:
             # Decision #180: a device under the minimum share, or far slower than the
             # fastest, never carries layers (it stays connected for seeding/checking)
             why = carries_layers(devs, self.cfg.layers)
+            for p in peers:
+                if self.limits.math_banned(p.dev, self.model_id):
+                    why[p.name] = "failed the math check in the last day"
             for d in devs:
                 if why[d.name]:
                     if not quiet and self._no_layers.get(d.name) != why[d.name]:
@@ -817,6 +836,7 @@ class Fleet:
         setattr(peer, attr, (model_id, start, end))
         if not scout:
             peer.loaded_at = time.time()      # a death soon after this counts against the load
+            self._schedule_check(peer, (start, end), "load")
         # the page can take several conversations' rows in one frame (11-25 batching)
         setattr(peer, "multi_scout" if scout else "multi", bool(reply.get("multi")))
         peer.have.add(f"{model_id}:{start}-{end}")
@@ -1041,6 +1061,51 @@ class Fleet:
                                       "ms_per_token": pick.get("ms_per_token") if pick else None}
         log("scout_pool", stages=[{"name": p.name, "layers": list(r)} for p, r in zip(stages, ranges)])
 
+    # -- math check (DEVICE_RULES gap 3) ------------------------------------------
+
+    def _schedule_check(self, peer, span, why: str) -> None:
+        if os.environ.get("NODATACENTERSJUSTFRIENDS_MATHCHECK", "1") == "0":
+            return
+        threading.Thread(target=self._check_math, args=(peer, span, why), daemon=True).start()
+
+    def _check_math(self, peer, span, why: str) -> None:
+        """One fixed input through the device's slice, compared with the host's own
+        reference for the same quantized weights. Wrong = dropped and kept out for a
+        day; an error (busy, dropped) is skipped and retried on the next round."""
+        from . import mathcheck
+
+        start, end = span
+        try:
+            want = mathcheck.reference(self.model_path, self.cfg, self.model_id, start, end, self.bits)
+            if not peer.alive or getattr(peer, "loaded", None) != (self.model_id, start, end):
+                return                                    # it moved on while we computed
+            got = mathcheck.run_on(peer, self.cfg.hidden)
+        except Exception as exc:  # noqa: BLE001 - no verdict, not a failure
+            log("math_check_skipped", name=peer.name, why=why, error=f"{type(exc).__name__}: {exc}"[:200])
+            return
+        v = mathcheck.verdict(got, want)
+        peer.math_checked = time.time()
+        log("math_check", name=peer.name, dev=peer.dev, layers=[start, end], why=why, **v)
+        if not v["ok"]:
+            self.limits.bad_math(peer.dev, self.model_id)
+            log("device_failed_math", name=peer.name, dev=peer.dev, layers=[start, end],
+                note="its answers would be wrong: dropped, no layers for a day")
+            if peer.alive:
+                peer._lost("failed the math check")
+
+    def _recheck(self) -> None:
+        """Every CHECK_EVERY_S, re-check serving devices while no answer is running."""
+        slots = getattr(self.state, "chat_slots", None)
+        if slots is not None and slots._value != slots._initial_value:
+            return
+        with self.lock:
+            serving = [(p, p.layers) for p in self.seats if p is not None and p.alive]
+        now = time.time()
+        for peer, span in serving:
+            if now - getattr(peer, "math_checked", now) >= CHECK_EVERY_S:
+                peer.math_checked = now
+                self._schedule_check(peer, span, "repeat")
+
     def _heartbeat(self) -> None:
         """Every 15 s send each peer a heartbeat frame (no reply), also while
         it is loading: a page that hears nothing for 45 s, busy or not,
@@ -1050,6 +1115,10 @@ class Fleet:
 
         while True:
             time.sleep(15)
+            try:
+                self._recheck()
+            except Exception:  # noqa: BLE001 - the heartbeat must keep going
+                pass
             with self.lock:
                 peers = [p for p in self.peers.values() if p.alive]
             for peer in peers:
