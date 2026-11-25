@@ -1764,6 +1764,86 @@ export async function createEngine(shardUrl, opts = {}) {
     pass.end();
   }
 
+  // 11-25 batched decode (Deep Brief waves): row r is the next token of a DIFFERENT
+  // conversation, at its own position, with its own KV cache. Matvecs and the MoE
+  // read each weight once for all rows (as in runLayerBatch); rope, the KV write and
+  // attention run per row on that row's slice of the buffers (bound at a byte
+  // offset) with that row's own uniforms (position is the same for every layer, so
+  // one uniform set per row serves the whole pass).
+  const rowU = [];
+  for (let r = 0; r < MAXB; r++) rowU.push({ qRope: unif(), kRope: unif(), kv: unif(), attn: unif(32) });
+  const ALIGN = device.limits ? device.limits.minStorageBufferOffsetAlignment || 256 : 256;
+  const multiAligned = (H * 4) % ALIGN === 0 && (QD * 4) % ALIGN === 0 && (KVD * 4) % ALIGN === 0;
+  function writeRowUniforms(r, pos) {
+    const rope = (heads) => { const ab = new ArrayBuffer(16), dv = new DataView(ab);
+      dv.setUint32(0, heads, true); dv.setUint32(4, HD, true); dv.setUint32(8, pos, true);
+      dv.setFloat32(12, manifest.rope_theta, true); return ab; };
+    device.queue.writeBuffer(rowU[r].qRope, 0, rope(manifest.heads));
+    device.queue.writeBuffer(rowU[r].kRope, 0, rope(manifest.kv_heads));
+    device.queue.writeBuffer(rowU[r].kv, 0, new Uint32Array([KVD, pos, MAX_CTX, 0]));
+    device.queue.writeBuffer(rowU[r].attn, 0, new Uint32Array([manifest.kv_heads,
+      manifest.heads / manifest.kv_heads, HD, pos, MAX_CTX, 0, 0, 0]));
+  }
+  function runLayerMulti(layer, enc, rowsKv) {
+    const n = rowsKv.length;
+    const pass = enc.beginComputePass();
+    const bindNorm = (norm, src, dst) => {
+      const slot = norm === 'in_norm' ? 'inNorm' : 'postNorm';
+      writeNorm(u[layer][slot], H, manifest.eps);
+      return device.createBindGroup({ layout: pipe.rmsnorm_nr.getBindGroupLayout(0),
+        entries: [{binding:0,resource:{buffer:src}},
+                  {binding:1,resource:{buffer:gpu.get(`${layer}.${norm}`).w}},
+                  {binding:2,resource:{buffer:dst}}, {binding:3,resource:{buffer:u[layer][slot]}}] });
+    };
+    const at = (buf, r, per) => ({ buffer: buf, offset: r * per * 4, size: per * 4 });
+    pass.setPipeline(pipe.rmsnorm_nr);
+    pass.setBindGroup(0, bindNorm('in_norm', x, h));
+    pass.dispatchWorkgroups(n);
+    mvDispatch(pass, layer, 'q', h, q, QD, n);
+    mvDispatch(pass, layer, 'k', h, k, KVD, n);
+    mvDispatch(pass, layer, 'v', h, v, KVD, n);
+    for (let r = 0; r < n; r++) {
+      const cache = rowsKv[r].get(layer);
+      pass.setPipeline(pipe.qk_norm_rope);
+      pass.setBindGroup(0, device.createBindGroup({ layout: pipe.qk_norm_rope.getBindGroupLayout(0),
+        entries: [{binding:0,resource:at(q, r, QD)}, {binding:1,resource:{buffer:gpu.get(`${layer}.q_norm`).w}},
+                  {binding:2,resource:{buffer:rowU[r].qRope}}] }));
+      pass.dispatchWorkgroups(manifest.heads);
+      pass.setBindGroup(0, device.createBindGroup({ layout: pipe.qk_norm_rope.getBindGroupLayout(0),
+        entries: [{binding:0,resource:at(k, r, KVD)}, {binding:1,resource:{buffer:gpu.get(`${layer}.k_norm`).w}},
+                  {binding:2,resource:{buffer:rowU[r].kRope}}] }));
+      pass.dispatchWorkgroups(manifest.kv_heads);
+      pass.setPipeline(pipe.kv_write);
+      for (const [src, dst] of [[k, cache.k], [v, cache.v]]) {
+        pass.setBindGroup(0, device.createBindGroup({ layout: pipe.kv_write.getBindGroupLayout(0),
+          entries: [{binding:0,resource:at(src, r, KVD)}, {binding:1,resource:{buffer:dst}},
+                    {binding:2,resource:{buffer:rowU[r].kv}}] }));
+        pass.dispatchWorkgroups(1);
+      }
+      pass.setPipeline(pipe.attention);
+      pass.setBindGroup(0, device.createBindGroup({ layout: pipe.attention.getBindGroupLayout(0),
+        entries: [{binding:0,resource:at(q, r, QD)}, {binding:1,resource:{buffer:cache.k}},
+                  {binding:2,resource:{buffer:cache.v}}, {binding:3,resource:at(attn, r, QD)},
+                  {binding:4,resource:{buffer:rowU[r].attn}}] }));
+      pass.dispatchWorkgroups(manifest.heads);
+    }
+    mvDispatch(pass, layer, 'o', attn, proj, H, n);
+    pass.setPipeline(pipe.add_kernel);
+    pass.setBindGroup(0, addBind(x, proj, tmp)); pass.dispatchWorkgroups(Math.ceil(n * H / 128));
+    pass.setPipeline(pipe.rmsnorm_nr);
+    pass.setBindGroup(0, bindNorm('post_norm', tmp, h));
+    pass.dispatchWorkgroups(n);
+    if (MOE) { moeMlp(pass, layer, n, tmp, x); pass.end(); return; }
+    mvDispatch(pass, layer, 'gate', h, gate, INTER, n);
+    mvDispatch(pass, layer, 'up', h, up, INTER, n);
+    pass.setPipeline(pipe.swiglu);
+    pass.setBindGroup(0, swigluBind(gate, up, act)); pass.dispatchWorkgroups(Math.ceil(n * INTER / 128));
+    mvDispatch(pass, layer, 'down', act, proj, H, n);
+    pass.setPipeline(pipe.add_kernel);
+    pass.setBindGroup(0, addBind(tmp, proj, x)); pass.dispatchWorkgroups(Math.ceil(n * H / 128));
+    pass.end();
+  }
+
   function kvWrite(layer, slot, src, cache, pl = pipe.kv_write) {
     device.queue.writeBuffer(u[layer][slot], 0,
       new Uint32Array([KVD, position, MAX_CTX, 0]));
@@ -1961,6 +2041,51 @@ export async function createEngine(shardUrl, opts = {}) {
         } finally {
           readback.unmap();
           position = startPos + c + m;
+        }
+      }
+      return out;
+    },
+    // 11-25: one row per conversation (items[i] = {session, start_pos}), one pass
+    // per chunk. Falls back to one conversation at a time where batching can't run.
+    async forwardMulti(input, items) {
+      const n = items.length;
+      const out = new Float32Array(n * H);
+      const one = async (i) => {
+        useSession(items[i].session);
+        out.set(await this.forward(input.subarray(i * H, (i + 1) * H), items[i].start_pos), i * H);
+      };
+      if (n === 1 || (MOE && MOE_ONE_ROW) || !multiAligned) {
+        for (let i = 0; i < n; i++) await one(i);
+        return out;
+      }
+      // never more rows at once than conversations this page keeps (each row's
+      // useSession refreshes it, so evictions only take conversations outside the batch)
+      const chunk = Math.max(1, Math.min(MAXB, MAX_SESSIONS));
+      for (let c = 0; c < n; c += chunk) {
+        const m = Math.min(chunk, n - c);
+        if (m === 1) { await one(c); continue; }
+        const t0 = performance.now();
+        const rowsKv = [];
+        for (let r = 0; r < m; r++) {
+          const it = items[c + r];
+          if (it.start_pos >= MAX_CTX) throw new Error('context longer than ' + MAX_CTX);
+          useSession(it.session); rowsKv.push(kv);
+          writeRowUniforms(r, it.start_pos);
+        }
+        device.queue.writeBuffer(x, 0, input.subarray(c * H, (c + m) * H));
+        const enc = device.createCommandEncoder();
+        for (let l = manifest.start; l < manifest.end; l++) runLayerMulti(l, enc, rowsKv);
+        enc.copyBufferToBuffer(x, 0, readback, 0, m * H * 4);
+        device.queue.submit([enc.finish()]);
+        const t1 = performance.now();
+        await readback.mapAsync(GPUMapMode.READ);
+        timing.encode += t1 - t0;
+        timing.wait += performance.now() - t1;
+        timing.n += m;
+        try {
+          out.set(new Float32Array(readback.getMappedRange(0, m * H * 4).slice(0)), c * H);
+        } finally {
+          readback.unmap();
         }
       }
       return out;
@@ -2842,10 +2967,11 @@ export async function createCpuEngine(shardUrl, opts = {}) {
     }
     return m;
   };
-  device.pushErrorScope('out-of-memory');
-  let kv = makeKv();
-  await device.queue.onSubmittedWorkDone();
-  if (await device.popErrorScope()) throw partial(manifest.end - 1, 'no room for the conversation memory (KV cache)');
+  // 11-25: this engine has no GPU device (WebGL/CPU); the WebGPU out-of-memory check
+  // pasted here on 11-21 threw 'device is not defined' and no WebGL/CPU device could load
+  let kv;
+  try { kv = makeKv(); }
+  catch (e) { throw new Error('no room for the conversation memory (KV cache): ' + e.message); }
   kvSets.set('chat', kv);
   function useSession(id) {
     id = id || 'chat';
@@ -3542,7 +3668,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
               say('layers ' + header.start + ':' + header.end + ' ready on this device (the same copy Scout uses here)', 'ok');
               ws.send(encodeFrame({ op: 'hello', ok: true, id: header.id, model: header.model,
                                     start: header.start, end: header.end, device: shared.kind || 'webgpu',
-                                    hidden: shared.manifest.hidden, layers: shared.manifest.layers, shared: true }, new Uint8Array(0)));
+                                    hidden: shared.manifest.hidden, layers: shared.manifest.layers, shared: true, multi: true }, new Uint8Array(0)));
               return;
             }
           }
@@ -3660,7 +3786,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
           ws.send(encodeFrame({ op: 'hello', ok: true, id: header.id, model: header.model,
                                 start: header.start, end: header.end,
                                 device: engine.kind || 'webgpu', hidden: engine.manifest.hidden,
-                                layers: engine.manifest.layers }, new Uint8Array(0)));
+                                layers: engine.manifest.layers, multi: true }, new Uint8Array(0)));
           if (header.pool === 'scout') { scoutEngine = engine; engine = crewKeep; return; }
           if (engine.startWarm && header.warm !== false) {
             // only within 10 s of real work: warm during answers, idle between them
@@ -3733,6 +3859,46 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
             say('reply failed: ' + e.message, 'bad');
             throw e;
           }
+          return;
+        }
+        if (header.op === 'forward_multi') {    // 11-25: rows of several conversations in one frame
+          const E = header.pool === 'scout' ? scoutEngine : engine;
+          if (!E) throw new Error(header.pool === 'scout' ? 'no Scout layers on this device' : 'no engine');
+          const tStart = performance.now();
+          const queued = event.arrived ? tStart - event.arrived : 0;
+          const items = header.items || [];
+          const n = items.length, hidden = header.hidden;
+          if (n !== header.n) throw new Error('forward_multi: items and rows differ');
+          say('batch #' + header.id + ' ' + n + ' conversations', 'muted');
+          const input = new Float32Array(n * hidden);
+          if (header.wire === 'f16') {
+            const hh = new Uint16Array(n * hidden);
+            new Uint8Array(hh.buffer).set(blob.subarray(0, n * hidden * 2));
+            for (let i = 0; i < hh.length; i++) input[i] = H16[hh[i]];
+          } else {
+            new Uint8Array(input.buffer).set(blob.subarray(0, n * hidden * 4));
+          }
+          const compute = async () => {
+            if (E.forwardMulti) return await E.forwardMulti(input, items);
+            const o = new Float32Array(n * hidden);      // engines without batching: one at a time
+            for (let i = 0; i < n; i++) {
+              if (E.useSession) E.useSession(items[i].session);
+              o.set(await E.forward(input.subarray(i * hidden, (i + 1) * hidden), items[i].start_pos), i * hidden);
+            }
+            return o;
+          };
+          const t0 = performance.now();
+          const out = E.exclusive ? await E.exclusive(compute) : await compute();
+          const ms = performance.now() - t0;
+          lastWork = performance.now();
+          let payload = out;
+          if (header.wire === 'f16') {
+            payload = new Uint16Array(out.length);
+            for (let i = 0; i < out.length; i++) payload[i] = toHalf(out[i]);
+          }
+          ws.send(encodeFrame({ op: 'forward_multi', ok: true, id: header.id, ms: +ms.toFixed(2),
+                                wire: header.wire === 'f16' ? 'f16' : 'f32', q_ms: +queued.toFixed(1),
+                                page_ms: +(performance.now() - tStart - ms).toFixed(1) }, payload));
           return;
         }
         if (header.op === 'reset') {

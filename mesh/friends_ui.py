@@ -1337,13 +1337,16 @@ async function answerHere(c, m, history) {
   delete m.stop; touch(c); upd(c);
 }
 function startBuild(c, goal, why) {
-  c.build = { goal, qa: [], phase: 'asking', pending: null };
-  pushMsg(c, { kind: 'fox', pose: 'calling', text: `Ooh, this one’s crew-sized (${why}). Let me help build the prompt for the crew.`,
-    sub: store.get('ndc_explained', false) ? 'A couple of quick questions first.' :
-      'The crew is friends’ devices pooled together, so big jobs wait in line. A sharp prompt means one great answer instead of five tries, so let’s make it count. A couple of quick questions first.' });
+  // 11-25 Deep Brief (Butch): no questions first and no rewrite. The request goes straight
+  // to the crew: Scout plans the questions, the crew answers them in parallel waves and
+  // writes one brief, with things you didn't ask about.
+  c.build = { goal, qa: [], phase: 'asking', pending: null, auto: true };
+  pushMsg(c, { kind: 'fox', pose: 'calling', text: `Ooh, this one’s crew-sized (${why}). I’ll plan the questions and the crew will answer them all at once, then write you one brief.`,
+    sub: store.get('ndc_explained', false) ? 'It includes things you didn’t ask about.' :
+      'The crew is friends’ devices pooled together. Big jobs take a few minutes, so feel free to keep browsing or start another chat. Your brief will include things you didn’t ask about.' });
   store.set('ndc_explained', true);
-  clip('Helping build the prompt for the crew…', 'thinking', 5000);
-  nextQuestion(c);
+  clip('Planning the questions for the crew…', 'thinking', 5000);
+  nextQuestion(c, true);
 }
 async function nextQuestion(c, stop) {
   const b = c.build; if (!b) return;
@@ -1353,7 +1356,10 @@ async function nextQuestion(c, stop) {
   catch (e) { r = { done: true, brief: b.goal + (b.qa.length ? '\n\n' + b.qa.filter((x) => x.a !== 'skip').map((x) => '- ' + x.label + ': ' + x.a).join('\n') : '') }; }
   c.msgs.splice(c.msgs.indexOf(wait), 1);
   if (c.build !== b) { upd(c); return; }
-  if (r.done || stop) return review(c, r.brief);
+  if (r.done || stop) {
+    if (b.auto) { const bm = pushMsg(c, { kind: 'brief', text: r.brief, sent: false }); return sendBrief(bm); }
+    return review(c, r.brief);
+  }
   b.pending = { label: r.label, q: r.question };
   const m = pushMsg(c, { kind: 'fox', pose: 'thinking', q: true, text: r.question, choices: r.choices, step: `Building the prompt · question ${r.n} of ${r.of}` });
   b.pending.key = m.key;
@@ -1392,8 +1398,9 @@ function startOver(m) {
 function sendBrief(m) {
   const c = CUR; if (!c || m.sent) return;
   m.text = (m.text || '').trim(); if (!m.text) return;
+  const auto = !!(c.build && c.build.auto);
   m.sent = true; c.build = null;
-  pushMsg(c, { kind: 'fox', pose: 'happy', text: 'The crew has got all it needs to know, be back soon!',
+  if (!auto) pushMsg(c, { kind: 'fox', pose: 'happy', text: 'The crew has got all it needs to know, be back soon!',
     sub: 'Firing up the crew to work on this for you. I’ll let you know when your answer is ready, so feel free to keep browsing or start another chat.' });
   const goalAt = c.msgs.findIndex((x) => x.key === m.key);
   const messages = pastMsgs(c, goalAt).concat([{ role: 'user', content: m.text }]);

@@ -645,7 +645,7 @@ def handle_post(handler, state, route_path: str) -> bool:
 MAX_QUESTIONS = 3
 # 11-23 live tests: the 1.7B judged "what is missing" badly (asked facts already given, or
 # DONE to everything). Off until Butch picks who writes the questions; the brief goes straight on.
-ASK_QUESTIONS = True    # 11-24: on with completion-style questions on the int8 Scout (19/30 useful, 2 bad)
+ASK_QUESTIONS = False   # 11-25 Deep Brief (Butch): no questions first; Scout plans the crew's questions instead
 KINDS = [  # (kind, trigger words)
     ("plan", "plan,itinerary,trip,party,event,schedule,wedding,vacation,picnic,menu,budget,routine,workout"),
     ("code", "code,debug,script,program,app,function,bug,error,python,javascript,sql,api,website"),

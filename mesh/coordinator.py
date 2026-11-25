@@ -657,6 +657,23 @@ class Coordinator:
         decode_begin = time.perf_counter()
         produced = 0
         stream = StreamText(self.tokenizer)
+        # batched pipelines merge the next word of every answer decoding at once into
+        # one trip per stage; they need to know which answers are decoding (11-25)
+        dec = getattr(self.pipeline, "decoding", None)
+        if dec is not None:
+            dec(True)
+        try:
+            return self._decode_plain(ids, session, tokens, trace, recovered, max_tokens,
+                                      temperature, top_p, generator, on_token, logits,
+                                      position, stream, decode_begin, prefill_ms)
+        finally:
+            if dec is not None:
+                dec(False)
+
+    def _decode_plain(self, ids, session, tokens, trace, recovered, max_tokens, temperature,
+                      top_p, generator, on_token, logits, position, stream, decode_begin,
+                      prefill_ms) -> GenerationResult:
+        produced = 0
         while produced < max_tokens:
             token = sample(logits, temperature, top_p, generator)
             produced += 1

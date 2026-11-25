@@ -1550,6 +1550,47 @@ class WSStage:
             __import__("time").sleep(WAN["ms"] / 1000.0)
         return __import__("torch").from_numpy(out.reshape(rows, hidden).copy())
 
+    def forward_multi(self, items, x, pool: str | None = None):
+        """Batched decode (11-25 Deep Brief): row i is the next token of conversation
+        items[i] = (session, position). ONE frame per hop carries every row, and a page
+        that can batch runs them in one pass (each row attends to its own conversation).
+        A page without forward_multi (older cached code) gets one forward per row."""
+        import numpy as np
+
+        if not getattr(self, "multi_scout" if pool == "scout" else "multi", False):
+            import torch
+            return torch.cat([self.forward(s, p, x[i:i + 1], pool=pool)
+                              for i, (s, p) in enumerate(items)], 0)
+        rows, hidden = x.shape
+        frame = {"op": "forward_multi", "n": int(rows), "hidden": int(hidden), "wire": "f16",
+                 "items": [{"session": s, "start_pos": int(p)} for s, p in items]}
+        if pool:
+            frame["pool"] = pool
+        import time as _t
+
+        if WAN["ms"]:
+            _t.sleep(WAN["ms"] / 1000.0)
+        t0 = _t.perf_counter()
+        payload = x.detach().cpu().numpy().astype("<f2").tobytes()
+        t1 = _t.perf_counter()
+        reply, blob = self._call(frame, payload, **({"timeout": SCOUT_POOL_TIMEOUT_S} if pool == "scout" else {}))
+        t2 = _t.perf_counter()
+        self.last_ms = float(reply.get("ms", 0.0))
+        self.forwards_ok = getattr(self, "forwards_ok", 0) + 1
+        self.last_prep_ms = (t1 - t0) * 1000.0
+        self.last_wall_ms = (t2 - t1) * 1000.0
+        bt = self.__dict__.setdefault("batch_timeline", [0, 0, 0.0, 0.0])   # frames, rows, ms, wall
+        bt[0] += 1
+        bt[1] += rows
+        bt[2] += self.last_ms
+        bt[3] += self.last_wall_ms
+        out = np.frombuffer(blob, dtype="<f2" if reply.get("wire") == "f16" else "<f4").astype("<f4")
+        if out.size != rows * hidden:
+            raise RuntimeError(f"{self.name}: expected {rows*hidden} values, got {out.size}")
+        if WAN["ms"]:
+            _t.sleep(WAN["ms"] / 1000.0)
+        return __import__("torch").from_numpy(out.reshape(rows, hidden).copy())
+
     def reset(self, session: str, pool: str | None = None) -> None:
         self._call({"op": "reset", "session": session, **({"pool": pool} if pool else {})})
 
@@ -1609,6 +1650,25 @@ class LocalStage:
         # The Mac's layers may run in fp16; everything after them is fp32.
         return out
 
+    def forward_multi(self, items, x):
+        """One pass for every row (BlockRunner.forward_multi: each row its own KV)."""
+        import time
+
+        from .qwen3 import GPU_LOCK
+
+        with GPU_LOCK:
+            begin = time.perf_counter()
+            if hasattr(self.runner, "forward_multi"):
+                out = self.runner.forward_multi(list(items), x)
+            else:
+                import torch
+                out = torch.cat([self.runner.forward(s, p, x[i:i + 1]) for i, (s, p) in enumerate(items)], 0)
+            if out.device.type == "mps":
+                __import__("torch").mps.synchronize()
+            self.last_ms = (time.perf_counter() - begin) * 1000.0
+            out = out.float().cpu()
+        return out
+
     def reset(self, session: str) -> None:
         from .qwen3 import GPU_LOCK
 
@@ -1641,10 +1701,136 @@ class HostPipeline:
         self.stages = stages
         self.cfg = cfg
 
+    # Batched decode (11-25, Deep Brief): answers running at once each ask for their
+    # next word separately; with `batching` on, single-row calls that arrive together
+    # are merged into ONE forward_multi per stage, so one trip down the device chain
+    # carries the whole wave. Groups form on their own: while one group is in a stage,
+    # the next gathers behind it, so every stage stays busy (pipeline fill).
+    batching = False
+    BATCH_WAIT_S = 0.015       # how long a gathering group waits for a decoding answer's next word
+    MAX_BATCH = 8              # rows per frame (device pages batch up to 8 per pass)
+    # groups in flight; 0 = one per stage. NODATACENTERSJUSTFRIENDS_BATCH_GROUPS=1 = one big group
+    # (fewest trips); more groups keep more devices busy at once. Measure both live.
+    BATCH_GROUPS = int(os.environ.get("NODATACENTERSJUSTFRIENDS_BATCH_GROUPS", "0") or 0)
+
     def forward(self, session: str, start: int, x):
+        if self.batching and x.shape[0] == 1 and len(self.stages) > 0:
+            return self._coalesce(session, start, x)
         for stage in self.stages:
             x = stage.forward(session, start, x)
         return x
+
+    def forward_multi(self, items, x):
+        for stage in self.stages:
+            if hasattr(stage, "forward_multi"):
+                x = stage.forward_multi(items, x)
+            else:
+                import torch
+                x = torch.cat([stage.forward(s, p, x[i:i + 1]) for i, (s, p) in enumerate(items)], 0)
+        return x
+
+    def decoding(self, on: bool) -> None:
+        """A generation enters/leaves its word-by-word phase (the gatherer waits only
+        for answers that are actually decoding and not already in flight)."""
+        b = self._batch_state()
+        with b["cond"]:
+            b["active"] += 1 if on else -1
+            b["cond"].notify_all()
+
+    def _batch_state(self):
+        b = self.__dict__.get("_batch")
+        if b is None:
+            b = self.__dict__.setdefault("_batch", {"cond": threading.Condition(), "queue": [],
+                                                     "active": 0, "inflight": 0, "gathering": False,
+                                                     "groups": 0, "rows": 0, "entry": threading.Lock()})
+        return b
+
+    def _coalesce(self, session, start, x):
+        b = self._batch_state()
+        me = {"item": (session, int(start)), "x": x, "done": threading.Event(), "out": None, "err": None}
+        with b["cond"]:
+            b["queue"].append(me)
+            lead = not b["gathering"]          # queue was empty: this row gathers the group
+            if lead:
+                b["gathering"] = True
+            b["cond"].notify_all()
+        if lead:
+            self._gather_run()
+        me["done"].wait()
+        if me["err"] is not None:
+            raise me["err"]
+        return me["out"]
+
+    def _gather_run(self) -> None:
+        """Gather a group once the FIRST stage is free (rows keep joining while it is
+        busy), take up to one group's share, hand any leftovers to the next gatherer
+        (who waits for the first stage in turn), then run the group through every
+        stage. 11-25: committing groups before the first stage was free let answers
+        that started a little apart convoy as groups of one forever."""
+        import time as _t
+
+        import torch
+
+        b = self._batch_state()
+        entry = b["entry"]
+        entry.acquire()
+        group, released = [], False
+        try:
+            deadline = _t.perf_counter() + self.BATCH_WAIT_S
+            with b["cond"]:
+                # pipeline fill: as many groups as stages, each as big as that allows
+                groups = self.BATCH_GROUPS or max(1, len(self.stages))
+                share = min(self.MAX_BATCH, -(-max(1, b["active"]) // groups))
+                while True:
+                    want = min(share, max(1, b["active"] - b["inflight"]))
+                    left = deadline - _t.perf_counter()
+                    if len(b["queue"]) >= want or left <= 0:
+                        break
+                    b["cond"].wait(left)
+                group = b["queue"][:share]
+                del b["queue"][:share]
+                b["inflight"] += len(group)
+                more = bool(b["queue"])
+                b["gathering"] = more
+            if more:
+                threading.Thread(target=self._gather_run, daemon=True).start()
+            items = [g["item"] for g in group]
+            y = torch.cat([g["x"] for g in group], 0)
+            y = self._stage_rows(self.stages[0], items, y)
+            entry.release()                    # the next group may enter the first stage
+            released = True
+            for stage in self.stages[1:]:
+                y = self._stage_rows(stage, items, y)
+            for i, g in enumerate(group):
+                g["out"] = y[i:i + 1]
+            with b["cond"]:
+                b["groups"] += 1
+                b["rows"] += len(group)
+        except BaseException as exc:  # noqa: BLE001 - every answer in the group sees it
+            for g in group:
+                g["err"] = exc
+        finally:
+            if not released:
+                entry.release()
+            with b["cond"]:
+                b["inflight"] -= len(group)
+                b["cond"].notify_all()
+            for g in group:
+                g["done"].set()
+
+    @staticmethod
+    def _stage_rows(stage, items, x):
+        if len(items) == 1:
+            return stage.forward(items[0][0], items[0][1], x)
+        if hasattr(stage, "forward_multi"):
+            return stage.forward_multi(items, x)
+        import torch
+        return torch.cat([stage.forward(s, p, x[i:i + 1]) for i, (s, p) in enumerate(items)], 0)
+
+    def batch_stats(self) -> dict:
+        b = self._batch_state()
+        return {"groups": b["groups"], "rows": b["rows"],
+                "rows_per_trip": round(b["rows"] / b["groups"], 2) if b["groups"] else None}
 
     def reset(self, session: str) -> None:
         for stage in self.stages:

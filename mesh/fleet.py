@@ -715,6 +715,8 @@ class Fleet:
             header.update(shard_model=Path(self.light["path"]).name, pool="scout")
         reply, _ = peer._call(header, timeout=3600, idle=self.load_idle)
         setattr(peer, attr, (model_id, start, end))
+        # the page can take several conversations' rows in one frame (11-25 batching)
+        setattr(peer, "multi_scout" if scout else "multi", bool(reply.get("multi")))
         peer.have.add(f"{model_id}:{start}-{end}")
         self.limits.loaded(peer.dev, model_id, end - start)
         log("worker_hello", name=peer.name, layers=[start, end], device=reply.get("device"),
@@ -876,6 +878,8 @@ class Fleet:
             Pipe = type("FleetPipeline", (FleetPipelineMixin, HostPipeline), {})
             self.pipeline = Pipe(everything, self.cfg)
             self.pipeline.fleet = self
+            # answers decoding at once share one trip per stage (11-25 Deep Brief waves)
+            self.pipeline.batching = os.environ.get("NODATACENTERSJUSTFRIENDS_BATCH", "1") != "0"
         else:
             self.pipeline.stages = everything
         self.state.pipeline = self.pipeline
