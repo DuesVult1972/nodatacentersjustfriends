@@ -387,6 +387,10 @@ class FleetPipelineMixin:
                 return super().check_alive(timeout)
             except (ConnectionError, OSError, RuntimeError, TimeoutError) as exc:
                 if attempt == 2:
+                    if self.fleet.status.startswith("waiting for more devices"):
+                        # say what is wrong, not which device is "reconnecting"
+                        raise RuntimeError("the crew is short of devices right now: "
+                                           + self.fleet.status.split(": ", 1)[-1]) from exc
                     raise
                 log("check_alive_retry", error=str(exc)[:160],
                     note="a device dropped just before the answer: waiting for its seat")

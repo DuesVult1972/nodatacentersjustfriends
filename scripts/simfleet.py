@@ -69,7 +69,7 @@ class Run:
         self.limits = limits or (self.dir / "limits.json")
         self.log_path = self.dir / f"host-{int(time.time())}.log"
         args = [sys.executable, "-u", "-m", "mesh.cli", "host", "--model", MODEL,
-                "--plan", "auto", "--chat", "--token", "nodatacentersjustfriends", "--port", str(PORT),
+                "--plan", "auto", "--token", "nodatacentersjustfriends", "--port", str(PORT),
                 "--workers", str(workers), "--mac-max-layers", str(mac_max),
                 "--grace", str(grace), "--settle", "2", "--load-idle", str(load_idle), *extra]
         for b in budgets:
@@ -126,10 +126,10 @@ class Run:
             time.sleep(0.3)
         raise AssertionError(f"timed out waiting for {event} (#{after + 1})")
 
-    def ask(self, prompt: str, max_tokens: int = MAX_TOKENS) -> str:
+    def ask(self, prompt: str, max_tokens: int = MAX_TOKENS, wan_ms: float = 0.0) -> str:
         req = urllib.request.Request(HOST + "/chat", method="POST",
-                                     data=json.dumps({"prompt": prompt,
-                                                      "max_tokens": max_tokens}).encode())
+                                     data=json.dumps({"prompt": prompt, "max_tokens": max_tokens,
+                                                      "wan_ms": wan_ms}).encode())
         return urllib.request.urlopen(req, timeout=600).read().decode().strip()
 
     def check_answers(self, ref: dict) -> None:
@@ -421,6 +421,49 @@ def s_lying_device(ref):
         r.check_answers(ref)
         print(f"    caught the liar; honest checks passed: "
               f"{sorted({e['name'] for e in honest})}")
+    finally:
+        r.stop()
+
+
+def s_pooled_235b_shape(ref):
+    """The 235B's shape at small scale: the host keeps only 4 of 28 layers, so 8 slow
+    devices on internet delay (+50 ms each way per hop) carry the rest, 3 layers each,
+    with one spare. Two weak phones stay out (#180). A device dies mid-answer (the
+    spare takes its seat), then another leaves for good (re-plan); every answer
+    stays identical to the reference."""
+    WAN_MS = 50.0
+    r = Run("pooled_235b_shape", workers=8, mac_max=4, budgets=["ios=52"], grace=6)
+    try:
+        for i in range(8):
+            r.sim(f"d{i}", probe={"ms_per_layer": 12 + 2 * (i % 4), "kind": "ios"})
+        for n in ("weak1", "weak2"):                            # 1 layer each: no seat
+            r.sim(n, probe={"ms_per_layer": 30, "kind": "ios-webgl"}, mem_layers=1)
+        r.wait("chat_ready", timeout=300)
+        chain = _chain_names(r) - {"mac"}
+        assert len(chain) >= 8, f"expected 8 devices in the chain, got {sorted(chain)}"
+        assert not chain & {"weak1", "weak2"}, "weak devices carry layers"
+        t0 = time.time()
+        for p in PROMPTS:
+            got = r.ask(p, wan_ms=WAN_MS)
+            assert got == ref[p], f"answer differs on internet delay: {got!r}"
+        rate = len(PROMPTS) * MAX_TOKENS / (time.time() - t0)
+        print(f"    {len(chain)} devices + host, +{WAN_MS:.0f} ms each way: ~{rate:.1f} tokens/s")
+        r.sim("spare", probe={"ms_per_layer": 14, "kind": "ios"})
+        time.sleep(5)
+        result = {}
+        th = threading.Thread(target=lambda: result.setdefault("t", r.ask(PROMPTS[1], wan_ms=WAN_MS)))
+        th.start()
+        time.sleep(3)
+        r.kill_sim(sorted(chain)[2])                             # dies mid-answer
+        th.join(600)
+        assert result.get("t") == ref[PROMPTS[1]], f"mid-answer drop: {result.get('t')!r}"
+        r.sim("spare2", probe={"ms_per_layer": 16, "kind": "ios"})   # 7 x 3 + 4 < 28: needs a standby
+        time.sleep(5)
+        r.kill_sim(sorted(chain)[5])                             # leaves for good
+        got = r.ask(PROMPTS[0], wan_ms=WAN_MS)
+        assert got == ref[PROMPTS[0]], f"after a device left: {got!r}"
+        print(f"    mid-answer drop and a device leaving: answers identical; "
+              f"{r.count('recovered')} recovery(ies), {r.count('replanning')} re-plan(s)")
     finally:
         r.stop()
 

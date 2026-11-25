@@ -15,7 +15,7 @@ export NODATACENTERSJUSTFRIENDS_DRAFT="models/Qwen3-0.6B"
 # laptop: Intel iGPU ran out of video memory at 9.8 GB (11-19) and at 6.7 GB -> 5.6 GB (16 layers) + 1 layer per iPhone; Mac 30
 NODATACENTERSJUSTFRIENDS_MAC_MS=2.2 PYTHONPATH=. nohup ./.venv/bin/python -u -m mesh.cli host \
   --model $M --bits 4 --workers 3 --plan throughput --mac-int8 --mac-max-layers 30 \
-  --desktop-budget-mb 5600 --draft-model "$NODATACENTERSJUSTFRIENDS_DRAFT" --port 8780 --tls --chat \
+  --desktop-budget-mb 5600 --draft-model "$NODATACENTERSJUSTFRIENDS_DRAFT" --port 8780 --tls \
   --token=nodatacentersjustfriends > "$LOG" 2>&1 &
 echo "host log: $LOG"
 sleep 10

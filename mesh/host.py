@@ -30,8 +30,6 @@ class HostState:
         self.model_path = model_path
         self.hidden = hidden
         self.token = token
-        self.workers: dict[str, object] = {}
-        self.assigned: dict[str, bool] = {}
         self.pipeline = None
         self.coordinator = None
         self.model_id = "model"
@@ -39,38 +37,10 @@ class HostState:
         # throughput mode: up to this many chats in the chain at once, each with
         # its own session (KV) on every device; pages keep 4 sessions
         self.chat_slots = threading.BoundedSemaphore(int(__import__("os").environ.get("NODATACENTERSJUSTFRIENDS_CHATS", "4")))
-        self.lock = threading.Event()
         self.done = threading.Event()
-        self.max_workers = 1
-        self.vacant: list = []          # browser stages whose device dropped
         self.have: dict[str, set] = {}  # device name -> {"model:start-end"} it holds
-        self.dev: dict[str, str] = {}   # seat name -> stable device id from the page
-        self.seat_lock = threading.Lock()
-        self.fleet = None               # mesh.fleet.Fleet under --plan auto
+        self.fleet = None               # mesh.fleet.Fleet: devices join, get checked, seated
         self.bits = 8                   # device slices: 8 = int8 rows, 4 = Q4 groups
-
-    def mark_vacant(self, stage) -> None:
-        with self.seat_lock:
-            if self.workers.get(stage.name) is stage.conn:
-                self.workers.pop(stage.name, None)
-            if stage not in self.vacant:
-                self.vacant.append(stage)
-        print(json.dumps({"event": "seat_open", "worker": stage.name,
-                          "layers": list(stage.layers)}), flush=True)
-
-    def take_vacant(self):
-        with self.seat_lock:
-            return self.vacant.pop(0) if self.vacant else None
-
-    def wait_for(self, count: int, timeout: float) -> bool:
-        deadline = __import__("time").time() + timeout
-        while len(self.workers) < count:
-            if __import__("time").time() > deadline:
-                return False
-            self.lock.wait(0.25)
-            self.lock.clear()
-        return True
-
 
 def code_version() -> str:
     """Hash of the page + engine code: pages redial when it is unchanged and
@@ -252,7 +222,6 @@ document.getElementById('go').onclick=async()=>{
 
             query = parse_qs(urlparse(self.path).query)
             token = (query.get("token") or [""])[0]
-            name = (query.get("name") or ["browser"])[0]
             if token != state.token:
                 self._send(403, b'{"error":"bad token"}', "application/json")
                 return
@@ -285,130 +254,18 @@ document.getElementById('go').onclick=async()=>{
             except OSError:
                 pass
             sock = WSSocket(self.connection, "/ws", dict(self.headers.items()))
-            if state.fleet is not None:
-                if not public.ws_open(self):          # per-address / total device caps
-                    self.close_connection = True
-                    return
-                try:
-                    state.fleet.join(sock, query)
-                finally:
-                    public.ws_closed(self)
+            if state.fleet is None:                    # host still starting
+                sock.close()
                 self.close_connection = True
                 return
-            dev = (query.get("dev") or [""])[0][:32]
-            if dev:
-                self._replace_own_seat(dev)
-            if state.pipeline is not None:
-                self._rejoin(sock, dev)
+            if not public.ws_open(self):              # per-address / total device caps
+                self.close_connection = True
                 return
-            if len(state.workers) >= state.max_workers:
-                from .protocol import send_frame as _send
-
-                try:
-                    _send(sock, {"op": "hello", "ok": False,
-                                 "error": f"this host accepts {state.max_workers} "
-                                          f"worker(s) and already has "
-                                          f"{len(state.workers)}; start the host with "
-                                          f"--workers N for more devices"})
-                finally:
-                    sock.close()
-                print(json.dumps({"event": "worker_rejected", "reason": "full"}),
-                      flush=True)
-                return
-            # Every device opens the same URL, so names collide ("device").
-            # Make each one unique instead of refusing the second phone.
-            base, suffix = name, 2
-            while name in state.workers:
-                name = f"{base}-{suffix}"
-                suffix += 1
-            from .protocol import Connection, recv_frame, send_frame
-
-            conn = Connection(sock, f"ws:{name}")
-            state.have[name] = set(filter(None, (query.get("have") or [""])[0].split(",")))
-            if dev:
-                state.dev[name] = dev
-            state.assigned[name] = True
-            state.workers[name] = conn
-            state.lock.set()
-            print(json.dumps({"event": "worker_connected", "name": name}), flush=True)
-            # Keep this connection open for the coordinator thread, which owns all
-            # reads from here on. Reading here too would steal its replies.
             try:
-                while not state.done.wait(0.25):
-                    pass
-            except KeyboardInterrupt:
-                pass
-            print(json.dumps({"event": "worker_released", "name": name}), flush=True)
-
-        def _replace_own_seat(self, dev: str) -> None:
-            """The same device connected again, so its old connection is dead or
-            stale. Free that seat now instead of refusing the device as "full"."""
-            old = [n for n, d in list(state.dev.items()) if d == dev]
-            for name in old:
-                stage = None
-                if state.pipeline is not None:
-                    stage = next((s for s in state.pipeline.stages
-                                  if isinstance(s, WSStage) and s.name == name), None)
-                if stage is not None and not stage._closed:
-                    stage._lost("the device reconnected")
-                elif stage is None:
-                    conn = state.workers.pop(name, None)
-                    try:
-                        if conn is not None:
-                            conn.sock.close()
-                    except OSError:
-                        pass
-                state.dev.pop(name, None)
-                print(json.dumps({"event": "seat_replaced", "worker": name}), flush=True)
-
-        def _rejoin(self, sock, dev: str = "") -> None:
-            """A device connects after the run started: give it a dropped seat."""
-            from .protocol import Connection, ProtocolError, recv_frame, send_frame
-            from .wsproto import WSError
-
-            stage = state.take_vacant()
-            if stage is None:
-                try:
-                    send_frame(sock, {"op": "hello", "ok": False, "full": True,
-                                      "error": "every seat is taken; this page will "
-                                               "keep checking"})
-                finally:
-                    sock.close()
-                print(json.dumps({"event": "worker_rejected", "reason": "full"}),
-                      flush=True)
-                return
-            start, end = stage.layers
-            try:
-                send_frame(sock, {"op": "hello", "proto": 1, "token": state.token,
-                                  "name": stage.name, "model": state.model_id,
-                                  "start": start, "end": end, "session": "probe"})
-                reply, _ = recv_frame(sock)
-                while reply.get("op") in ("progress", "tick"):
-                    reply, _ = recv_frame(sock)
-                if not reply.get("ok"):
-                    raise RuntimeError(reply.get("error"))
-            except (OSError, ConnectionError, ProtocolError, WSError, RuntimeError) as exc:
-                state.mark_vacant(stage)
-                print(json.dumps({"event": "rejoin_failed", "worker": stage.name,
-                                  "error": f"{type(exc).__name__}: {exc}"}), flush=True)
-                try:
-                    sock.close()
-                except OSError:
-                    pass
-                return
-            conn = Connection(sock, f"ws:{stage.name}")
-            stage.rebind(conn)
-            with state.seat_lock:
-                state.workers[stage.name] = conn
-                if dev:
-                    state.dev[stage.name] = dev
-            print(json.dumps({"event": "worker_rejoined", "worker": stage.name,
-                              "layers": [start, end]}), flush=True)
-            try:
-                while not state.done.wait(0.25):
-                    pass
-            except KeyboardInterrupt:
-                pass
+                state.fleet.join(sock, query)
+            finally:
+                public.ws_closed(self)
+            self.close_connection = True
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib API
             if not public.gate(self, state, "POST"):
@@ -592,15 +449,12 @@ def _run_stream(state, coordinator, prompt, max_tokens, opts, emit):
     return res
 
 
-def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
-               port: int, tls: bool, check: bool, workers: int = 1,
-               phone_layers: int = 0, generate: bool = False,
-               prompt: str = "In two sentences, what is a peer-to-peer inference pod?",
-               max_tokens: int = 48, rows: int = 1, chat: bool = False,
-               plan: str = "even", mac_max_layers: int = 0,
+def serve_host(model_path: str, token: str, host: str, port: int, tls: bool, *,
+               workers: int = 1, plan: str = "auto", mac_max_layers: int = 0,
                desktop_budget_mb: int = 0, budgets: dict | None = None,
                grace: float = 30.0, settle: float = 3.0, load_idle: float = 45.0,
                mac_int8: bool = False, bits: int = 8) -> int:
+    """Serve the app and the device socket; the fleet seats devices (docs/DEVICE_RULES.md)."""
     from .qwen3 import load_config
 
     cfg, _ = load_config(model_path)
@@ -608,8 +462,6 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
     MAC_WEIGHTS["format"] = "q4" if bits == 4 else "int8"
     state = HostState(model_path, cfg.hidden, token)
     state.bits = bits
-    _HAVE_REF["have"] = state.have
-    state.max_workers = max(1, workers)
     handler = make_handler(state)
     server = ThreadingHTTPServer((host, port), handler)
     scheme = "http"
@@ -625,196 +477,29 @@ def serve_host(model_path: str, layers: tuple[int, int], token: str, host: str,
     links = [f"{scheme}://{a}:{port}" for a in addresses]
     worker_url = f"{links[0]}/worker?token={token}&name=device"
     Path("host.json").write_text(json.dumps(
-        {"url": worker_url, "token": token, "port": port, "layers": list(layers),
+        {"url": worker_url, "token": token, "port": port,
          "tls": tls, "urls": links, "workers": workers}, indent=2) + "\n")
-    print(json.dumps({"event": "host_ready", "urls": links, "layers": list(layers),
+    print(json.dumps({"event": "host_ready", "urls": links,
                       "workers": workers, "worker_page": worker_url, "tls": tls,
                       "home_page": f"{links[0]}/?token={token}"}),
           flush=True)
 
-    if plan in ("auto", "throughput") and chat:
-        from .fleet import Fleet
+    from .fleet import Fleet
 
-        state.fleet = Fleet(state, model_path, cfg, token, min_workers=workers,
-                            light_path=os.environ.get("NODATACENTERSJUSTFRIENDS_LIGHT") or None,
-                            mac_max_layers=mac_max_layers, desktop_budget_mb=desktop_budget_mb,
-                            budgets=budgets, grace=grace, settle=settle, load_idle=load_idle,
-                            bits=bits, objective=plan)
-        print(json.dumps({"event": "waiting_for_workers", "need": workers, "open": worker_url,
-                          "note": "at least this many; more may join at any time"}), flush=True)
-        try:
-            state.fleet.run()
-        except KeyboardInterrupt:
-            return 0
-        finally:
-            state.done.set()
-        return 0
-
-    if phone_layers <= 0:
-        phone_layers = min(cfg.layers - 4, 8 * workers)
-    # Wait for the devices, send each its layers, and collect every reply. A
-    # device that drops or fails while loading is removed and the host waits for
-    # it (or another device) to join instead of giving up on the whole run. With
-    # the auto-reconnecting worker page that needs no one to touch the phone.
-    while True:
-        print(json.dumps({"event": "waiting_for_workers", "need": workers,
-                          "open": worker_url}), flush=True)
-        if not state.wait_for(workers, timeout=3600):
-            print(json.dumps({"event": "check_failed", "error": "not enough workers"}),
-                  flush=True)
-            return 1
-        names = list(state.workers)[:workers]
-        if plan == "auto":
-            measured, lost = probe_workers(state, names, cfg, token, desktop_budget_mb, budgets)
-            if lost:
-                for name in lost:
-                    conn = state.workers.pop(name, None)
-                    try:
-                        if conn is not None:
-                            conn.sock.close()
-                    except OSError:
-                        pass
-                print(json.dumps({"event": "worker_lost_during_load", "workers": lost,
-                                  "note": "lost while measuring; waiting"}), flush=True)
-                continue
-            from .planner import PlanError
-
-            try:
-                names, ranges, local_start = auto_plan(model_path, cfg, names, measured,
-                                                       mac_max_layers)
-            except PlanError as exc:
-                print(json.dumps({"event": "plan_failed", "error": str(exc),
-                                  "hint": "add devices, or raise --mac-max-layers"}),
-                      flush=True)
-                return 1
-        else:
-            ranges = assign_ranges(names, phone_layers, cfg.layers)
-            names = match_saved(names, ranges, state.have, Path(model_path).name)
-            local_start = ranges[-1][1] if ranges else 0
-        if local_start >= cfg.layers:
-            print(json.dumps({"event": "check_failed",
-                              "error": "the phones would run every layer; reduce "
-                                       "--phone-layers"}), flush=True)
-            return 1
-        conns = {n: state.workers.get(n) for n in names}
-        failed = load_workers(state, names, ranges, token, Path(model_path).name)
-        if not failed:
-            break
-        for name in failed:
-            conn = conns.get(name)
-            # A reconnecting device may already hold this name on a new
-            # connection; only drop the connection that actually failed.
-            if conn is not None and state.workers.get(name) is conn:
-                state.workers.pop(name, None)
-            try:
-                if conn is not None:
-                    conn.sock.close()
-            except OSError:
-                pass
-        print(json.dumps({"event": "worker_lost_during_load", "workers": failed,
-                          "note": "waiting for the device to reconnect"}), flush=True)
-
-    from .coordinator import Coordinator
-    from .qwen3 import BlockRunner, load_blocks
-
-    import torch
-
-    stages = []
-    for name, span in zip(names, ranges):
-        stages.append(WSStage(name, state.workers[name], span))
-    if generate:
-        blocks = load_blocks(model_path, cfg, local_start, cfg.layers, dtype=torch.float32)
-    else:
-        from .gpucheck import dequantized_blocks
-
-        local_device = "mps" if torch.backends.mps.is_available() else "cpu"
-        local_dtype = mac_dtype(cfg, cfg.layers - local_start, local_device)
-        blocks = dequantized_blocks(model_path, local_start, cfg.layers, dtype=local_dtype,
-                                    device=local_device)
-    local_device = "mps" if torch.backends.mps.is_available() else "cpu"
-    if generate:
-        local_dtype = torch.float32
-    print(json.dumps({"event": "mac_stage", "layers": cfg.layers - local_start,
-                      "dtype": str(local_dtype).replace("torch.", "")}), flush=True)
-    stages.append(LocalStage(BlockRunner(cfg, blocks, local_start,
-                                         device=local_device, dtype=local_dtype),
-                             (local_start, cfg.layers)))
-    del blocks   # BlockRunner holds the tensors; drop the list's references
-    print(json.dumps({"event": "local_device", "device": local_device,
-                      "layers": [local_start, cfg.layers]}), flush=True)
-    pipeline = HostPipeline(stages, cfg)
-    for stage in stages:
-        if isinstance(stage, WSStage):
-            stage.on_lost = state.mark_vacant
-    state.pipeline = pipeline
-    state.model_id = Path(model_path).name
-    print(json.dumps({"event": "pipeline", "stages": [
-        {"name": s.name, "layers": list(s.layers)} for s in pipeline.stages]}), flush=True)
-
+    state.fleet = Fleet(state, model_path, cfg, token, min_workers=workers,
+                        light_path=os.environ.get("NODATACENTERSJUSTFRIENDS_LIGHT") or None,
+                        mac_max_layers=mac_max_layers, desktop_budget_mb=desktop_budget_mb,
+                        budgets=budgets, grace=grace, settle=settle, load_idle=load_idle,
+                        bits=bits, objective=plan)
+    print(json.dumps({"event": "waiting_for_workers", "need": workers, "open": worker_url,
+                      "note": "at least this many; more may join at any time"}), flush=True)
     try:
-        if chat:
-            from .coordinator import Coordinator as _Coord
-
-            state.coordinator = _Coord(model_path, pipeline, device=local_device,
-                                       dtype=torch.float32)
-            print(json.dumps({"event": "chat_ready", "url": f"{links[0]}/",
-                              "stages": [{"name": st.name, "layers": list(st.layers)}
-                                         for st in pipeline.stages]}), flush=True)
-            try:
-                while True:
-                    threading.Event().wait(1.0)
-            except KeyboardInterrupt:
-                return 0
-
-        if generate:
-            coordinator = Coordinator(model_path, pipeline, device=local_device,
-                                      dtype=torch.float32)
-            result = coordinator.generate(prompt, max_tokens=max_tokens, temperature=0.0,
-                                          on_token=lambda _t, text: print(text, end="",
-                                                                          flush=True))
-            print(flush=True)
-            report = result.to_dict()
-            Path("evidence").mkdir(exist_ok=True)
-            Path("evidence/host-generate.json").write_text(
-                json.dumps(report, indent=2) + "\n")
-            print(json.dumps({"event": "generated", "text": result.text,
-                              "tokens_per_second": report.get("tokens_per_second"),
-                              "stages": [s.stats() for s in pipeline.stages]}), flush=True)
-            return 0
-
-        # parity: one activation through every stage, compared with torch
-        from .gpucheck import case_vector, compare
-
-        import numpy as np
-
-        vector = torch.from_numpy(
-            np.tile(case_vector(cfg.hidden), (rows, 1)).copy())
-        import time
-
-        begin = time.perf_counter()
-        hidden = pipeline.forward("probe", 0, vector)
-        total_ms = (time.perf_counter() - begin) * 1000.0
-        got = hidden.numpy().reshape(-1)
-        report = compare(model_path, 0, cfg.layers, got, rows=rows)
-        report["per_stage_ms"] = {s.name: round(s.last_ms, 2) for s in pipeline.stages}
-        report["total_ms"] = round(total_ms, 2)
-        report["transport"] = "websocket+in-process"
-        Path("evidence").mkdir(exist_ok=True)
-        Path("evidence/wire-parity.json").write_text(json.dumps(report, indent=2) + "\n")
-        print(json.dumps({"event": "wire_parity", "report": report}), flush=True)
-        ok = report["quantized"]["relative_l2"] < 1e-3
-        print(json.dumps({"event": "check_done", "ok": ok,
-                          "note": "staying up so the devices keep their connection; "
-                                  "reload a device page to re-run, Ctrl-C to stop"}),
-              flush=True)
-        try:
-            while True:
-                threading.Event().wait(1.0)
-        except KeyboardInterrupt:
-            return 0
-        return 0 if ok else 1
+        state.fleet.run()
+    except KeyboardInterrupt:
+        return 0
     finally:
         state.done.set()
+    return 0
 
 
 class _Spec:
@@ -888,83 +573,14 @@ def _layer_params(cfg) -> int:
     return attn + cfg.hidden * cfg.intermediate * 3
 
 
-def probe_workers(state, names, cfg, token, desktop_budget_mb=0, budgets=None):
-    """Ask every device to time one layer of this model; also measure its round
-    trip. Returns ({name: {ms_per_layer, budget_mb, round_trip_ms}}, lost)."""
-    import time
-
-    from .protocol import ProtocolError, recv_frame, send_frame
-    from .wsproto import WSError
-
-    lost_errors = (OSError, ConnectionError, ProtocolError, WSError, ValueError)
-    sent, measured, lost = {}, {}, []
-    for name in names:
-        try:
-            send_frame(state.workers[name].sock,
-                       {"op": "probe", "id": 0, "token": token, "hidden": cfg.hidden,
-                        "heads": cfg.heads, "kv_heads": cfg.kv_heads,
-                        "head_dim": cfg.head_dim, "intermediate": cfg.intermediate,
-                        # laptops/desktops: how much of the page's memory may hold layers
-                        "desktop_budget_mb": desktop_budget_mb or None,
-                        "budgets": budgets or None})
-            sent[name] = time.perf_counter()
-        except lost_errors:
-            lost.append(name)
-    for name in names:
-        if name in lost:
-            continue
-        try:
-            reply, _ = recv_frame(state.workers[name].sock)
-            while reply.get("op") in ("progress", "tick"):
-                reply, _ = recv_frame(state.workers[name].sock)
-        except lost_errors:
-            lost.append(name)
-            continue
-        if not reply.get("ok"):
-            # The device is connected but can't compute (e.g. no WebGPU in this
-            # browser). Keep it as a standby with no memory so the planner gives
-            # it 0 layers; dropping it would just make it reconnect and fail
-            # again forever.
-            print(json.dumps({"event": "probe_failed", "name": name,
-                              "error": reply.get("error"),
-                              "note": "kept as standby, 0 layers"}), flush=True)
-            measured[name] = {"ms_per_layer": 1e6, "budget_mb": 0.0,
-                              "round_trip_ms": 0.0, "kind": "no-gpu"}
-            continue
-        # Round trip: best of 5 tiny pings, one device at a time (the probes
-        # ran in parallel, so their wall time is not a round trip).
-        rtt = None
-        try:
-            pings = []
-            for _ in range(5):
-                begin = time.perf_counter()
-                send_frame(state.workers[name].sock, {"op": "ping", "id": 0, "token": token})
-                pong, _ = recv_frame(state.workers[name].sock)
-                while pong.get("op") in ("progress", "tick"):
-                    pong, _ = recv_frame(state.workers[name].sock)
-                pings.append((time.perf_counter() - begin) * 1000.0)
-            rtt = min(pings)
-        except lost_errors:
-            lost.append(name)
-            continue
-        # + ~2 ms the device spends encoding/submitting its GPU work per pass
-        rtt += 2.0
-        measured[name] = {"ms_per_layer": float(reply["ms_per_layer"]),
-                          "budget_mb": float(reply.get("budget_mb", 700)),
-                          "round_trip_ms": round(rtt, 1), "kind": reply.get("kind")}
-        print(json.dumps({"event": "device_measured", "name": name, **measured[name]}),
-              flush=True)
-    return measured, lost
-
-
 _MAC_MS_CACHE: dict = {}
-
 
 # --mac-int8: layers beyond what fits in float16 are kept as int8 (half the
 # memory, ~2x slower per layer); the rest stay float16 at full speed. Set once
 # by serve_host.
 SCOUT_POOL_TIMEOUT_S = 30.0   # one Scout-pool step (prompt or word) must come back within this
 MAC_WEIGHTS = {"int8": False, "format": "int8"}   # overflow format: int8 or q4
+WAN = {"ms": 0.0}      # added one-way delay per network leg (internet emulation)
 
 
 def _overflow_ratio() -> float:
@@ -1032,13 +648,6 @@ def _mac_ms_per_layer(model_path: str, cfg, device: str, dtype) -> float:
     return ms
 
 
-_HAVE_REF: dict = {}
-
-
-def state_have() -> dict:
-    return _HAVE_REF.get("have", {})
-
-
 def match_saved_same_size(names, ranges, have, model_id):
     out = list(names)
     for i, (start, end) in enumerate(ranges):
@@ -1079,103 +688,6 @@ def mac_layer_budget(cfg, dtype) -> int:
     print(json.dumps({"event": "mac_memory_check", "layers_fit": n, "per_layer_mb": round(per_layer / 2 ** 20),
                       "headroom_mb": None if head is None else head // 2 ** 20}), flush=True)
     return n
-
-
-def auto_plan(model_path, cfg, order, measured, mac_max_layers=0):
-    """Speed-aware placement (see mesh.planner). Returns (names, ranges, local_start)."""
-    import torch
-
-    from .planner import Device, plan_latency, ranges_from_plan
-
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
-    dtype = mac_dtype(cfg, cfg.layers, device)
-    mac_ms = mac_ms_per_layer(model_path, cfg, device, dtype)
-    fit = mac_layer_budget(cfg, dtype)
-    mac_cap = min(mac_max_layers, fit) if mac_max_layers else fit   # a set cap never overrides what fits
-    layer_bytes = _layer_params(cfg) + 4 * (cfg.heads * cfg.head_dim * 2 + cfg.hidden * 2
-                                            + cfg.kv_heads * cfg.head_dim * 2
-                                            + cfg.intermediate * 2)
-    devices = [Device(n, measured[n]["ms_per_layer"],
-                      int(measured[n]["budget_mb"] * 1e6 // layer_bytes),
-                      measured[n]["round_trip_ms"]) for n in order if n in measured]
-    plan = plan_latency(devices, cfg.layers, mac_ms, min(mac_cap, cfg.layers))
-    order = [d.name for d in devices]
-    names, ranges, local_start = ranges_from_plan(plan, order)
-    # Devices that got the same number of layers can trade ranges: hand each the
-    # range it already has saved so nobody re-downloads (seen 2026-11-16: both
-    # re-downloaded 303 MB because they joined in the other order).
-    names = match_saved_same_size(names, ranges, state_have(), Path(model_path).name)
-    # Fixed per-token cost on the Mac that no placement changes: the fp32 output
-    # head (vocab x hidden) read once per token, estimated from the Mac's own
-    # measured speed on a layer.
-    mac_layer_bytes = _layer_params(cfg) * (2 if dtype == torch.float16 else 4)
-    head_ms = (cfg.vocab * cfg.hidden * 4) / (mac_layer_bytes / max(mac_ms, 1e-3))
-    predicted = plan["ms_per_token"] + head_ms
-    print(json.dumps({"event": "plan", "mac_ms_per_layer": round(mac_ms, 2),
-                      "mac_max_layers": mac_cap, "mac_layers": plan["mac_layers"],
-                      "devices": {d.name: {"layers": plan["layers"][d.name],
-                                           "ms_per_layer": d.ms_per_layer,
-                                           "max_layers": d.max_layers,
-                                           "round_trip_ms": d.round_trip_ms}
-                                  for d in devices},
-                      "head_ms": round(head_ms, 1),
-                      "predicted_ms_per_token": round(predicted, 1)}), flush=True)
-    return names, ranges, local_start
-
-
-def load_workers(state, names, ranges, token, model_id) -> list[str]:
-    """Send every device its layer range, then collect the replies.
-
-    All assignments go out before any reply is read, so the devices download and
-    build their layers at the same time. Returns the names of devices that
-    dropped or refused; every forward must wait until this returns [].
-    """
-    from .protocol import ProtocolError, recv_frame, send_frame
-    from .wsproto import WSError
-
-    lost = (OSError, ConnectionError, ProtocolError, WSError, ValueError)
-    failed: list[str] = []
-    for name, span in zip(names, ranges):
-        try:
-            send_frame(state.workers[name].sock,
-                       {"op": "hello", "proto": 1, "token": token, "name": name,
-                        "model": model_id, "start": span[0], "end": span[1],
-                        "session": "probe"})
-        except lost as exc:
-            print(json.dumps({"event": "worker_failed", "name": name,
-                              "error": f"{type(exc).__name__}: {exc}"}), flush=True)
-            failed.append(name)
-    for name, span in zip(names, ranges):
-        if name in failed:
-            continue
-        try:
-            # Devices send {"op": "progress"} every few seconds while they
-            # download and load; anything else is the hello reply.
-            last_logged = 0.0
-            while True:
-                reply, _ = recv_frame(state.workers[name].sock)
-                if reply.get("op") not in ("progress", "tick"):
-                    break
-                import time as _time
-                if _time.time() - last_logged > 15:
-                    last_logged = _time.time()
-                    got, total = reply.get("got", 0), reply.get("total", 0)
-                    print(json.dumps({"event": "worker_loading", "name": name,
-                                      "mb": round(got / 1e6), "of_mb": round(total / 1e6)}),
-                          flush=True)
-        except lost as exc:
-            print(json.dumps({"event": "worker_failed", "name": name,
-                              "error": f"{type(exc).__name__}: {exc}"}), flush=True)
-            failed.append(name)
-            continue
-        print(json.dumps({"event": "worker_hello", "name": name, "reply": reply}),
-              flush=True)
-        if not reply.get("ok"):
-            failed.append(name)
-    return failed
-
-
-WAN = {"ms": 0.0}      # added one-way delay per network leg (internet emulation)
 
 
 class WSStage:
@@ -1840,30 +1352,3 @@ def _build_local_stage(model_path: str, cfg, local_start: int):
                       "overflow_layers": k, "overflow_format": MAC_WEIGHTS["format"]}),
           flush=True)
     return stage
-
-
-def match_saved(names: list[str], ranges, have: dict, model_id: str) -> list[str]:
-    """Order devices so each gets a layer range it already holds where possible."""
-    left = list(names)
-    ordered = []
-    for start, end in ranges:
-        want = f"{model_id}:{start}-{end}"
-        pick = next((n for n in left if want in have.get(n, ())), None)
-        ordered.append(pick)
-        if pick is not None:
-            left.remove(pick)
-    return [n if n is not None else left.pop(0) for n in ordered]
-
-
-def assign_ranges(worker_names: list[str], phone_layers: int, total: int):
-    """Split the phone-run layers evenly; the Mac keeps the remainder."""
-    count = len(worker_names)
-    if count == 0:
-        return []
-    per = max(1, phone_layers // count)
-    ranges, cursor = [], 0
-    for index, name in enumerate(worker_names):
-        end = total if index == count - 1 and phone_layers >= total else cursor + per
-        ranges.append((cursor, end))
-        cursor = end
-    return ranges

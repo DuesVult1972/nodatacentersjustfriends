@@ -21,7 +21,7 @@ echo "drafters: $NODATACENTERSJUSTFRIENDS_DRAFT"
 NODATACENTERSJUSTFRIENDS_MAC_MS=3.3 PYTHONPATH=. nohup ./.venv/bin/python -u -m mesh.cli host \
   --model models/Qwen3-14B-AWQ --bits 4 --workers "$MIN" --plan throughput \
   --mac-int8 --mac-max-layers 30 --desktop-budget-mb 3000 --budget desktop-webgl=800 \
-  --draft-model "$NODATACENTERSJUSTFRIENDS_DRAFT" --port 8780 --tls --chat --token=nodatacentersjustfriends > "$LOG" 2>&1 &
+  --draft-model "$NODATACENTERSJUSTFRIENDS_DRAFT" --port 8780 --tls --token=nodatacentersjustfriends > "$LOG" 2>&1 &
 echo "host log: $LOG"
 sleep 8
 grep -o '"worker_page": "[^"]*"' "$LOG"

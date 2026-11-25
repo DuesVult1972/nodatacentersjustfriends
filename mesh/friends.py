@@ -245,12 +245,6 @@ def _peers(state) -> list[dict]:
             out.append(dict(d, dev=getattr(p, "dev", "") if p else "",
                             work=getattr(p, "forwards_ok", 0) if p else 0,
                             progress=getattr(p, "load_progress", None) if p else None))
-    elif state.pipeline is not None:
-        for st in state.pipeline.stages:
-            if st.name in ("mac", "light"):
-                continue
-            out.append({"name": st.name, "layers": list(st.layers), "state": "serving",
-                        "dev": state.dev.get(st.name, ""), "work": getattr(st, "forwards_ok", 0)})
     return out
 
 
@@ -326,7 +320,8 @@ def friends_status(state, dev: str = "", client: str = "") -> dict:
     gear = [{"name": d.get("name"), "kind": d.get("kind"), "layers": d.get("layers"),
              "state": d.get("state"), "ms_per_layer": d.get("ms_per_layer"),
              "work": d.get("work", 0), "this": bool(dev and d.get("dev") == dev),
-             "model": d.get("model"), "memory_mb": d.get("memory_mb"), "pool": d.get("pool")} for d in peers]
+             "model": d.get("model"), "memory_mb": d.get("memory_mb"), "pool": d.get("pool"),
+             "no_layers": d.get("no_layers")} for d in peers]
     return {
         "demo": demo, "at": time.time(),
         "status": state.fleet.status if state.fleet is not None else "",
@@ -334,7 +329,11 @@ def friends_status(state, dev: str = "", client: str = "") -> dict:
         "regions": regions, "gear": gear,
         "host_layers": (state.fleet.summary().get("mac_layers") if state.fleet is not None
                         else None),
-        "crew": dict({"available": ok_h, "why": why_h, "model": name_h, "preview": True}, **_crew_loading(state, peers, ok_h)),
+        "crew": dict({"available": ok_h, "why": why_h, "model": name_h, "preview": True,
+                      # a device dropped and the crew is reloading its part (an answer waits)
+                      "recovering": (state.fleet.status if state.fleet is not None and
+                                     state.fleet.status.startswith("a device dropped") else "")},
+                     **_crew_loading(state, peers, ok_h)),
         "scout": {"available": ok_l, "why": why_l, "model": name_l,
                   "state": lm.state if lm else "off",
                   "where": ("pool" if getattr(state, "scout_pool", None) is not None else "host" if ok_l else "off"),

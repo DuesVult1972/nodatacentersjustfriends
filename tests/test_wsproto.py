@@ -119,6 +119,16 @@ class HostEndpointTest(unittest.TestCase):
         from mesh.host import HostState, make_handler
 
         state = HostState("models/Qwen3-0.6B", 1024, "tok")
+        joined = {}
+
+        class FakeFleet:                     # the host hands every device socket to the fleet
+            status = "test"
+
+            def join(self, sock, query):
+                joined[query["name"][0]] = sock
+                state.done.wait(10)
+
+        state.fleet = FakeFleet()
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         sock = socket.create_connection(("127.0.0.1", server.server_address[1]))
@@ -133,9 +143,9 @@ class HostEndpointTest(unittest.TestCase):
                 head += sock.recv(1)
             self.assertIn(b" 101 ", head.split(b"\r\n")[0])
             deadline = time.time() + 5
-            while "a" not in state.workers and time.time() < deadline:
+            while "a" not in joined and time.time() < deadline:
                 time.sleep(0.02)
-            conn = state.workers["a"]
+            conn = joined["a"]
             sizes = [16, 60_000, 65_536, 65_700, 131_138, 262_144, 1_048_576]
             for request_id, size in enumerate(sizes):
                 blob = os.urandom(size)
@@ -144,8 +154,8 @@ class HostEndpointTest(unittest.TestCase):
                 if size == 131_138:     # the exact 1.7B reply, Chrome's exact layout
                     splits = [CHROME_131K[0] + len(frame) - size] + CHROME_131K[1:]
                 sock.sendall(chrome_message(frame, splits))
-                conn.sock.settimeout(5)
-                header, got = recv_frame(conn.sock)
+                conn.settimeout(5)
+                header, got = recv_frame(conn)
                 self.assertEqual(header["id"], request_id, size)
                 self.assertEqual(got, blob, size)
         finally:

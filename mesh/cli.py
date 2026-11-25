@@ -10,27 +10,15 @@ def main(argv=None) -> int:
 
     host = sub.add_parser("host", help="serve a browser worker page over WebSocket")
     host.add_argument("--model", default="models/Qwen3-0.6B")
-    host.add_argument("--layers", default="0:4", help="layer range the browser runs")
     host.add_argument("--token", default=None)
     host.add_argument("--host", default="0.0.0.0")
     host.add_argument("--port", type=int, default=8770)
     host.add_argument("--tls", action="store_true")
-    host.add_argument("--check", action="store_true",
-                      help="wait for the devices, then verify the whole pipeline")
     host.add_argument("--workers", type=int, default=1,
                       help="how many browser workers to wait for (--plan auto: the minimum; more may join)")
-    host.add_argument("--phone-layers", type=int, default=0,
-                      help="layers the phones run in total (default 8 per device)")
-    host.add_argument("--generate", action="store_true",
-                      help="generate text through the phones + this Mac")
-    host.add_argument("--prompt", default="In two sentences, what is a peer-to-peer "
-                                          "inference pod?")
-    host.add_argument("--max-tokens", type=int, default=48)
-    host.add_argument("--plan", choices=["even", "auto", "throughput"], default="even",
-                      help="even: --phone-layers split evenly; auto: measure every "
-                           "device and place layers to minimise time per token; "
-                           "throughput: same, but minimise the slowest stage (several "
-                           "chats at once)")
+    host.add_argument("--plan", choices=["auto", "throughput"], default="auto",
+                      help="auto: place layers to minimise time per token; throughput: "
+                           "minimise the slowest stage (several chats at once)")
     host.add_argument("--desktop-budget-mb", type=int, default=0,
                       help="MB of layers a laptop/desktop browser worker may hold "
                            "(default 1500; ~2500 suits an 8 GB Mac)")
@@ -59,10 +47,6 @@ def main(argv=None) -> int:
                            "half the memory; needed for models like Qwen3-14B")
     host.add_argument("--mac-max-layers", type=int, default=0,
                       help="cap on layers this Mac runs under --plan auto (0 = by memory)")
-    host.add_argument("--chat", action="store_true",
-                      help="serve a chat box that runs prompts through the phones")
-    host.add_argument("--rows", type=int, default=1,
-                      help="activation rows per check (2 = prefill-like)")
     host.set_defaults(func=None)
 
     args = parser.parse_args(argv)
@@ -71,18 +55,14 @@ def main(argv=None) -> int:
 
         from .host import serve_host
 
-        start, end = (int(v) for v in args.layers.split(":"))
         if args.draft_model:
             import os as _os
             _os.environ["NODATACENTERSJUSTFRIENDS_DRAFT"] = args.draft_model
         if args.light:
             import os as _os
             _os.environ["NODATACENTERSJUSTFRIENDS_LIGHT"] = args.light
-        return serve_host(args.model, (start, end), args.token or _secrets.token_urlsafe(16),
-                          args.host, args.port, args.tls, args.check,
-                          workers=args.workers, phone_layers=args.phone_layers,
-                          generate=args.generate, prompt=args.prompt,
-                          max_tokens=args.max_tokens, rows=args.rows, chat=args.chat,
+        return serve_host(args.model, args.token or _secrets.token_urlsafe(16),
+                          args.host, args.port, args.tls, workers=args.workers,
                           plan=args.plan, mac_max_layers=args.mac_max_layers,
                           desktop_budget_mb=args.desktop_budget_mb,
                           budgets={k: int(v) for k, v in (b.split("=", 1) for b in args.budget)},

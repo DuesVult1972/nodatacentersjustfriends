@@ -44,12 +44,19 @@ function startPage(why) {
   current = w;
   w.on('message', (m) => {
     if (m.type === 'log') { if (process.env.SIM_VERBOSE) log(m.text); return; }
+    if (m.type === 'oom') {
+      log(`out of memory loading layer ${m.layers} (limit ${profile.mem_layers}): page killed`);
+      kill('killed (out of memory)');
+      return;
+    }
     if (m.type === 'load-start') {
       loads += 1;
       log(`load #${loads}: ${m.layers} layer(s)`);
       if (profile.mem_layers !== undefined && m.layers > profile.mem_layers) {
-        log(`out of memory at ${m.layers} layers (limit ${profile.mem_layers}): page killed`);
-        setTimeout(() => kill('killed (out of memory)'), 300);
+        // the page itself reports the layer that doesn't fit ('oom' below); this is
+        // only a fallback for a load that never reports per-layer progress
+        const me = w;
+        setTimeout(() => { if (current === me) { log(`out of memory at ${m.layers} layers (limit ${profile.mem_layers}, no per-layer report): page killed`); kill('killed (out of memory)'); } }, 5000);
       } else if (profile.drop_load === loads) {
         log('network drop during load');
         w.postMessage({ type: 'drop' });

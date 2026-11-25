@@ -46,11 +46,20 @@ running jobs per address (`mesh/public.py`).
 | Timers | probe 120 s total, 60 s of silence ends it |
 | Status | OK (`basic`) |
 
-### 3. Seat or standby
+### 3. Who carries layers (Decision #180)
 
 | | |
 |---|---|
-| Rule | Once enough devices are connected and nothing has changed for 3 s, the host plans who runs which layers: the fastest chain within every device's limit. It never plans a device above what an identical device crashed at. Devices the plan doesn't need wait as **standbys**. If everyone connected together can't hold the model, the host says how many layers short it is and waits. |
+| Rule | A device carries layers only if it holds a **real share**: at least 5% of the model's layers (2 of 28, 5 of the 235B's 94). It must also **keep up**: no more than 8× slower per layer than the fastest device holding a real share. No slice is ever smaller than the minimum. A device below either line never carries layers, even when the pool is short of memory: the host waits for a strong device rather than build a fragile chain. Weak devices stay connected for jobs off the answer's critical path (seeding slices, checking math; not built yet). |
+| Why | Every device in the chain adds one internet trip to every word, plus its own risk of dropping. An old phone holding about 1% of the model costs more than it gives. |
+| Settings | `NODATACENTERSJUSTFRIENDS_MIN_SHARE` (0.05), `NODATACENTERSJUSTFRIENDS_SPEED_FACTOR` (8) |
+| Status | OK (`tonight`, `pooled_235b_shape`) |
+
+### 3b. Seat or standby
+
+| | |
+|---|---|
+| Rule | Once enough devices are connected and nothing has changed for 3 s, the host plans who runs which layers: the fastest chain within every device's limit and rule 3. It never plans a device above what an identical device crashed at. Devices the plan doesn't need wait as **standbys**. If everyone connected together can't hold the model, the host says how many layers short it is, and how many connected devices are too small or slow, then waits. |
 | Host does | Prefers giving each device a slice it already has saved, so there's no download. |
 | Friend sees | Serving, or standby. |
 | Status | OK (`basic`, `waits_for_more`) |
@@ -68,7 +77,16 @@ running jobs per address (`mesh/public.py`).
 | | |
 |---|---|
 | Rule | The host sends a heartbeat to every device every 15 s, also while it loads. A page that hears nothing for 45 s closes the connection and rejoins by itself. A device that has served real work gets crew access, and keeps it for 30 minutes while it reconnects. |
-| Status | Heartbeat and access: CODE. Rejoin after silence: **GAP 2** (`silent_connection` fails) |
+| Status | OK (`silent_connection`). Heartbeat and access: CODE. |
+
+### 5b. Math check
+
+| | |
+|---|---|
+| Rule | When a device loads a slice, the host sends one fixed input through it and compares the result with its own reference for the same quantized weights. It does this again every 15 minutes while no answer is running. A device whose numbers are wrong (bad driver, broken kernel, or dishonest) is dropped and carries no layers for a day. An error, such as the device being busy, is skipped and retried next round. |
+| How | The reference is computed one layer at a time on the host, and for mixture-of-experts layers only the routed experts are dequantized (about 1 s per 30B layer). It's cached per slice. Thresholds: cosine ≥ 0.99 and relative error ≤ 0.15 (honest simulated devices: 1.0 and 0.0005). |
+| Window | Until a new slice's reference exists, the device serves unchecked: about 1 s per layer the first time, then immediate. |
+| Status | OK (`lying_device`) |
 
 ### 6. Learned memory limits
 
@@ -86,6 +104,10 @@ These are stored per device id **and** per model, and survive host restarts
   the strict rule.
 - **A load that fails twice at the same size, with no crash report,** is treated
   as a crash.
+- **A device that dies within 60 s of a load finishing** counts as a failed load
+  at that size, twice = a limit. The load completed, so it leaves no crash
+  marker; this is the only way to learn a device that dies on its first piece of
+  work. A page that reconnected by itself doesn't count.
 - **Not counted against the device:** errors on the host's side (HTTP 5xx,
   shard manifest), a load that stalls without dropping, and a single slowdown.
 - **Identical devices share the lesson:** same kind and same model, so three
@@ -94,8 +116,7 @@ These are stored per device id **and** per model, and survive host restarts
   bit more next time. A lesson expires after 24 h and the device is tried again
   at full size.
 
-Status: OK (`crash_learns`, `tonight` first evening); `tonight` second evening
-is blocked by GAP 1.
+Status: OK (`crash_learns`, `tonight` both evenings: 0 crashes on the second).
 
 ### 7. Drop and come back
 
@@ -110,8 +131,9 @@ is blocked by GAP 1.
 
 | | |
 |---|---|
-| Rule | The answer **waits**: up to grace plus load idle (30 + 45 = 75 s) for the seat to fill again, by the same device or a standby. Then it replays the conversation so far through the new chain and carries on. The words are unchanged (principle 4). |
-| Status | OK when the drop lands mid-answer (`mid_answer_loss`). **GAP 1:** a device that reconnects just as an answer starts makes the answer fail with "[error: … is reconnecting]" instead of waiting (`tonight`). |
+| Rule | The answer **waits** for the seat to fill again, by the same device, a standby or a re-plan. It then replays the conversation so far through the new chain and carries on, with the words unchanged (principle 4). The base wait is grace plus load idle (30 + 45 = 75 s). It keeps waiting past that as long as the crew is visibly fixing things: a replacement loading with progress, or a re-plan under way, up to 15 minutes. The same holds when a device drops just before an answer starts, or during its replay (up to 3 recoveries per step). |
+| Friend sees | "a device dropped; the crew is reloading its part" while it waits past the base wait. |
+| Status | OK (`mid_answer_loss`, `slow_replacement`: waits 36 s for a 30 s load; fails with the fix off, `tonight`) |
 
 ### 9. Leave
 
@@ -124,8 +146,8 @@ is blocked by GAP 1.
 
 | | |
 |---|---|
-| Rule | A device that joins when every seat is taken waits as a standby. |
-| Status | CODE in auto mode. The old fixed-count mode refuses with "every seat is taken; this page will keep checking" and the page retries every 15 s. See GAP 5. |
+| Rule | A device that joins when every seat is taken waits as a standby. There is one host mode, the fleet. The old fixed-count mode was removed 11-25. |
+| Status | OK (`standby_takes_seat`) |
 
 ## Timers
 
@@ -137,51 +159,42 @@ is blocked by GAP 1.
 | A dropped device keeps its seat | 30 s | `--grace` |
 | A standby may take a seat after | 5 s | `Fleet._supervise` |
 | A load that goes silent is dropped after | 45 s | `--load-idle` |
-| An answer waits for a seat | 75 s (grace + load idle) | `FleetPipelineMixin.recover` |
+| An answer waits for a seat | 75 s, longer while the crew is recovering (max 15 min) | `FleetPipelineMixin.recover`, `RECOVER_MAX_S` |
+| Math check repeats while idle | every 15 min | `CHECK_EVERY_S` |
+| A device that failed the math check | no layers for 24 h | `BAD_MATH_TTL` |
+| A death this soon after a load is a failed load | 60 s | `LOAD_SETTLE_S` |
 | A learned limit expires after | 24 h | `CRASH_TTL` |
 | Crew access kept while reconnecting | 30 min | `RECENT_S` |
 | Page retry after the host goes away | 4 s, backing off to 60 s | `PAGE_RETRY_MS` |
 | Unused saved slice deleted after | 24 h | `SLICE_TTL_MS` |
 
-## Gaps (step 3 fixes these before anyone is invited)
+## Gaps
 
-1. **An answer fails when a device reconnects just as the answer starts**
-   (`tonight`: "[error: iphone-old is reconnecting]"). The error is raised
-   outside the path that waits and recovers, most likely on the session reset
-   or check before the first word. Fix: every pipeline call goes through the
-   same wait-and-recover path (rule 8).
-2. **A silent connection never rejoins** (`silent_connection`: the page should
-   notice in 45 s and rejoin, and it doesn't). Fix: find out whether the page's
-   watchdog fires, or whether the rejoin is refused because the host still sees
-   the old connection as alive. Then make the host drop a device that hasn't
-   answered a heartbeat, not only one whose send fails.
-3. **Nobody checks a device's math while it serves.** Slices are checked by
-   SHA-256, but a device with a bad GPU driver, or a dishonest one, can return
-   wrong numbers and change the answer silently. That breaks principle 4. The
-   old native path had replica checking and it was removed with that path.
-   Proposal: one known test input through each device when it loads (the host
-   already has `gpucheck.case_vector` and `compare`), plus an occasional repeat
-   while it serves. A device that fails is dropped and its kind is flagged.
-4. **Slow replacements fail long answers.** A standby taking a seat must
-   download and load the slice. On a slow device that takes longer than the
-   75 s an answer waits, so the answer fails even though the crew recovers.
-   With the 235B's big slices this will be normal. Proposal: an answer keeps
-   waiting while a replacement is still making load progress, and the friend
-   sees "a device dropped, the crew is reloading its part".
-5. **Two host modes.** `--plan even` (a fixed device count, the old mode) and
-   `--plan auto` (the fleet, what goes online) both exist, with different rules
-   for joining and for full seats. Proposal: remove `even` so there is one set
-   of rules.
-6. **What the friend sees in the app is not written down.** The page messages
-   above are the device page's own. The friends app shows its own states, and
-   they need checking against these rules so a friend always knows whether
-   their device is checking, loading, serving, on standby or reconnecting.
-7. **Scale is untested.** The biggest scenario is 7 simulated devices on a
-   local network. The 235B's shape is 8–10 slow devices with internet delay
-   and drops mid-answer. Fix: a new `pooled_235b_shape` scenario that uses the
-   host's delay setting.
-8. **`concurrent` hasn't run since the 11-21 load fix.** It needs a run before
-   the gate counts.
+Fixed on 11-25. Each one has its scenario in `scripts/simfleet.py`:
+
+1. ~~An answer failed when a device reconnected as it started~~ FIXED. The real
+   cause: a device that died right after loading was never learned and kept its
+   seat. Deaths after loading now count, a dead stage at publish forces a
+   re-plan, and the pre-answer check and the replay both wait and retry. (`tonight`)
+2. ~~A silent connection never rejoined~~ FIXED. It was a simulator bug: its
+   silence didn't reach the page's watchdog. The real page rejoins in 45 s.
+   (`silent_connection`)
+3. ~~Nobody checked a device's math~~ FIXED: rule 5b. (`lying_device`)
+4. ~~Slow replacements failed long answers~~ FIXED: rule 8. (`slow_replacement`)
+5. ~~Two host modes~~ FIXED: the fleet is the only one.
+7. ~~Scale untested~~ FIXED: `pooled_235b_shape`, 8 devices plus the host on
+   +50 ms each way, a mid-answer drop and a device leaving.
+8. ~~`concurrent` not run since 11-21~~ FIXED: passes, 2.1× total throughput at
+   4 chats.
+
+Still open:
+
+6. **What the friend sees in the app is not checked against these rules.** The
+   page messages above are the device page's own; the friends app shows its own
+   states.
+9. **Weak devices have no job yet.** Rule 3 keeps them out of the chain; seeding
+   slices and checking math off the critical path are the next builds
+   (Decision #180).
 
 ## The gate
 

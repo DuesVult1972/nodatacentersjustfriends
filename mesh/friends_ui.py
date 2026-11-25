@@ -471,7 +471,13 @@ function standbyCheck() {
   const mine = (ST.gear || []).find((g) => g.this);
   if (!mine || mine.state !== 'standby') return;
   WK.standby = true; WK.cls = ''; WK.phase = 'online'; WK.pct = 100; WK.reconnecting = 0;
-  WK.now = 'On standby: the crew has what it needs right now, and this device steps in when it’s needed.';
+  // Decision #180: a device too small or slow for a real share of the model never
+  // carries layers (it would slow every answer); say so plainly
+  WK.now = mine.no_layers
+    ? (/math check/.test(mine.no_layers)
+        ? 'On standby: this device’s results didn’t match the crew’s check, so it sits out for a day. Updating the browser often fixes it.'
+        : 'On standby: this device is smaller or slower than the crew needs for a part of the model, so it stays ready without slowing anyone’s answers.')
+    : 'On standby: the crew has what it needs right now, and this device steps in when it’s needed.';
   if (!WK.cheered) { WK.cheered = true; if (!WK.quiet) { if (VIEW === 'welcome') paintWelcome(); cheer(); } afterOnline(); }
   paintStrip(); paintPulse();
 }
@@ -873,6 +879,7 @@ function crewText(m) {
   const age = (Date.now() - (m.t0 || 0)) / 1000, live = m.status === 'queued' || m.status === 'processing';
   if (live && age < 2.5) return 'Firing up the crew!';
   if (m.status === 'queued') return 'Waiting for a free crew' + (m.queue_position ? ` (#${m.queue_position} in line)` : '');
+  if (m.status === 'processing' && ST && ST.crew && ST.crew.recovering) return 'A device dropped, so the crew is reloading its part. Your answer picks up where it left off.';
   if (m.status === 'processing') return m.progress ? 'The crew is on it: ' + m.progress : 'The crew is working on it…';
   if (m.status === 'ready') return 'The crew figured it out!';
   if (m.status === 'failed') return 'The trail got bumpy.';

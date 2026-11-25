@@ -15,7 +15,17 @@ const ls = existsSync(lsFile) ? JSON.parse(readFileSync(lsFile, 'utf8')) : {};
 const saveLs = () => writeFileSync(lsFile, JSON.stringify(ls));
 globalThis.localStorage = {
   getItem: (k) => (k in ls ? ls[k] : null),
-  setItem: (k, v) => { ls[k] = String(v); saveLs(); },
+  setItem: (k, v) => {
+    ls[k] = String(v); saveLs();
+    // 11-25: out of memory at the layer that doesn't fit, like a real phone (the old
+    // 300 ms timer after load-start let pages die a layer early or late, so crash
+    // reports were wrong and good phones were learned a layer too small)
+    const m = k === 'qm_loading' && /:(\d+)-(\d+)@(\d+)$/.exec(String(v));
+    if (m && profile.mem_layers !== undefined && +m[3] - +m[1] >= profile.mem_layers) {
+      post({ type: 'oom', layers: +m[3] - +m[1] + 1 });
+      const end = Date.now() + 3600e3; while (Date.now() < end) { /* the tab is being killed */ }
+    }
+  },
   removeItem: (k) => { delete ls[k]; saveLs(); },
 };
 const ss = {};
