@@ -1729,6 +1729,15 @@ class HostPipeline:
                 x = torch.cat([stage.forward(s, p, x[i:i + 1]) for i, (s, p) in enumerate(items)], 0)
         return x
 
+    head_fn = None             # set by the Coordinator: hidden rows -> logits rows (batched)
+
+    def forward_with_logits(self, session: str, start: int, x):
+        """Batched decode step: (hidden, logits of its last row or None)."""
+        if not (self.batching and x.shape[0] == 1 and self.stages):
+            return self.forward(session, start, x), None
+        me = self._coalesce(session, start, x, want_logits=True)
+        return me
+
     def decoding(self, on: bool) -> None:
         """A generation enters/leaves its word-by-word phase (the gatherer waits only
         for answers that are actually decoding and not already in flight)."""
@@ -1745,8 +1754,14 @@ class HostPipeline:
                                                      "groups": 0, "rows": 0, "entry": threading.Lock()})
         return b
 
-    def _coalesce(self, session, start, x):
+    def _coalesce(self, session, start, x, want_logits: bool = False):
         b = self._batch_state()
+        # rows leave the GPU here, under its lock: joining MPS rows from several threads
+        # crashed Metal on 11-25 ('failed assertion _status < MTLCommandBufferStatusCommitted')
+        if x.device.type != "cpu":
+            from .qwen3 import GPU_LOCK
+            with GPU_LOCK:
+                x = x.float().cpu()
         me = {"item": (session, int(start)), "x": x, "done": threading.Event(), "out": None, "err": None}
         with b["cond"]:
             b["queue"].append(me)
@@ -1759,6 +1774,8 @@ class HostPipeline:
         me["done"].wait()
         if me["err"] is not None:
             raise me["err"]
+        if want_logits:
+            return me["out"], me.get("logits")
         return me["out"]
 
     def _gather_run(self) -> None:
@@ -1779,7 +1796,7 @@ class HostPipeline:
             deadline = _t.perf_counter() + self.BATCH_WAIT_S
             with b["cond"]:
                 # pipeline fill: as many groups as stages, each as big as that allows
-                groups = self.BATCH_GROUPS or max(1, len(self.stages))
+                groups = self.BATCH_GROUPS or self._fill_groups()
                 share = min(self.MAX_BATCH, -(-max(1, b["active"]) // groups))
                 while True:
                     want = min(share, max(1, b["active"] - b["inflight"]))
@@ -1801,8 +1818,12 @@ class HostPipeline:
             released = True
             for stage in self.stages[1:]:
                 y = self._stage_rows(stage, items, y)
+            # the output head for the whole group in ONE call (11-25 live: four separate
+            # head passes on the Mac, one after another, left the PC idle between trips)
+            heads = self.head_fn(y) if self.head_fn is not None else None
             for i, g in enumerate(group):
                 g["out"] = y[i:i + 1]
+                g["logits"] = heads[i] if heads is not None else None
             with b["cond"]:
                 b["groups"] += 1
                 b["rows"] += len(group)
@@ -1817,6 +1838,16 @@ class HostPipeline:
                 b["cond"].notify_all()
             for g in group:
                 g["done"].set()
+
+    def _fill_groups(self) -> int:
+        """Groups worth keeping in flight = total layers / the biggest stage's layers
+        (the slowest stage sets the pace; 11-25 live: PC 44 + Mac 4 -> 1 group, since a
+        2nd group only kept the tiny Mac stage busy and halved the PC's rows per trip).
+        Four equal devices -> 4 groups."""
+        spans = [max(0, s.layers[1] - s.layers[0]) for s in self.stages if getattr(s, "layers", None)]
+        if not spans or max(spans) == 0:
+            return 1
+        return max(1, min(len(spans), round(sum(spans) / max(spans))))
 
     @staticmethod
     def _stage_rows(stage, items, x):

@@ -987,6 +987,9 @@ const BUILD = {
     p.body = el('div', 'body', p.inner); p.body.style.marginTop = '8px';
     p.err = el('div', 'note', p.inner);
     p.retry = el('button', 'btn alt small retry', p.col, 'Try again'); p.retry.style.marginTop = '6px'; p.retry.onclick = () => retry(m);
+    // 11-25 Deep Brief: change one detail; only the parts it touches are redone
+    p.chg = el('button', 'btn alt small', p.col, '✏️ Change a detail'); p.chg.style.marginTop = '6px';
+    p.chg.onclick = () => startChange(m);
     p.exp = exportBar(p.col, m);
     p.up = () => {
       p.exp();
@@ -1004,7 +1007,7 @@ const BUILD = {
       renderBody(p.body, m.content, live);
       show(p.body, !!m.content);
       p.err.textContent = m.status === 'failed' ? (m.error || '') : ''; show(p.err, m.status === 'failed');
-      show(p.retry, m.status === 'failed');
+      show(p.chg, m.status === 'ready' && !!m.brief && !!m.job); show(p.retry, m.status === 'failed');
     };
     return p;
   },
@@ -1136,10 +1139,25 @@ async function submit(c, m, mode, messages) {
     upd(c); poll(c, m);
   } catch (e) { m.status = 'failed'; m.error = e.message; upd(c); }
 }
+function startChange(m) {
+  const c = CUR; if (!c) return;
+  c.change = m.key;
+  $('#prompt').placeholder = 'What changed? e.g. “budget is $2,000” or “we’re driving, not flying”';
+  grow(); $('#prompt').focus();
+  clip('Tell me what changed. I’ll redo only the parts it touches.', 'clever', 6000);
+}
+async function sendChange(c, m) {
+  try {
+    const j = await post('/jobs/' + m.revOf + '/revise', { change: m.change });
+    Object.assign(m, { job: j.id, model: j.model, status: j.status, note: j.note || m.note, t0: Date.now(), queue_position: j.queue_position });
+    upd(c); poll(c, m);
+  } catch (e) { m.status = 'failed'; m.error = e.message; upd(c); }
+}
 function retry(m) {
   const c = CUR;
   Object.assign(m, { status: 'queued', content: '', error: '', t0: Date.now(), queue_position: null }); upd(c);
-  if (m.kind === 'crew') submit(c, m, 'heavy', m.messages);
+  if (m.kind === 'crew' && m.revOf) sendChange(c, m);
+  else if (m.kind === 'crew') submit(c, m, 'heavy', m.messages);
   else if (m.local && LOCAL.state === 'ready') { m.status = 'processing'; answerHere(c, m, pastMsgs(c, c.msgs.indexOf(m))); }
   else { m.local = false; m.model = ''; submit(c, m, 'light', pastMsgs(c, c.msgs.indexOf(m))); }
 }
@@ -1264,6 +1282,17 @@ async function send(text) {
   c.version += 1;
   if (c.title === 'New chat') { c.title = text.slice(0, 48) + (text.length > 48 ? '…' : ''); paintChatHead(); }
   const b = c.build;
+  if (c.change) {                       // 11-25: a change to a finished Deep Brief
+    const src = c.msgs.find((x) => x.key === c.change); c.change = null;
+    $('#prompt').placeholder = 'Message Scout'; grow();
+    if (src && src.job) {
+      pushMsg(c, { kind: 'user', content: text });
+      const job = pushMsg(c, { kind: 'crew', status: 'queued', content: '', t0: Date.now(), messages: src.messages,
+                               brief: src.brief, revOf: src.job, change: text });
+      clip('Redoing only the parts that change touches, then rewriting the brief.', 'calling', 6000);
+      return sendChange(c, job);
+    }
+  }
   if (b && b.phase === 'asking' && b.pending) { pushMsg(c, { kind: 'user', content: text }); return answer(text, true); }
   if (/\b(export|download|save|turn|convert|give|make|send)\b[^.?!]*\b(csv|spreadsheet|excel|google sheets?)\b/i.test(text)) {
     const src = [...c.msgs].reverse().find((x) => (x.kind === 'crew' || x.kind === 'scout') && x.status === 'ready' && csvOf(x.content));

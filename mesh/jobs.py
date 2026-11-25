@@ -116,6 +116,29 @@ class JobBoard:
         threading.Thread(target=deepbrief.run, args=(self, job), daemon=True).start()
         return job
 
+    def submit_revise(self, old_id: str, change: str) -> Job:
+        """Redo only what `change` touches in a finished Deep Brief (mesh/deepbrief.revise)."""
+        with self.lock:
+            old = self.jobs.get(old_id)
+        if old is None or getattr(old, "deep", None) is None:
+            raise ValueError("that answer can't be changed (not a finished Deep Brief on this host)")
+        ok, why, model = self.available["heavy"]()
+        if not ok:
+            raise RuntimeError(why)
+        change = str(change).strip()[:600]
+        if not change:
+            raise ValueError("say what changed")
+        job = Job(id=uuid.uuid4().hex[:12], mode="heavy", messages=[{"role": "user", "content": change}],
+                  max_tokens=600, conversation_id=old.conversation_id, context_version=old.context_version + 1,
+                  model=model, note="Change: only the parts it touches were redone, then the brief was rewritten")
+        with self.lock:
+            self.jobs[job.id] = job
+            self.order.append(job.id)
+            self._trim()
+        from . import deepbrief
+        threading.Thread(target=deepbrief.revise, args=(self, job, old), daemon=True).start()
+        return job
+
     def get(self, job_id: str) -> dict | None:
         with self.lock:
             job = self.jobs.get(job_id)

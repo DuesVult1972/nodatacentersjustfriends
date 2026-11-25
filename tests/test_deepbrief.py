@@ -29,6 +29,13 @@ NEXT = " **Hotels**: hotels in the chosen area\n2. **Getting there**: duplicate 
 
 
 class DeepBriefTest(unittest.TestCase):
+    def setUp(self):                      # the halves + check paths stay tested while off live
+        self._saved = (deepbrief.SPLIT_BRIEF, deepbrief.CHECK)
+        deepbrief.SPLIT_BRIEF = deepbrief.CHECK = True
+
+    def tearDown(self):
+        deepbrief.SPLIT_BRIEF, deepbrief.CHECK = self._saved
+
     def test_waves_and_brief(self):
         seen, live = [], {"now": 0, "max": 0}
         lock = threading.Lock()
@@ -47,8 +54,12 @@ class DeepBriefTest(unittest.TestCase):
                 live["now"] += 1
                 live["max"] = max(live["max"], live["now"])
             try:
-                if "Write their brief" in q:
-                    txt = "## Recommendation\nFly.\n## The plan\n..."
+                if "first half of their brief" in q:
+                    txt = "## Recommendation\nFly to Tampa.\n## The plan\nDay 1 PDK airport."
+                elif "second half of their brief" in q:
+                    txt = "## Things you didn't ask about\n- storms\n## Decisions left to you\n1. dates"
+                elif "Fact-check this brief" in q:
+                    txt = "WRONG: PDK airport => RIGHT: TPA airport\nWRONG: not in brief => RIGHT: x"
                 else:
                     part = q.split("Your part: ")[1].split("\n")[0]
                     txt = f"answer to {part}\nKEY FACTS:\n- fact about {part[:12]}"
@@ -63,12 +74,16 @@ class DeepBriefTest(unittest.TestCase):
         r = wait(b, j.id)
         self.assertEqual(r["status"], "ready", r)
         self.assertTrue(r["text"].startswith("## Recommendation"))
+        self.assertIn("## Decisions left to you", r["text"])
+        self.assertIn("TPA airport", r["text"])                               # fixed in place
+        self.assertNotIn("PDK airport.", r["text"].split("## Fact check")[0])
+        self.assertIn("Flagged: “not in brief”", r["text"])
         for title in ("Getting there", "Where to base", "Budget", "Packing", "Hotels",
                       "What you might not have thought of"):
             self.assertIn(f"### {title}", r["text"])
         self.assertEqual(r["text"].count("### Getting there"), 1)             # duplicate dropped
         self.assertNotIn("KEY FACTS", r["text"])
-        self.assertTrue(all("Plan a trip to Florida" in q for q in seen))     # verbatim every time
+
         # wave 1 = 3 of Scout's topics + blind spot; Packing (leftover) + Hotels (unlocked) in wave 2
         hotels = next(q for q in seen if "Hotels: hotels in the chosen area" in q)
         self.assertIn("fact about Getting the", hotels)                      # wave 2 carries wave 1
@@ -76,7 +91,19 @@ class DeepBriefTest(unittest.TestCase):
         self.assertIn("Already worked out", packing)
         self.assertIn("fact about Getting the", scout[1])                    # Scout read wave 1
         self.assertGreaterEqual(live["max"], 3)                                 # wave 1 ran at once
-        self.assertEqual(len(seen), 7)                                          # 4 + 2 + brief
+        self.assertEqual(len(seen), 9)                                 # 4 + 2 + 2 halves + check
+        self.assertTrue(all("Plan a trip to Florida" in q for q in seen if "Fact-check" not in q))
+        # selective redo: "budget" touches only the Budget part
+        rj = b.submit_revise(j.id, "Our budget is only $2,000")
+        rr = wait(b, rj.id)
+        self.assertEqual(rr["status"], "ready", rr)
+        redone = [q for q in seen[9:] if "Your part:" in q]
+        self.assertEqual(len(redone), 1, redone)
+        self.assertIn("Budget: typical costs", redone[0])
+        self.assertIn("Update from the person: Our budget is only $2,000", redone[0])
+        self.assertIn("fact about Getting the", redone[0])                    # kept parts carried
+        self.assertIn("### Budget _(redone)_", rr["text"])
+        self.assertIn("### Hotels", rr["text"])                                # kept, not redone
 
     def test_no_scout_plan_still_briefs(self):
         def light(msgs, mt, emit):

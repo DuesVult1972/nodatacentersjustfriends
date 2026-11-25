@@ -626,6 +626,22 @@ def handle_post(handler, state, route_path: str) -> bool:
         public.note_job(public.client_ip(handler), job.id)          # per-address job cap
         _json(handler, 200, state.jobs.get(job.id))
         return True
+    if route_path.startswith("/jobs/") and route_path.endswith("/revise"):     # 11-25 Deep Brief change
+        try:
+            dev = str(handler.headers.get("X-NDC-Device", ""))[:40]
+            ok, why = eligibility(state, dev, _client(handler))
+            if not ok:
+                raise RuntimeError(why)
+            body = _body(handler)
+            job = state.jobs.submit_revise(route_path.split("/")[2], str(body.get("change", "")))
+        except RuntimeError as exc:
+            _json(handler, 503, {"error": str(exc)})
+            return True
+        except (ValueError, json.JSONDecodeError) as exc:
+            _json(handler, 400, {"error": str(exc)})
+            return True
+        _json(handler, 200, state.jobs.get(job.id))
+        return True
     if route_path.startswith("/jobs/") and route_path.endswith("/cancel"):
         _json(handler, 200, {"cancelled": state.jobs.cancel(route_path.split("/")[2])})
         return True

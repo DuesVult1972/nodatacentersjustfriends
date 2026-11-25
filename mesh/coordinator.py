@@ -696,8 +696,20 @@ class Coordinator:
             begin = time.perf_counter()
             with GPU_LOCK:
                 x = self.embed[token].reshape(1, -1).to(self.dtype)
-            hidden = self._forward(session, position, x, tokens[:-1], recovered)
-            logits = self.logits(hidden[-1])
+            fwl = getattr(self.pipeline, "forward_with_logits", None) if getattr(self.pipeline, "batching", False) else None
+            logits = None
+            if fwl is not None:
+                # batched step: the group's output head ran once for every answer in it
+                if getattr(self.pipeline, "head_fn", None) is None:
+                    self.pipeline.head_fn = self.logits
+                try:
+                    hidden, logits = fwl(session, position, x)
+                except Exception:  # noqa: BLE001 - the normal path below recovers (failover, rebuild)
+                    hidden, logits = self._forward(session, position, x, tokens[:-1], recovered), None
+            else:
+                hidden = self._forward(session, position, x, tokens[:-1], recovered)
+            if logits is None:
+                logits = self.logits(hidden[-1])
             position += 1
             trace[-1]["roundtrip_ms"] = round((time.perf_counter() - begin) * 1000.0, 3)
         decode_ms = (time.perf_counter() - decode_begin) * 1000.0
