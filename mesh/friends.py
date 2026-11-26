@@ -200,10 +200,14 @@ def attach(state, light_path: str | None = None) -> None:
         state.coordinator.generate_ids(ids, max_tokens=max_tokens, temperature=0.0,
                                        on_token=lambda _t, text: emit(text))
 
-    state.scout_pool_lock = threading.Lock()
+    # 11-26: two answers through Scout's pool at once (was one). With an outside device
+    # most of a word is the internet trip (M3 live: 5.8 words/s total whether 1, 2 or 3
+    # asked, each waiting its turn), so a second answer travels while the first computes.
+    # Each pool page keeps 4 conversations.
+    state.scout_pool_lock = threading.BoundedSemaphore(int(os.environ.get("NODATACENTERSJUSTFRIENDS_SCOUT_POOL_AT_ONCE", "2")))
 
     def light_run(messages, max_tokens, emit):
-        """Scout's pool when it is up (one answer at a time through it), else the
+        """Scout's pool when it is up (two answers at a time through it), else the
         host Mac's Scout. A pool device dropping (or going quiet for 30 s) hands the
         answer to the Mac's Scout, which starts it over if words were already out
         (11-21: a phone dropped 9 words in and the answer failed)."""
