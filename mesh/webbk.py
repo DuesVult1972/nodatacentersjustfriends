@@ -3976,6 +3976,25 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
           ws.send(encodeFrame({ op: 'ping', ok: true, id: header.id }, new Uint8Array(0)));
           return;
         }
+        if (header.op === 'hubtest') {
+          // 11-26 speed test: build one layer from Hugging Face, check it, keep nothing
+          (async () => {
+            const out = { op: 'hubtest', id: header.id };
+            try {
+              const t = performance.now();
+              const stream = await hubStream(header.manifest);
+              if (!stream) throw new Error('no recipe for this layer');
+              const h = sha256Stream(); let n = 0;
+              const rd = stream.getReader();
+              for (;;) { const { done, value } = await rd.read(); if (done) break; h.update(value); n += value.byteLength; }
+              out.seconds = +((performance.now() - t) / 1000).toFixed(1);
+              out.bytes = n;
+              out.sha_ok = h.hex() === header.manifest.sha256;
+            } catch (e) { out.error = String(e && e.message || e).slice(0, 200); }
+            try { ws.send(encodeFrame(out, new Uint8Array(0))); } catch (e) {}
+          })();
+          return;
+        }
         if (header.op === 'probe') {
           say('measuring this device for the planner…', 'muted');
           // 11-26: a GPU that fails its test (a Windows laptop: "DXGI_ERROR_DEVICE_REMOVED"

@@ -374,6 +374,28 @@ document.getElementById('go').onclick=async()=>{
                 self._send(200, json.dumps({"started": started, **state.mover.status()}).encode(),
                            "application/json")
                 return
+            if self.path.split("?")[0] == "/host/test/hub":
+                # 11-26 speed test (this machine only): a named device builds one real layer
+                # from Hugging Face, checks it, reports the time, keeps nothing
+                if not public.is_local(self) or self.headers.get("X-Forwarded-For") or self.headers.get("Cf-Connecting-Ip"):
+                    self._send(403, b'{"error":"only from the host machine"}', "application/json")
+                    return
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    req = json.loads(self.rfile.read(n) or b"{}")
+                    from .shard import get_manifest
+                    peer = state.fleet.peers[req["name"]]
+                    layer = int(req.get("layer", 5))
+                    man = get_manifest(state.model_path, layer, layer + 1, bits=state.bits)
+                    reply, _ = peer._call({"op": "hubtest", "manifest": man}, timeout=900, idle=900)
+                    out = {"name": req["name"], "layer": layer, **{k: v for k, v in reply.items() if k not in ("op", "id")}}
+                    if out.get("seconds"):
+                        out["mbit_s_from_hf"] = round(322e6 * 8 / 1e6 / out["seconds"], 1)
+                    print(json.dumps({"event": "hub_speed_test", **out}), flush=True)
+                    self._send(200, json.dumps(out).encode(), "application/json")
+                except Exception as exc:  # noqa: BLE001 - a test: report, never crash the host
+                    self._send(500, json.dumps({"error": f"{type(exc).__name__}: {exc}"}).encode(), "application/json")
+                return
             if friends.handle_post(self, state, self.path.split("?")[0]):
                 return
             if self.path.split("?")[0] != "/chat":

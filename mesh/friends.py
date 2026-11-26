@@ -569,6 +569,27 @@ def _body(handler) -> dict:
     return body
 
 
+def _note_signature(sig: dict, out: dict) -> None:
+    """11-26 (Butch: "make that label fix too"): what each browser really reports, so a
+    wrong chip name can be traced and a person can confirm the device (devices.confirm).
+    Full signatures are kept once per key in ~/.nodatacentersjustfriends/signatures_seen.jsonl."""
+    try:
+        g = sig.get("gpu") or {}
+        print(json.dumps({"event": "device_signature", "key": out.get("key"), "label": out.get("label"),
+                          "renderer": str(sig.get("webgl_renderer", ""))[:120],
+                          "adapter": {k: g.get(k) for k in ("vendor", "architecture", "device", "description")},
+                          "cores": sig.get("cores"), "memory_gb": sig.get("memory_gb"),
+                          "screen": f"{sig.get('w')}x{sig.get('h')}@{sig.get('dpr')}",
+                          "ua": str(sig.get("ua", ""))[-60:]}), flush=True)
+        path = Path.home() / ".nodatacentersjustfriends" / "signatures_seen.jsonl"
+        key = out.get("key")
+        if key and (not path.exists() or f'"key": "{key}"' not in path.read_text()):
+            with path.open("a") as f:
+                f.write(json.dumps({"key": key, "label": out.get("label"), "sig": sig}) + "\n")
+    except Exception:  # noqa: BLE001 - logging never breaks identifying
+        pass
+
+
 def handle_post(handler, state, route_path: str) -> bool:
     if route_path in ("/device/identify", "/probe/report"):
         from .devices import clean_label, confirm, identify
@@ -576,6 +597,7 @@ def handle_post(handler, state, route_path: str) -> bool:
             body = _body(handler)
             if route_path == "/device/identify":
                 out = identify(body)
+                _note_signature(body, out)
             else:                            # a person says what this device is
                 if str(body.get("token", "")) != str(getattr(state, "token", "")):
                     raise ValueError("saving needs your invite code (open the probe from the join link)")
