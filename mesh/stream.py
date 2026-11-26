@@ -29,6 +29,7 @@ Options (all off = exact):
 from __future__ import annotations
 
 import collections
+import os
 import itertools
 import queue
 import threading
@@ -57,7 +58,10 @@ class Drafter:
             # 4-bit on the Mac (~0.4 GB instead of 1.2 GB): the drafter sits beside
             # the big model's 30 layers, and memory ran out at fp16 (11-18 night)
             blocks = dequantized_blocks(model_dir, 0, cfg.layers, dtype=dtype, device=device,
-                                        q4mac=(device == "mps"))
+                                        # NODATACENTERSJUSTFRIENDS_DRAFT_Q4=0: the drafter uses the
+                                        # same 8-bit values the crew devices get (11-25: a 4-bit
+                                        # drafter disagreed with the 8-bit crew on ~29% of words)
+                                        q4mac=(device == "mps" and os.environ.get("NODATACENTERSJUSTFRIENDS_DRAFT_Q4", "1") != "0"))
             self.runner = BlockRunner(cfg, blocks, 0, device=device, dtype=dtype,
                                       max_sessions=4)
             self.embed, self.norm, self.head = load_edges(model_dir, cfg, dtype=dtype,
@@ -298,8 +302,13 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
                     close_k: int = 3, close_ratio: float = 0.5, wan_ms: float = 0.0,
                     depth: int = 2, on_token=None, draft_noise: float = 0.0,
                     prefill_chunk: int = 0, spare: bool = False, spare_window: int = 3,
-                    fork_conf: float = 0.8) -> dict:
-    """Greedy generation with the assembly line. Returns text + statistics."""
+                    fork_conf: float = 0.8, oracle: list | None = None,
+                    oracle_hit: float = 1.0) -> dict:
+    """Greedy generation with the assembly line. Returns text + statistics.
+
+    oracle / oracle_hit (testing only, 11-25): guesses come from the known plain
+    answer, right with probability oracle_hit, so the speed can be measured at any
+    hit rate (a real drafter's hit rate is what it is)."""
     from .coordinator import StreamText, session_id
 
     pipeline = coord.pipeline
@@ -409,6 +418,7 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
 
     import random as _random
     rng = _random.Random(1234)
+    orng = _random.Random(4321)
 
     def draft_next(lane):
         """(guess, confidence, second choice) -- confidence/second None for copy-guesses."""
@@ -425,6 +435,11 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
             return None, None, None
         if draft_noise and rng.random() < draft_noise:   # testing: force misses
             guess = rng.randrange(1000, 20000)
+        if oracle is not None:                           # testing: dial the hit rate
+            i = lane.pos_next - n_prompt
+            if 0 <= i < len(oracle):
+                guess = int(oracle[i]) if orng.random() < oracle_hit else (int(oracle[i]) + 7) % 150000
+                conf, alt = None, None
         return guess, conf, alt
 
     def advance_drafter(lane, tok: int, at: int) -> None:

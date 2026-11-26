@@ -73,7 +73,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { userAgent: profile.ua,
   });
   globalThis.__rtcReply = (m) => {
     if (m.rid) { const w = waits.get(m.rid); waits.delete(m.rid); if (w) (m.error ? w.reject(new Error(m.error)) : w.resolve(m.result)); return; }
-    if (m.ev === 'datachannel') { const pc = pcs.get(m.pc); const dc = new SimDC(m.dc); if (pc && pc.ondatachannel) pc.ondatachannel({ channel: dc }); return; }
+    if (m.ev === 'datachannel') { const pc = pcs.get(m.pc); const dc = new SimDC(m.dc, m.label); if (pc && pc.ondatachannel) pc.ondatachannel({ channel: dc }); return; }
     const dc = dcs.get(m.dc); if (!dc) return;
     if (m.ev === 'open') { dc.readyState = 'open'; if (dc.onopen) dc.onopen(); }
     else if (m.ev === 'close') { dc.readyState = 'closed'; if (dc.onclose) dc.onclose(); }
@@ -81,7 +81,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { userAgent: profile.ua,
     else if (m.ev === 'buffered') dc.bufferedAmount = m.amount;
   };
   class SimDC {
-    constructor(id) { this.id = id; this.readyState = 'connecting'; this.bufferedAmount = 0; this.binaryType = 'arraybuffer'; dcs.set(id, this); }
+    constructor(id, label) { this.id = id; this.label = label || ''; this.readyState = 'connecting'; this.bufferedAmount = 0; this.binaryType = 'arraybuffer'; dcs.set(id, this); }
     send(d) {
       if (typeof d === 'string') { parentPort.postMessage({ type: 'rtc', op: 'send', dc: this.id, data: d }); return; }
       let b = new Uint8Array(d.buffer ? d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) : d);
@@ -94,7 +94,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { userAgent: profile.ua,
   globalThis.RTCPeerConnection = class SimPC {
     constructor(cfg) { this.id = ++nextId; pcs.set(this.id, this); this.iceGatheringState = 'new'; this.localDescription = null;
                        parentPort.postMessage({ type: 'rtc', op: 'new', pc: this.id, cfg: cfg || {} }); }
-    createDataChannel(label, opts) { const id = `${process.pid}-${this.id}-${++nextId}`; const dc = new SimDC(id);
+    createDataChannel(label, opts) { const id = `${process.pid}-${this.id}-${++nextId}`; const dc = new SimDC(id, label);
                                      parentPort.postMessage({ type: 'rtc', op: 'dc', pc: this.id, dc: id, label, opts: opts || {} }); return dc; }
     async createOffer() { return { type: 'offer', sdp: await rpc('offer', { pc: this.id }) }; }      // gathered already
     async createAnswer() { return { type: 'answer', sdp: await rpc('answer', { pc: this.id }) }; }

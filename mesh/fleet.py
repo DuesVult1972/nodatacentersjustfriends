@@ -1144,10 +1144,17 @@ class Fleet:
         sdp = str(header.get("sdp", ""))
         if len(sdp) > 20000:
             return
-        if header["kind"] == "offer" and any(p is target for p in self.seats):
-            return                    # a device carrying layers is never asked to hand pieces over
+        relay = header.get("purpose") == "relay"
+        seated = lambda peer: any(p is peer for p in self.seats)
+        if header["kind"] == "offer":
+            # a device carrying layers is never asked to hand pieces over; the only
+            # link between two of them is the chain (relay), and only for seated pairs
+            if relay and not (seated(src) and seated(target)):
+                return
+            if not relay and seated(target):
+                return
         self._tell(target, {"op": "rtc", "kind": header["kind"], "sid": str(header.get("sid", ""))[:40],
-                            "sdp": sdp, "from": src.name})
+                            "sdp": sdp, "from": src.name, **({"purpose": "relay"} if relay else {})})
 
     def _seed_holders(self, layers, exclude) -> dict:
         """layer -> devices that can hand it over: connected, not carrying layers right

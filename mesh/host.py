@@ -302,7 +302,10 @@ document.getElementById('go').onclick=async()=>{
                         "draft": payload.get("draft") or None,
                         "spare": bool(payload.get("spare", False)),
                         "spare_window": int(payload.get("spare_window", 3)),
-                        "fork_conf": float(payload.get("fork_conf", 0.8))}
+                        "fork_conf": float(payload.get("fork_conf", 0.8)),
+                        # testing (scripts/timewarp_sim.py): guesses from a known answer
+                        "oracle": payload.get("oracle") if isinstance(payload.get("oracle"), list) else None,
+                        "oracle_hit": float(payload.get("oracle_hit", 1.0))}
             except (ValueError, json.JSONDecodeError) as exc:
                 self._send(400, json.dumps({"error": str(exc)}).encode(),
                            "application/json")
@@ -338,6 +341,7 @@ document.getElementById('go').onclick=async()=>{
                             st.page_split = [0.0, 0.0]
                     t_chat = __import__("time").perf_counter()
                     WAN["ms"] = opts["wan_ms"]
+                    CHAIN["on"] = bool(payload.get("chain", os.environ.get("NODATACENTERSJUSTFRIENDS_CHAIN", "0") == "1"))
                     if mode == "spec":          # 11-25: Scout guesses k tokens, crew checks them in one trip
                         res = _run_spec(state, coordinator, prompt, max_tokens, opts, emit,
                                         int(payload.get("k", 4)))
@@ -584,6 +588,12 @@ _MAC_MS_CACHE: dict = {}
 SCOUT_POOL_TIMEOUT_S = 30.0   # one Scout-pool step (prompt or word) must come back within this
 MAC_WEIGHTS = {"int8": False, "format": "int8"}   # overflow format: int8 or q4
 WAN = {"ms": 0.0}      # added one-way delay per network leg (internet emulation)
+# 11-25 device-to-device chain: a word goes host -> device 1 -> device 2 -> ... -> host
+# (WebRTC between devices) instead of host -> device -> host for every device. Half
+# the internet legs. Off unless asked (/chat "chain": true or NODATACENTERSJUSTFRIENDS_CHAIN=1);
+# any trouble falls back to the star for a while.
+CHAIN = {"on": os.environ.get("NODATACENTERSJUSTFRIENDS_CHAIN", "0") == "1", "off_until": 0.0}
+CHAIN_MAX_ROWS = 16    # bigger frames (prompt chunks) go the star way: WebRTC caps one message ~256 KB
 
 
 def _overflow_ratio() -> float:
@@ -818,6 +828,33 @@ class WSStage:
             event = self._events.get(reply.get("id"))
             if event is not None:
                 event.set()
+
+    def expect(self) -> int:
+        """A request id whose reply this device will send, for a frame that reaches
+        it from another device (the chain) rather than from the host."""
+        if self._closed:
+            raise ConnectionError(f"{self.name} is reconnecting")
+        self._ensure_reader()
+        with self._lock:
+            self._id += 1
+            rid = self._id
+            self._events[rid] = threading.Event()
+        return rid
+
+    def await_reply(self, rid: int, timeout: float):
+        event = self._events.get(rid)
+        deadline = __import__("time").time() + timeout
+        while event is not None and not event.wait(0.25):
+            if self._closed or __import__("time").time() > deadline:
+                self._events.pop(rid, None)
+                raise ConnectionError(f"{self.name}: no chain reply for {rid}")
+        self._events.pop(rid, None)
+        if rid not in self._pending:
+            raise ConnectionError(f"{self.name} disconnected mid-chain")
+        reply, blob = self._pending.pop(rid)
+        if not reply.get("ok", True):
+            raise RuntimeError(f"{self.name}: {reply.get('error')}")
+        return reply, blob
 
     def _call(self, header: dict, blob: bytes = b"", timeout: float = 180.0,
               idle: float | None = None):
@@ -1105,6 +1142,49 @@ class LocalStage:
                     last_ms=self.last_ms)
 
 
+def chain_ready(x) -> bool:
+    return CHAIN["on"] and x.shape[0] <= CHAIN_MAX_ROWS and __import__("time").time() >= CHAIN["off_until"]
+
+
+def _chainable(stage) -> bool:
+    return isinstance(stage, WSStage) and not stage._closed
+
+
+def chain_forward(stages, session: str, start: int, x):
+    """One step through consecutive devices without coming back in between: the
+    first device gets the route, each passes its output to the next over WebRTC, the
+    last answers the host (it was told the reply id)."""
+    import time as _t
+
+    import numpy as np
+
+    from .protocol import send_frame
+
+    first, last = stages[0], stages[-1]
+    rows, hidden = x.shape
+    rid = last.expect()
+    frame = {"op": "forward", "session": session, "start_pos": int(start), "n": int(rows),
+             "hidden": int(hidden), "wire": "f16", "route": [s.name for s in stages[1:]],
+             "reply_id": rid, "wan_ms": WAN["ms"], "id": 0}
+    payload = x.detach().cpu().numpy().astype("<f2").tobytes()
+    if WAN["ms"]:                                    # host -> first device
+        _t.sleep(WAN["ms"] / 1000.0)
+    if first._closed:
+        raise ConnectionError(f"{first.name} is reconnecting")
+    first._ensure_reader()
+    with first.send_lock:
+        send_frame(first.conn.sock, frame, payload)
+    reply, blob = last.await_reply(rid, timeout=15.0 + 2 * len(stages) * WAN["ms"] / 1000.0)
+    if WAN["ms"]:                                    # last device -> host
+        _t.sleep(WAN["ms"] / 1000.0)
+    out = np.frombuffer(blob, dtype="<f2" if reply.get("wire") == "f16" else "<f4").astype("<f4")
+    if out.size != rows * hidden:
+        raise RuntimeError(f"chain: expected {rows * hidden} values, got {out.size}")
+    for st in stages:
+        st.forwards_ok = getattr(st, "forwards_ok", 0) + 1
+    return __import__("torch").from_numpy(out.reshape(rows, hidden).copy())
+
+
 class HostPipeline:
     """Ordered stages; the same duck type `Coordinator` expects from Pipeline."""
 
@@ -1129,8 +1209,24 @@ class HostPipeline:
     def forward(self, session: str, start: int, x):
         if self.batching and x.shape[0] == 1 and len(self.stages) > 0:
             return self._coalesce(session, start, x)
-        for stage in self.stages:
-            x = stage.forward(session, start, x)
+        stages, i = self.stages, 0
+        while i < len(stages):
+            j = i
+            if chain_ready(x):
+                while j + 1 < len(stages) and _chainable(stages[j]) and _chainable(stages[j + 1]):
+                    j += 1
+            if j > i:
+                try:
+                    x = chain_forward(stages[i:j + 1], session, start, x)
+                    i = j + 1
+                    continue
+                except Exception as exc:  # noqa: BLE001 - redo this step the star way
+                    CHAIN["off_until"] = __import__("time").time() + 300
+                    print(json.dumps({"event": "chain_fallback", "error": str(exc)[:200],
+                                      "note": "star for 5 minutes; the word is recomputed (same position = overwritten)"}),
+                          flush=True)
+            x = stages[i].forward(session, start, x)
+            i += 1
         return x
 
     def forward_multi(self, items, x):
@@ -1226,11 +1322,29 @@ class HostPipeline:
                 threading.Thread(target=self._gather_run, daemon=True).start()
             items = [g["item"] for g in group]
             y = torch.cat([g["x"] for g in group], 0)
-            y = self._stage_rows(self.stages[0], items, y)
-            entry.release()                    # the next group may enter the first stage
-            released = True
-            for stage in self.stages[1:]:
-                y = self._stage_rows(stage, items, y)
+            # walk the stages; one conversation's word may take the device-to-device
+            # chain through consecutive devices (11-25)
+            stages, i = self.stages, 0
+            while i < len(stages):
+                j = i
+                if len(items) == 1 and chain_ready(y):
+                    while j + 1 < len(stages) and _chainable(stages[j]) and _chainable(stages[j + 1]):
+                        j += 1
+                done = False
+                if j > i:
+                    try:
+                        y = chain_forward(stages[i:j + 1], items[0][0], items[0][1], y)
+                        done = True
+                    except Exception as exc:  # noqa: BLE001 - redo this step the star way
+                        CHAIN["off_until"] = __import__("time").time() + 300
+                        print(json.dumps({"event": "chain_fallback", "error": str(exc)[:200]}), flush=True)
+                if not done:
+                    y = self._stage_rows(stages[i], items, y)
+                    j = i
+                i = j + 1
+                if not released:
+                    entry.release()            # the next group may enter the first stage
+                    released = True
             # the output head for the whole group in ONE call (11-25 live: four separate
             # head passes on the Mac, one after another, left the PC idle between trips)
             heads = self.head_fn(y) if self.head_fn is not None else None

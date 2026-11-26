@@ -3621,12 +3621,19 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
     });
     function onSignal(h) {
       if (h.kind === 'answer') { const w = rtcAnswers.get(h.sid); if (w) w(h.sdp); }
-      else if (h.kind === 'offer' && rtcOk) serveSeed(h).catch((e) => reportDiag('seeding to ' + h.from + ' failed: ' + e.message));
+      else if (h.kind === 'offer' && rtcOk) serveSeed(h).catch((e) => reportDiag('link from ' + h.from + ' failed: ' + e.message));
     }
     async function serveSeed(h) {                       // the seed's side
       const pc = new RTCPeerConnection({ iceServers: ice });
       pc.ondatachannel = (ev) => {
         const dc = ev.channel; dc.binaryType = 'arraybuffer';
+        if (h.purpose === 'relay' || dc.label === 'relay') {
+          // 11-25 chain: the previous device's output arrives here and is handled
+          // exactly like a frame from the host (same queue, same order)
+          dc.onmessage = (m) => { if (typeof m.data !== 'string') onFrame({ data: m.data }); };
+          dc.onclose = () => { try { pc.close(); } catch (e) {} };
+          return;
+        }
         let q = Promise.resolve();
         dc.onmessage = (m) => {
           q = q.then(() => sendPiece(dc, JSON.parse(m.data), h.from))
@@ -3716,6 +3723,34 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
         return turn;
       };
       return { name, fetchPiece };
+    }
+    // 11-25 chain: a link to the next device in the chain, reused for every word
+    const relayLinks = new Map();
+    function relayTo(name) {
+      if (!relayLinks.has(name)) relayLinks.set(name, openRelay(name).catch(() => null));
+      return relayLinks.get(name);
+    }
+    async function openRelay(name) {
+      if (!rtcOk) return null;
+      const pc = new RTCPeerConnection({ iceServers: ice });
+      const dc = pc.createDataChannel('relay', { ordered: true });
+      dc.binaryType = 'arraybuffer';
+      const sid = Math.random().toString(36).slice(2);
+      await pc.setLocalDescription(await pc.createOffer());
+      await gathered(pc);
+      const sdp = await new Promise((r) => {
+        rtcAnswers.set(sid, r); setTimeout(() => r(null), 10000);
+        sendSignal({ kind: 'offer', purpose: 'relay', to: name, sid, sdp: pc.localDescription.sdp });
+      });
+      rtcAnswers.delete(sid);
+      const drop = () => { relayLinks.delete(name); try { pc.close(); } catch (e) {} };
+      if (!sdp) { drop(); return null; }
+      await pc.setRemoteDescription({ type: 'answer', sdp });
+      const open = await new Promise((r) => { if (dc.readyState === 'open') return r(true); dc.onopen = () => r(true); setTimeout(() => r(false), 10000); });
+      if (!open) { drop(); return null; }
+      dc.onclose = drop;
+      reportDiag('chain link to ' + name + ' open');
+      return dc;
     }
     async function fromSeeds(manifest, key) {
       if (!rtcOk) return null;
@@ -3814,7 +3849,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
     ws.addEventListener('close', () => clearInterval(watchdog));
     let chain = Promise.resolve();
     ws.addEventListener('message', () => { lastHeard = performance.now(); });
-    ws.onmessage = (event) => {
+    const onFrame = (event) => {
       try {                                    // WebRTC signals: never queued behind a load
         const v = new DataView(event.data), jl = v.getUint32(0);
         if (jl < 20000) {
@@ -3829,6 +3864,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
       chain = chain.then(() => handle(event)).catch((e) => say('handler: ' + e, 'bad'))
         .finally(() => { busy -= 1; lastHeard = performance.now(); });
     };
+    ws.onmessage = onFrame;
 
     async function handle(event) {
       let header, blob;
@@ -4102,6 +4138,28 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
                                         q_ms: +queued.toFixed(1),
                                         page_ms: +(performance.now() - tStart - ms).toFixed(1) },
                                       payload);
+            if (header.route && header.route.length) {
+              // 11-25 chain: hand the output straight to the next device
+              const next = header.route[0];
+              const link = await relayTo(next);
+              const fwd = encodeFrame({ op: 'forward', session: header.session, start_pos: header.start_pos,
+                                        n: header.n, hidden: header.hidden, wire: header.wire === 'f16' ? 'f16' : 'f32',
+                                        route: header.route.slice(1), reply_id: header.reply_id,
+                                        wan_ms: header.wan_ms || 0, id: 0 }, payload);
+              if (!link || link.readyState !== 'open') {
+                ws.send(encodeFrame({ op: 'forward', ok: false, id: header.reply_id, error: 'no chain link to ' + next }, new Uint8Array(0)));
+                return;
+              }
+              // internet emulation: the hop takes wan_ms, but this device moves on at once
+              if (header.wan_ms) setTimeout(() => { try { link.send(fwd); } catch (e) {} }, header.wan_ms);
+              else link.send(fwd);
+              return;
+            }
+            if (header.reply_id) {                // last device in the chain: answer the host
+              ws.send(encodeFrame({ op: 'forward', ok: true, id: header.reply_id, ms: +ms.toFixed(2),
+                                    position: E.position, wire: header.wire === 'f16' ? 'f16' : 'f32' }, payload));
+              return;
+            }
             if (ws.readyState !== 1) {
               reportDiag('ws readyState=' + ws.readyState + ' before forward reply #' + header.id);
             }

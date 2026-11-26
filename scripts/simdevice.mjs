@@ -69,7 +69,7 @@ async function rtcHost(w, m) {
     if (m.op === 'new') {
       const pc = new RTC({ iceServers: (m.cfg.iceServers || []) });
       pc.ondatachannel = (ev) => { const id = `in-${process.pid}-${Math.random().toString(36).slice(2)}`; wireDc(w, id, ev.channel);
-                                   try { w.postMessage({ type: 'rtc-r', ev: 'datachannel', pc: m.pc, dc: id }); } catch (e) {} };
+                                   try { w.postMessage({ type: 'rtc-r', ev: 'datachannel', pc: m.pc, dc: id, label: ev.channel.label }); } catch (e) {} };
       rtcPcs.set(m.pc, pc); return;
     }
     const pc = rtcPcs.get(m.pc);
