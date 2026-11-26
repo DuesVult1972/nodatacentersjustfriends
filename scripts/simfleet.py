@@ -655,6 +655,256 @@ def s_concurrent(ref):
         r.stop()
 
 
+# -- host switch (Decision #184) ------------------------------------------------
+# A stand-in tunnel (scripts/simfront.py) owns the public port; host A and the
+# standby's host B run on their own ports with their own record folders, like two
+# machines. Devices only ever know the public port.
+PORT_A, PORT_B = PORT + 1, PORT + 2
+SWITCH_ENV = {"NODATACENTERSJUSTFRIENDS_HOST_KEY": "simkey", "NODATACENTERSJUSTFRIENDS_SPIKE_MAX_MB": "160",
+              "NODATACENTERSJUSTFRIENDS_ICE": "", "NODATACENTERSJUSTFRIENDS_POLL_S": "1",
+              "NODATACENTERSJUSTFRIENDS_SILENT_S": "8", "NODATACENTERSJUSTFRIENDS_DRAIN_S": "60"}
+
+
+def _machine_env(d: Path, extra=None) -> dict:
+    (d / "run").mkdir(parents=True, exist_ok=True)
+    return dict(os.environ, PYTHONPATH=str(ROOT), **SWITCH_ENV,
+                NODATACENTERSJUSTFRIENDS_LIMITS=str(d / "limits.json"),
+                NODATACENTERSJUSTFRIENDS_SIGNATURES=str(d / "signatures.jsonl"),
+                NODATACENTERSJUSTFRIENDS_RUN_DIR=str(d / "run"), **(extra or {}))
+
+
+def _host_args(port: int, workers: int, mac_max: int) -> list:
+    return [sys.executable, "-u", "-m", "mesh.cli", "host", "--model", MODEL, "--plan", "auto",
+            "--token", "nodatacentersjustfriends", "--port", str(port), "--workers", str(workers),
+            "--mac-max-layers", str(mac_max), "--grace", "6", "--settle", "2", "--load-idle", "10"]
+
+
+class _Pid:
+    """A process another process started (host B, started by the standby)."""
+    def __init__(self, pid: int):
+        self.pid = pid
+
+    def poll(self):
+        try:
+            os.kill(self.pid, 0)
+            return None
+        except OSError:
+            return 1
+
+    def send_signal(self, sig):
+        try:
+            os.kill(self.pid, sig)
+        except OSError:
+            pass
+
+    def kill(self):
+        self.send_signal(signal.SIGKILL)
+
+    def wait(self, timeout=None):
+        end = time.time() + (timeout or 30)
+        while self.poll() is None and time.time() < end:
+            time.sleep(0.2)
+        if self.poll() is None:
+            raise subprocess.TimeoutExpired("host", timeout)
+
+
+def start_b(d: Path) -> int:
+    """The standby's start command in the simulator: host B on its own port, then the
+    stand-in tunnel serves it (the real one: host.sh start runs the connector)."""
+    cfg = json.loads((d / "b.json").read_text())
+    log = d / "B" / f"host-{int(time.time())}.log"
+    proc = subprocess.Popen(_host_args(PORT_B, cfg["workers"], cfg["mac_max"]), cwd=ROOT,
+                            env=_machine_env(d / "B", cfg.get("env")), stdout=open(log, "w"),
+                            stderr=subprocess.STDOUT, start_new_session=True)
+    (d / "b.pid").write_text(f"{proc.pid}\n{log}")
+    for _ in range(200):
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{PORT_B}/status", timeout=1)
+            break
+        except OSError:
+            time.sleep(0.3)
+    (d / "front").write_text(str(PORT_B))
+    return 0
+
+
+class SwitchRun(Run):
+    def __init__(self, name: str, *, workers: int = 2, mac_max: int = 12, b_env=None):
+        self.name, self.dir = name, WORK / name
+        shutil.rmtree(self.dir, ignore_errors=True)
+        for m in ("A", "B"):
+            (self.dir / m / "run").mkdir(parents=True, exist_ok=True)
+        (self.dir / "A" / "run" / "invite_token").write_text("nodatacentersjustfriends")
+        (self.dir / "b.json").write_text(json.dumps({"workers": workers, "mac_max": mac_max, "env": b_env or {}}))
+        (self.dir / "front").write_text(str(PORT_A))
+        self.front = subprocess.Popen([sys.executable, "scripts/simfront.py", str(PORT), str(self.dir / "front")],
+                                      cwd=ROOT, stdout=open(self.dir / "front.log", "w"), stderr=subprocess.STDOUT)
+        self.log_a = self.dir / "A" / f"host-{int(time.time())}.log"
+        self.a = subprocess.Popen(_host_args(PORT_A, workers, mac_max), cwd=ROOT, env=_machine_env(self.dir / "A"),
+                                  stdout=open(self.log_a, "w"), stderr=subprocess.STDOUT)
+        self.host, self.log_path = self.a, self.log_a
+        self.b = None
+        self.standby = None
+        self.sims = {}
+        self._wait_http()
+
+    def start_standby(self):
+        cmd = f"{sys.executable} scripts/simfleet.py --start-b {self.dir}"
+        self.standby_log = self.dir / "standby.log"
+        self.standby = subprocess.Popen(
+            [sys.executable, "-u", "-m", "mesh.cli", "standby", "--url", HOST, "--token", "nodatacentersjustfriends",
+             "--key", "simkey", "--front", str(self.dir / "front"), "--start", cmd],
+            cwd=ROOT, env=_machine_env(self.dir / "B"), stdout=open(self.standby_log, "w"), stderr=subprocess.STDOUT)
+
+    def standby_events(self) -> list:
+        out = []
+        for line in self.standby_log.read_text().splitlines() if self.standby_log.exists() else []:
+            if line.startswith("{"):
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+        return out
+
+    def wait_standby(self, event: str, timeout: float = 60) -> dict:
+        end = time.time() + timeout
+        while time.time() < end:
+            hit = [e for e in self.standby_events() if e.get("event") == event]
+            if hit:
+                return hit[0]
+            time.sleep(0.3)
+        raise AssertionError(f"standby: timed out waiting for {event}")
+
+    def use_b(self, timeout: float = 90) -> None:
+        end = time.time() + timeout
+        while time.time() < end and not (self.dir / "b.pid").exists():
+            time.sleep(0.3)
+        if not (self.dir / "b.pid").exists():
+            raise AssertionError("host B never started")
+        pid, log = (self.dir / "b.pid").read_text().split("\n", 1)
+        self.b = _Pid(int(pid))
+        self.host, self.log_path = self.b, Path(log.strip())
+
+    def use_a(self) -> None:
+        self.host, self.log_path = self.a, self.log_a
+
+    def stop(self) -> None:
+        for p in (self.standby, self.a, self.b):
+            if p is None:
+                continue
+            p.send_signal(signal.SIGCONT)
+            p.send_signal(signal.SIGINT)
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        for name in list(self.sims):
+            self.kill_sim(name)
+        subprocess.run(["pkill", "-f", f"simdevice.mjs {HOST}"], check=False)
+        self.front.kill()
+        for cache in self.dir.glob("*/cache"):
+            shutil.rmtree(cache, ignore_errors=True)
+
+
+def _switch_devices(r):
+    for n, ms in (("a", 10), ("b", 12), ("c", 14)):
+        r.sim(n, probe={"ms_per_layer": ms, "kind": "ios"})
+
+
+def s_planned_handoff(ref):
+    """Host switch: a planned handoff to a standby; devices keep their layers, records move."""
+    r = SwitchRun("planned_handoff")
+    try:
+        _switch_devices(r)
+        r.wait("chat_ready")
+        r.check_answers(ref)
+        r.start_standby()
+        r.wait_standby("standby_records", 30)
+        t0 = time.time()
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT_A}/host/handoff", method="POST", data=b"{}")
+        urllib.request.urlopen(req, timeout=10).read()
+        r.wait("handed_off", 90)
+        time.sleep(2)                               # the standby's next pull sees it
+        r.wait_standby("standby_saw_handoff", 20)
+        limits_a = (r.dir / "A" / "limits.json").read_text() if (r.dir / "A" / "limits.json").exists() else None
+        r.a.send_signal(signal.SIGINT)              # host.sh handoff: stop host + connector
+        r.a.wait(15)
+        took = r.wait_standby("standby_takes_over", 60)
+        assert took["why"] == "handed off", took
+        r.use_b()
+        r.wait("chat_ready", 180)
+        r.check_answers(ref)
+        served = sum(1 for e in r.events() if e.get("event") == "shard_served")
+        assert served == 0, f"devices downloaded {served} pieces from the new host (should keep theirs)"
+        if limits_a is not None:
+            assert (r.dir / "B" / "limits.json").read_text() == limits_a, "learned limits did not move"
+        print(f"    answers back {time.time() - t0:.0f} s after the handoff began; 0 pieces re-downloaded", flush=True)
+    finally:
+        r.stop()
+
+
+def s_host_dies(ref):
+    """Host switch: the host machine dies; the standby takes over and answers work."""
+    r = SwitchRun("host_dies")
+    try:
+        _switch_devices(r)
+        r.wait("chat_ready")
+        r.start_standby()
+        r.wait_standby("standby_records", 30)
+        t0 = time.time()
+        r.a.kill()                                   # power cut: no handoff, connector gone
+        took = r.wait_standby("standby_takes_over", 60)
+        assert "silent" in took["why"], took
+        r.use_b()
+        r.wait("chat_ready", 180)
+        r.check_answers(ref)
+        print(f"    answers back {time.time() - t0:.0f} s after the host died", flush=True)
+    finally:
+        r.stop()
+
+
+def s_no_two_hosts(ref):
+    """Host switch: a frozen host still holds its connector, so the standby must NOT take over."""
+    r = SwitchRun("no_two_hosts")
+    try:
+        _switch_devices(r)
+        r.wait("chat_ready")
+        r.start_standby()
+        r.wait_standby("standby_records", 30)
+        r.a.send_signal(signal.SIGSTOP)              # frozen: silent, but its port (connector) is up
+        time.sleep(40)
+        assert not any(e.get("event") == "standby_takes_over" for e in r.standby_events()), "standby took over a live host"
+        assert any(e.get("event") == "standby_waits" for e in r.standby_events()), "standby never noticed"
+        assert not (r.dir / "b.pid").exists(), "a second host started"
+        r.a.send_signal(signal.SIGCONT)
+        r.check_answers(ref)                         # the old host carries on
+    finally:
+        r.stop()
+
+
+def s_old_code_after_switch(ref):
+    """Host switch: the new host runs newer code; every page reloads onto it and answers work."""
+    r = SwitchRun("old_code_after_switch", b_env={"NODATACENTERSJUSTFRIENDS_CODE_SALT": "newer"})
+    try:
+        _switch_devices(r)
+        r.wait("chat_ready")
+        r.start_standby()
+        r.wait_standby("standby_records", 30)
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT_A}/host/handoff", method="POST", data=b"{}")
+        urllib.request.urlopen(req, timeout=10).read()
+        r.wait("handed_off", 90)
+        time.sleep(2)
+        r.a.send_signal(signal.SIGINT)
+        r.a.wait(15)
+        r.wait_standby("standby_takes_over", 60)
+        r.use_b()
+        r.wait("chat_ready", 180)
+        r.check_answers(ref)
+        reloads = sum(open(f).read().count('"reload"') for f in r.dir.glob("sim-*.log"))
+        print(f"    page reloads seen: {reloads}", flush=True)
+    finally:
+        r.stop()
+
+
 SCENARIOS = {name[2:]: fn for name, fn in list(globals().items()) if name.startswith("s_")}
 
 
@@ -677,4 +927,6 @@ def main(argv) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--start-b"]:
+        sys.exit(start_b(Path(sys.argv[2])))
     sys.exit(main(sys.argv[1:]))

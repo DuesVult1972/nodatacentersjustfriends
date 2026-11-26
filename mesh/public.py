@@ -31,7 +31,7 @@ PUBLIC = os.environ.get("NODATACENTERSJUSTFRIENDS_PUBLIC") == "1"
 COOKIE = "ndc_token"
 UPLOAD_MBPS = float(os.environ.get("NODATACENTERSJUSTFRIENDS_UPLOAD_MBPS", "12"))
 
-ALLOW_GET = {"/", "/worker", "/probe", "/friends/status", "/shader.js", "/shard", "/shard/head",
+ALLOW_GET = {"/host/records", "/", "/worker", "/probe", "/friends/status", "/shader.js", "/shard", "/shard/head",
              "/scout/local/info", "/scout/tokenizer.json", "/scout/tokenizer.js", "/ws", "/diag/report", "/favicon.ico", "/static/marked.js"}
 ALLOW_GET_PREFIX = ("/static/fox/", "/jobs/")
 ALLOW_POST = {"/jobs", "/scout/plan", "/device/identify", "/probe/report"}

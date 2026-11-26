@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 
 
 def main(argv=None) -> int:
@@ -49,6 +50,15 @@ def main(argv=None) -> int:
                       help="cap on layers this Mac runs under --plan auto (0 = by memory)")
     host.set_defaults(func=None)
 
+    sb = sub.add_parser("standby", help="keep a copy of the host's records and take over "
+                                        "when the host is gone (Decision #184)")
+    sb.add_argument("--url", required=True, help="the public address devices use")
+    sb.add_argument("--token", default="", help="invite code (default: the copied invite_token)")
+    sb.add_argument("--key", default="", help="host key (default: the copied host_key)")
+    sb.add_argument("--tunnel", default="", help="Cloudflare tunnel name: its live connectors decide")
+    sb.add_argument("--front", default="", help="simulator: file naming the port the stand-in tunnel serves")
+    sb.add_argument("--start", required=True, help="command that starts this machine's host + connector")
+
     args = parser.parse_args(argv)
     if args.command == "host":
         import secrets as _secrets
@@ -68,7 +78,43 @@ def main(argv=None) -> int:
                           budgets={k: int(v) for k, v in (b.split("=", 1) for b in args.budget)},
                           grace=args.grace, settle=args.settle, load_idle=args.load_idle,
                           mac_int8=args.mac_int8, bits=args.bits)
+    if args.command == "standby":
+        return _standby(args)
     return 2
+
+
+def _standby(args) -> int:
+    import socket
+    import subprocess
+
+    from . import hostswitch as hs
+
+    token = args.token or (hs.record_paths()["invite_token"].read_text().strip()
+                           if hs.record_paths()["invite_token"].exists() else "")
+    key = args.key or hs.host_key()
+    if args.tunnel:
+        connected = lambda: hs.cloudflare_connected(args.tunnel)          # noqa: E731
+    elif args.front:
+        def connected():
+            # the stand-in tunnel serves whatever port the file names; a live
+            # connector = that port still accepts connections (a frozen host does)
+            try:
+                port = int(open(args.front).read().strip())
+            except (OSError, ValueError):
+                return None
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=2).close()
+                return True
+            except OSError:
+                return False
+    else:
+        raise SystemExit("standby needs --tunnel (real) or --front (simulator)")
+    print(json.dumps({"event": "standby_watching", "url": args.url}), flush=True)
+    sb = hs.Standby(args.url, token, key, connected,
+                    lambda: subprocess.run(args.start, shell=True, check=False),
+                    log=lambda m: print(m, flush=True))
+    sb.run()
+    return 0
 
 
 if __name__ == "__main__":

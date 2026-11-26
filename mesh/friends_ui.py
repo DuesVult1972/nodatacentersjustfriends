@@ -408,7 +408,7 @@ async function post(url, body) {
   if (typeof WK !== 'undefined' && WK.started && !isOnline() && WK.cls !== 'err') hd['X-NDC-Joining'] = '1';   // setup still running
   const r = await fetch(url, { method: 'POST', headers: hd, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  if (!r.ok) { const e = new Error(j.error || ('HTTP ' + r.status)); e.retry_s = j.retry_s || 0; throw e; }
   return j;
 }
 // ---- look -----------------------------------------------------------------
@@ -1089,7 +1089,16 @@ async function poll(c, m) {
     let j;
     try {
       const r = await fetch('/jobs/' + m.job, { cache: 'no-store' });
-      if (r.status === 404) { m.status = 'failed'; m.error = 'The host restarted and lost this job.'; break; }
+      if (r.status === 404) {
+        // 11-26 (host switch): a new host doesn't have the old host's jobs; resend the same
+        // request there instead of failing (twice at most)
+        if (m.req && (m.resent || 0) < 2) {
+          m.resent = (m.resent || 0) + 1; m.status = 'queued'; m.error = '';
+          clip('The crew moved to another host. I resent your request there.', 'map');
+          POLLING.delete(m.job); upd(c); submit(c, m, m.req.mode, m.req.messages, true); return;
+        }
+        m.status = 'failed'; m.error = 'The host restarted and lost this job.'; break;
+      }
       j = await r.json();
     } catch (e) { await sleep(2000); continue; }
     const was = m.status, wasPos = m.queue_position;
@@ -1123,16 +1132,25 @@ function scoutContext(messages, reserve = 0) {
   }
   return out.length ? out : messages.slice(-1);
 }
-async function submit(c, m, mode, messages) {
-  // project notes + memory lead the chat (a crew job built from a brief has them in the brief already)
-  const pc = (mode === 'light' || !m.brief) ? projContext(c, mode === 'light' ? 600 : 1500) : '';
-  if (mode === 'light') messages = scoutContext(messages, pc.length);
-  if (pc) messages = [{ role: 'system', content: pc }].concat(messages);
-  try {
-    const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 900, split: mode === 'heavy' && !!m.brief });
-    Object.assign(m, { job: j.id, model: j.model, status: j.status, note: j.note || m.note, t0: Date.now(), queue_position: j.queue_position });
-    upd(c); poll(c, m);
-  } catch (e) { m.status = 'failed'; m.error = e.message; upd(c); }
+async function submit(c, m, mode, messages, prepared) {
+  if (!prepared) {
+    // project notes + memory lead the chat (a crew job built from a brief has them in the brief already)
+    const pc = (mode === 'light' || !m.brief) ? projContext(c, mode === 'light' ? 600 : 1500) : '';
+    if (mode === 'light') messages = scoutContext(messages, pc.length);
+    if (pc) messages = [{ role: 'system', content: pc }].concat(messages);
+    m.req = { mode, messages };            // kept so a host switch can resend it
+  }
+  for (let tries = 0; ; tries++) {
+    try {
+      const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 900, split: mode === 'heavy' && !!m.brief });
+      Object.assign(m, { job: j.id, model: j.model, status: j.status, note: j.note || m.note, t0: Date.now(), queue_position: j.queue_position });
+      upd(c); poll(c, m); return;
+    } catch (e) {
+      // the host is moving to another machine (or the new one is starting): wait and resend
+      if (e.retry_s && tries < 15) { m.status = 'queued'; m.error = ''; upd(c); await sleep(e.retry_s * 1000); continue; }
+      m.status = 'failed'; m.error = e.message; upd(c); return;
+    }
+  }
 }
 function startChange(m) {
   const c = CUR; if (!c) return;

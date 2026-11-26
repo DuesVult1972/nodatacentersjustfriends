@@ -595,6 +595,11 @@ def handle_post(handler, state, route_path: str) -> bool:
         _json(handler, 200, out)
         return True
     if route_path == "/jobs":
+        mover = getattr(state, "mover", None)
+        if mover is not None and mover.moving:      # 11-26: host switch in progress
+            _json(handler, 503, {"error": "The crew is moving to another host; I'll resend in a moment.",
+                                 "retry_s": 20})
+            return True
         try:
             length = int(handler.headers.get("Content-Length", "0"))
             if not 0 < length <= 200_000:

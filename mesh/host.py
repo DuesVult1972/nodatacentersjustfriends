@@ -50,7 +50,8 @@ def code_version() -> str:
     from .webbk import ENGINE_JS, SHADER
 
     from .friends_ui import APP_PAGE   # devices run the friends app now
-    return hashlib.sha1((SHADER + ENGINE_JS + APP_PAGE).encode()).hexdigest()[:12]
+    salt = os.environ.get("NODATACENTERSJUSTFRIENDS_CODE_SALT", "")   # simulator: a host on "other code"
+    return hashlib.sha1((SHADER + ENGINE_JS + APP_PAGE + salt).encode()).hexdigest()[:12]
 
 
 def make_handler(state: HostState):
@@ -58,6 +59,14 @@ def make_handler(state: HostState):
     from .webbk import ENGINE_JS, SHADER
 
     friends.attach(state)
+    from .hostswitch import Mover
+
+    def _busy() -> int:
+        jobs = getattr(state, "jobs", None)
+        if jobs is None:
+            return 0
+        return sum(n for per in jobs.counts().values() for n in per.values())
+    state.mover = Mover(_busy)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -76,10 +85,15 @@ def make_handler(state: HostState):
                 return
             if friends.handle_get(self, state, route):
                 return
+            if route == "/host/records":                  # 11-26: a standby host's copy
+                from .hostswitch import records_reply
+                records_reply(self, state)
+                return
             if route == "/status":
                 stages = ([{"name": st.name, "layers": list(st.layers)}
                            for st in state.pipeline.stages] if state.pipeline else [])
-                info = {"model": state.model_id, "peers": stages, "code": code_version()}
+                info = {"model": state.model_id, "peers": stages, "code": code_version(),
+                        **state.mover.status()}
                 if state.fleet is not None:
                     info.update(state.fleet.summary())
                 body = json.dumps(info).encode()
@@ -272,6 +286,15 @@ document.getElementById('go').onclick=async()=>{
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib API
             if not public.gate(self, state, "POST"):
+                return
+            if self.path.split("?")[0] == "/host/handoff":
+                # 11-26: move the host to a standby (this machine only: never from the internet)
+                if not public.is_local(self) or self.headers.get("X-Forwarded-For") or self.headers.get("Cf-Connecting-Ip"):
+                    self._send(403, b'{"error":"only from the host machine"}', "application/json")
+                    return
+                started = state.mover.start()
+                self._send(200, json.dumps({"started": started, **state.mover.status()}).encode(),
+                           "application/json")
                 return
             if friends.handle_post(self, state, self.path.split("?")[0]):
                 return
