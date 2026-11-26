@@ -35,7 +35,7 @@ try { Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'node
 
 const PORT = 8900 + Math.floor(Math.random() * 300);
 const meet = spawn('npx', ['wrangler', 'dev', '--local', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-ct-${PORT}`,
-  '--var', 'GATHER_MS:500', '--var', 'TICK_MS:250', '--var', 'TTL_MS:4000', '--var', 'HOLD_MS:3000', '--var', 'DRAIN_MS:15000'],
+  '--var', 'GATHER_MS:500', '--var', 'TICK_MS:250', '--var', 'TTL_MS:15000', '--var', 'HOLD_MS:3000', '--var', 'DRAIN_MS:15000'],
   { cwd: ROOT + 'meet', stdio: ['ignore', 'pipe', 'pipe'] });
 let mlog = ''; meet.stdout.on('data', (d) => { mlog += d; }); meet.stderr.on('data', (d) => { mlog += d; });
 for (let i = 0; ; i++) {
@@ -58,7 +58,7 @@ try {
   const model = await (await realFetch(ORIGIN + '/host/model')).json();
   const mb = Math.floor(12 * model.layer_bytes / 1e6) + 1;            // each device holds 12 layers
   const budgets = Object.fromEntries(['desktop', 'desktop-cpu', 'desktop-webgl', 'ios', 'ios-cpu', 'ios-webgl'].map((k) => [k, mb]));
-  const hostKit = async () => ({ model, edges: await loadEdges('', fetch),
+  const hostKit = async () => ({ model, edges: await loadEdges('', fetch), tok, chatPrompt: tokMod.chatPrompt,
     makeLocal: (a, b) => page.createCpuEngine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }) });
   const events = [];
   const SHOW = ['contribute_host', 'contribute_handover', 'contribute_linked', 'contribute_host_stopped', 'plan', 'chat_ready', 'worker_lost', 'plan_waiting'];
@@ -99,6 +99,19 @@ try {
     console.log(`${label}: host ${h.dev}, ${fail ? fail + ' DIFFERENT' : 'all 3 same as the Python host'}`);
     return fail;
   }
+  // a person who only chats (never pressed Contribute): asks go to whoever hosts
+  async function chatCheck(label, who) {
+    const c = people[who];
+    let fail = 0;
+    for (const [prompt, want] of Object.entries(ref).slice(0, 2)) {
+      let streamed = 0;
+      const text = (await c.chat([{ role: 'user', content: prompt }], { maxTokens: 24, onText: () => { streamed++; } })).trim();
+      if (text !== want) { fail++; console.log(`  CHAT DIFF ${JSON.stringify(text)} vs ${JSON.stringify(want)}`); }
+      if (!streamed) { fail++; console.log('  CHAT: no words streamed'); }
+    }
+    console.log(`${label}: ${who} asked through host ${hostNow() && hostNow().dev}: ${fail ? fail + ' WRONG' : 'same answers, streamed'}`);
+    return fail;
+  }
   let fails = 0;
   const t0 = Date.now();
   // the simulated pages share one localStorage: join one at a time (each gets measured)
@@ -107,6 +120,15 @@ try {
   await join('phone-a'); for (let i = 0; i < 400 && !measured(1); i++) await sleep(250);
   await join('phone-b'); for (let i = 0; i < 400 && !measured(2); i++) await sleep(250);
   fails += await ask(`1. laptop + 2 phones (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
+  people.visitor = new Contributor({ meetUrl: MEET, dev: 'visitor', name: 'visitor', page, hostKit, contribute: false,
+    measure: async () => ({ webgpu: true, memoryMb: 32768, msPerLayer: 2, uploadMbps: 50 }),   // strong, but only chatting
+    log: (e) => { e.who = 'visitor'; e.t = Date.now(); events.push(e); } });
+  await people.visitor.start();
+  fails += await chatCheck('1b. chat', 'visitor');
+  fails += await chatCheck('1c. chat', 'phone-a');
+  if (people.visitor.role !== 'visitor' || hostNow().dev !== 'laptop') { console.log('  a visitor must never host or carry'); fails++; }
+  // a question in flight while the host changes: re-asked on the new host, same answer
+  const inflight = people.visitor.chat([{ role: 'user', content: Object.keys(ref)[0] }], { maxTokens: 24 });
   if (hostNow().dev !== 'laptop') { console.log('  WRONG HOST: the laptop should host'); fails++; }
 
   // 2. a stronger device joins: takes over after the hold, with a drain
@@ -118,7 +140,11 @@ try {
     const drained = events.some((e) => e.event === 'contribute_handover' && e.who === 'laptop');
     console.log(`  desktop took over in ${((Date.now() - t1) / 1000).toFixed(1)} s (${drained ? 'laptop drained + handed over' : 'NO handover message'})`);
     if (!drained) fails++;
+    const got = (await inflight).trim();
+    if (got !== Object.values(ref)[0]) { console.log(`  IN-FLIGHT CHAT DIFF ${JSON.stringify(got)}`); fails++; }
+    else console.log('  a question asked during the takeover: answered, same text');
     fails += await ask('2. after the takeover (desktop hosts: laptop + phones carry)');
+    fails += await chatCheck('2b. chat', 'visitor');
     const hosts = Object.values(people).filter((c) => c.role === 'host').map((c) => c.dev);
     if (hosts.length !== 1) { console.log(`  TWO HOSTS: ${hosts}`); fails++; }
   }
@@ -129,6 +155,7 @@ try {
   await untilReady('3. after the desktop left');
   console.log(`  back on the laptop and ready in ${((Date.now() - t2) / 1000).toFixed(1)} s`);
   fails += await ask('3. after the desktop left');
+  fails += await chatCheck('3b. chat', 'visitor');
   if (hostNow().dev !== 'laptop') { console.log('  WRONG HOST after the host left'); fails++; }
 
   console.log(fails ? `${fails} FAILED` : 'CONTRIBUTE: ALL PASS');

@@ -252,6 +252,7 @@ export class PageFleet {
       } catch (e) {
         if (attempt >= 2) throw e;
         this.log({ event: 'answer_restarted', why: String(e.message || e) });
+        if (opts.onRestart) opts.onRestart();
         if (this.coordinator === co) { this.coordinator = null; this._schedule(); }
       } finally {
         this.inFlight -= 1;

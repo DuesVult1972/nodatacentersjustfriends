@@ -5,6 +5,7 @@
 //   m.score = 42            // I can host (0 = I can't); re-sent when it changes
 //   await m.linkToHost()    // a device: a WebSocket-shaped link to the current host
 //   onLink(link, from)      // the host: a device opened its link (drive it with RemoteStage)
+//   onChat(link, from)      // the host: a page opened a chat link (JSON asks, streamed words back)
 //   onHost({dev, epoch, me}) // the lease moved (me = this page now hosts)
 //
 // The host renews its lease every few seconds; a not_host reply means it lost the lease
@@ -39,8 +40,8 @@ const gathered = (pc, ms = 3000) => new Promise((r) => {
 });
 
 export class MeetClient {
-  constructor({ url, dev, code = '', name = '', score = 0, owner = '', ice = [], onHost, onLink, onPeer, say, WebSocketImpl }) {
-    Object.assign(this, { url, dev, code, name, ice, onHost, onLink, onPeer });
+  constructor({ url, dev, code = '', name = '', score = 0, owner = '', ice = [], onHost, onLink, onChat, onPeer, say, WebSocketImpl }) {
+    Object.assign(this, { url, dev, code, name, ice, onHost, onLink, onChat, onPeer });
     this.say = say || (() => {});
     this._score = score; this.owner = owner;
     this.host = null; this.epoch = 0; this.answers = new Map(); this.closed = false;
@@ -89,12 +90,12 @@ export class MeetClient {
   release() { this._send({ op: 'release', epoch: this.epoch }); }
   caps(c) { this._send({ op: 'caps', caps: c }); }
 
-  // a device: open a link to the host (offer goes through the meeting point)
-  async linkToHost(timeoutMs = 20000) {
+  // a device (purpose 'host') or a person asking (purpose 'chat'): open a link to the host
+  async linkToHost(timeoutMs = 20000, purpose = 'host') {
     if (!this.host || this.isHost) throw new Error('no host to link to');
     const to = this.host;
     const pc = new RTCPeerConnection({ iceServers: this.ice });
-    const dc = pc.createDataChannel('host', { ordered: true });
+    const dc = pc.createDataChannel(purpose, { ordered: true });
     const link = dcLink(dc, pc);
     await pc.setLocalDescription(await pc.createOffer());
     await gathered(pc);
@@ -103,7 +104,7 @@ export class MeetClient {
       const t = setTimeout(() => { this.answers.delete(sid); bad(new Error('the host did not answer the link')); }, timeoutMs);
       this.answers.set(sid, (sdp) => { clearTimeout(t); this.answers.delete(sid); ok(sdp); });
     });
-    this._send({ op: 'rtc', to, kind: 'offer', sid, sdp: pc.localDescription.sdp, purpose: 'host' });
+    this._send({ op: 'rtc', to, kind: 'offer', sid, sdp: pc.localDescription.sdp, purpose });
     await pc.setRemoteDescription({ type: 'answer', sdp: await answer });
     await new Promise((ok, bad) => {
       if (dc.readyState === 'open') return ok();
@@ -117,11 +118,11 @@ export class MeetClient {
 
   // the host: a device's offer -> answer; the channel becomes a link to drive
   async _accept(m) {
-    if (!this.isHost || m.purpose !== 'host') return;
+    if (!this.isHost || !['host', 'chat'].includes(m.purpose)) return;
     const pc = new RTCPeerConnection({ iceServers: this.ice });
     pc.ondatachannel = (ev) => {
       const link = dcLink(ev.channel, pc);
-      const go = () => { if (this.onLink) this.onLink(link, m.from); };
+      const go = () => { const f = m.purpose === 'chat' ? this.onChat : this.onLink; if (f) f(link, m.from); };
       if (ev.channel.readyState === 'open') go(); else link.onopen = go;
     };
     await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });

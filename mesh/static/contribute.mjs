@@ -9,8 +9,11 @@
 //   const c = new Contributor({ meetUrl, dev, name, page, hostKit, say, log })
 //   await c.start()                 // measures, joins, takes whatever role the lease gives
 //   c.role                          // 'joining' | 'device' | 'host'
-//   await c.ask(ids, n)             // the host's answer path (PageFleet.generate)
+//   await c.chat(messages, { maxTokens, onText })   // any page: asks whoever hosts, words stream back
+//   c.contribute()                  // a visitor (contribute: false) starts carrying work / hosting
 //   c.stop()
+//
+// hostKit() also returns { tok, chatPrompt } so the host can turn questions into word ids.
 //
 // page    = the device page module (workerMain): the same code a device runs for the Python host
 // hostKit = async () => ({ model, edges, makeLocal })  - only fetched when this page becomes host
@@ -40,9 +43,10 @@ export async function browserMeasure() {
 }
 
 export class Contributor {
-  constructor({ meetUrl, dev, name = '', owner = '', code = '', ice = [], page, hostKit,
+  constructor({ meetUrl, dev, name = '', owner = '', code = '', ice = [], page, hostKit, contribute = true,
                 measure = browserMeasure, say = () => {}, log = () => {}, fleetOpts = {},
                 rescoreMs = 60000, relinkMs = 3000, WebSocketImpl }) {
+    this.contributing = contribute;
     Object.assign(this, { meetUrl, dev, name, owner, code, ice, page, hostKit, measure, say, log,
                           fleetOpts, rescoreMs, relinkMs, WebSocketImpl });
     this.role = 'joining';
@@ -56,7 +60,7 @@ export class Contributor {
   }
 
   score() {
-    if (!this.facts) return 0;
+    if (!this.facts || !this.contributing) return 0;
     const onlineMin = (Date.now() - this.started) / 60000;
     return hostScore({ ...this.facts, rttMs: this.rttMs, onlineMin });
   }
@@ -68,7 +72,8 @@ export class Contributor {
                                  code: this.code, ice: this.ice, score: this.score(), say: this.say,
                                  WebSocketImpl: this.WebSocketImpl,
                                  onHost: (h) => this._onHost(h),
-                                 onLink: (link, from) => this._onLink(link, from) });
+                                 onLink: (link, from) => this._onLink(link, from),
+                                 onChat: (link, from) => this._serveChat(link, from) });
     this.meet.onHandover = (m) => this._handover(m);
     await this.meet.ready;
     this.log({ event: 'contribute_joined', dev: this.dev, score: this.meet.score, facts: this.facts });
@@ -89,8 +94,24 @@ export class Contributor {
     this.hostDev = dev;
     const g = ++this.gen;
     this.log({ event: 'contribute_host', host: dev, me, epoch, why });
+    this._dropChat();                                       // asks go to the new host
     if (me) this._becomeHost(g);
-    else { this._stopHosting(); if (dev) this._becomeDevice(g); else this.role = 'joining'; }
+    else {
+      this._stopHosting();
+      if (dev && this.contributing) this._becomeDevice(g); else this.role = this.contributing ? 'joining' : 'visitor';
+    }
+    if (this.onRole) this.onRole(this.role, dev);
+  }
+
+  // a visitor presses Contribute: say a score (may become host) and serve the current host
+  contribute() {
+    if (this.contributing) return;
+    this.contributing = true;
+    this.started = Date.now();
+    this.meet.score = this.score();
+    const host = this.meet.host;
+    if (host && host !== this.dev) { this.hostDev = host; this._becomeDevice(++this.gen); }
+    if (this.onRole) this.onRole(this.role, host);
   }
 
   async _becomeHost(g) {
@@ -100,7 +121,9 @@ export class Contributor {
     this.say('this device hosts the crew now');
     const kit = await this.hostKit();
     if (g !== this.gen || this.stopped) return;            // the lease moved while it loaded
-    this.fleet = new PageFleet({ ...kit, say: this.say, log: this.log, ...this.fleetOpts });
+    this.kit = kit;
+    this.fleet = new PageFleet({ model: kit.model, edges: kit.edges, makeLocal: kit.makeLocal,
+                                 say: this.say, log: this.log, ...this.fleetOpts });
     for (const [link, from] of this.pending || []) this.fleet.add(link, from);
     this.pending = [];
   }
@@ -116,6 +139,7 @@ export class Contributor {
     try { this.fleet.close(); } catch (e) {}
     // its devices relink to the new host now (instead of waiting out the 45 s silence)
     for (const d of this.fleet.devices.values()) { try { d.link.close(); } catch (e) {} }
+    for (const l of this.chatLinks || []) { try { l.close(); } catch (e) {} }   // askers re-ask the new host
     this.fleet = null;
   }
 
@@ -152,6 +176,76 @@ export class Contributor {
   async ask(ids, n, opts) {
     if (!this.fleet) throw new Error('this device is not the host');
     return this.fleet.generate(ids, n, opts);
+  }
+
+  // -- chat: whoever hosts answers; words stream back over a WebRTC link ----------------
+  async _answer(messages, maxTokens, { onText, onRestart } = {}) {
+    const { tok, chatPrompt } = this.kit;
+    const ids = tok.encode(chatPrompt(messages));
+    let dec = tok.decoder(), text = '';
+    await this.fleet.generate(ids, maxTokens, {
+      onToken: (t) => { const w = dec(t); text += w; if (onText) onText(w, text); },
+      onRestart: () => { dec = tok.decoder(); text = ''; if (onRestart) onRestart(); },
+    });
+    return text;
+  }
+
+  _serveChat(link, from) {
+    (this.chatLinks = this.chatLinks || new Set()).add(link);
+    link.addEventListener('close', () => this.chatLinks.delete(link));
+    const send = (m) => { try { link.send(JSON.stringify(m)); } catch (e) {} };
+    const busy = new Set();
+    link.onmessage = async (ev) => {
+      let m; try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)); } catch (e) { return; }
+      if (m.op !== 'ask' || busy.has(m.id) || busy.size >= 3) return;
+      busy.add(m.id);
+      this.log({ event: 'chat_ask', from, id: m.id });
+      try {
+        while (!this.kit && this.fleet) await sleep(100);
+        if (!this.fleet) throw new Error('this page stopped hosting');
+        const text = await this._answer(m.messages, Math.min(+m.max_tokens || 400, 1200), {
+          onText: (w) => send({ op: 'text', id: m.id, w }),
+          onRestart: () => send({ op: 'restart', id: m.id }),
+        });
+        send({ op: 'done', id: m.id, n: text.length });
+      } catch (e) {
+        send({ op: 'error', id: m.id, error: String(e && e.message || e) });
+      } finally { busy.delete(m.id); }
+    };
+  }
+
+  _dropChat() { if (this.chatLink) { const l = this.chatLink; this.chatLink = null; l.then((x) => x.close(), () => {}); } }
+
+  async chat(messages, { maxTokens = 400, onText, onRestart, tries = 3 } = {}) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (this.fleet && this.kit) return await this._answer(messages, maxTokens, { onText, onRestart });
+        if (!this.meet.host) throw new Error('no host right now');
+        if (!this.chatLink) this.chatLink = this.meet.linkToHost(20000, 'chat');
+        const link = await this.chatLink;
+        return await new Promise((ok, bad) => {
+          const id = Math.random().toString(36).slice(2);
+          let text = '';
+          const prev = link.onmessage;
+          link.onmessage = (ev) => {
+            let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+            if (m.id !== id) return prev && prev(ev);
+            if (m.op === 'text') { text += m.w; if (onText) onText(m.w, text); }
+            else if (m.op === 'restart') { text = ''; if (onRestart) onRestart(); }
+            else if (m.op === 'done') { link.onmessage = prev; ok(text); }
+            else if (m.op === 'error') { link.onmessage = prev; bad(new Error(m.error)); }
+          };
+          link.addEventListener('close', () => bad(new Error('the host changed')));
+          link.send(JSON.stringify({ op: 'ask', id, messages, max_tokens: maxTokens }));
+        });
+      } catch (e) {
+        this._dropChat();
+        this.log({ event: 'chat_retry', attempt, error: String(e && e.message || e) });
+        if (attempt >= tries) throw e;
+        if (onRestart) onRestart();
+        await sleep(2000 * attempt);                         // a new host is being picked
+      }
+    }
   }
 
   stop() {
