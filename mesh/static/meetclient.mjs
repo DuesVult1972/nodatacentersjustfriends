@@ -52,9 +52,13 @@ export class MeetClient {
     this.ws.onmessage = (e) => this._on(JSON.parse(e.data));
     this.ws.onclose = () => { this.closed = true; clearInterval(this.renewTimer); };
     this.ready.then(() => { if (this._score) this._send({ op: 'candidate', score: this._score }); });
-    this.renewTimer = setInterval(() => {
+    // renew well inside the lease (a third of it; the meeting point says how long in 'renewed')
+    this.ttlMs = 15000;
+    const renew = () => {
       if (this.host === this.dev && this.ws.readyState === 1) this._send({ op: 'renew', epoch: this.epoch });
-    }, 4000);
+    };
+    this.renewTimer = setInterval(renew, 1000);
+    this._renewEvery = () => { clearInterval(this.renewTimer); this.renewTimer = setInterval(renew, Math.max(500, Math.min(4000, this.ttlMs / 3))); };
   }
   set score(s) { this._score = s; if (this.ws.readyState === 1) this._send({ op: 'candidate', score: s }); }
   get score() { return this._score; }
@@ -70,6 +74,8 @@ export class MeetClient {
         this.say(this.host ? (this.isHost ? 'this device is the host now' : `host: ${this.host}`) : 'no host right now');
         if (this.onHost) this.onHost({ dev: this.host, epoch: this.epoch, me: this.isHost, why: m.why });
       }
+    } else if (m.op === 'renewed') {
+      if (m.ttl_ms && m.ttl_ms !== this.ttlMs) { this.ttlMs = m.ttl_ms; this._renewEvery(); }
     } else if (m.op === 'rtc') {
       if (m.kind === 'answer') { const w = this.answers.get(m.sid); if (w) w(m.sdp); }
       else if (m.kind === 'offer') this._accept(m).catch((e) => this.say('link from ' + m.from + ' failed: ' + e.message));

@@ -59,6 +59,14 @@ CRASH_TTL = 24 * 3600   # a crash lowers the limit for a day, then it is retried
 LOAD_SETTLE_S = 60.0    # a device that dies this soon after loading failed that load
 CHECK_EVERY_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_CHECK_EVERY_S", "900"))  # repeat math check while idle
 BAD_MATH_TTL = 24 * 3600   # a device that failed the math check carries no layers for a day
+# 11-26 live: the RTX scored 0.9987 / 1.0 / 0.9989 / 0.983 / 0.993 on the same 47 layers;
+# one input that flips an expert choice moved it under 0.99 and benched the whole crew for
+# a day. A broken device lands far off (cosine well under 0.9). Near the line = check again
+# with another input; banned only when far off or near the line NEAR_STRIKES times in a row.
+NEAR_COS = 0.95
+NEAR_REL = 0.35
+NEAR_STRIKES = 3
+NEAR_RECHECK_S = 60
 RECOVER_MAX_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_RECOVER_MAX_S", "900"))  # an answer waits at most this long
 
 
@@ -1311,9 +1319,11 @@ class Fleet:
                     return
                 log("math_check_disagree", name=peer.name, helper=helper.name, layers=[start, end], **v,
                     note="the host computes its own reference to decide who is wrong")
-            except Exception as exc:  # noqa: BLE001 - the helper failed: the host checks instead
+            except Exception as exc:  # noqa: BLE001 - the helper failed: the cached fixed check instead
                 log("helper_check_failed", helper=helper.name, error=f"{type(exc).__name__}: {exc}"[:200])
-                theirs = None
+                helper.helper_busy = False
+                self._check_fixed(peer, span, why)
+                return
             finally:
                 helper.helper_busy = False
         else:
@@ -1325,10 +1335,9 @@ class Fleet:
             return
         v = mathcheck.verdict(got, want)
         log("math_check", name=peer.name, dev=peer.dev, layers=[start, end], why=why, by="host", **v)
-        if not v["ok"]:
-            self._ban_math(peer, (start, end), "its answers would be wrong")
-        if theirs is not None and not mathcheck.verdict(theirs, want)["ok"]:
-            self._ban_math(helper, (start, end), "its checks would be wrong")
+        self._judge(peer, (start, end), v, "its answers would be wrong")
+        if theirs is not None:
+            self._judge(helper, (start, end), mathcheck.verdict(theirs, want), "its checks would be wrong")
 
     def _check_fixed(self, peer, span, why: str) -> None:
         from . import mathcheck
@@ -1345,8 +1354,29 @@ class Fleet:
         peer.math_checked = time.time()
         v = mathcheck.verdict(got, want)
         log("math_check", name=peer.name, dev=peer.dev, layers=[start, end], why=why, by="host-fixed", **v)
-        if not v["ok"]:
-            self._ban_math(peer, span, "its answers would be wrong")
+        self._judge(peer, span, v, "its answers would be wrong", fixed=True)
+
+    def _judge(self, peer, span, v: dict, why: str, fixed: bool = False) -> None:
+        """ok -> clear strikes; far off -> ban; near the line -> strike + check again soon
+        (the fixed case gives the same answer every time: near the line there = pass)."""
+        if v["ok"]:
+            peer.near_misses = 0
+            return
+        cos, rel = v.get("cosine"), v.get("relative_l2")
+        near = cos is not None and rel is not None and cos >= NEAR_COS and rel <= NEAR_REL
+        if near and fixed:
+            log("math_check_near", name=peer.name, dev=peer.dev, layers=list(span), fixed=True,
+                note="close to the line on the fixed case: passes")
+            return
+        peer.near_misses = getattr(peer, "near_misses", 0) + 1
+        if not near or peer.near_misses >= NEAR_STRIKES:
+            self._ban_math(peer, span, why)
+            return
+        log("math_check_near", name=peer.name, dev=peer.dev, layers=list(span), strikes=peer.near_misses,
+            note=f"close to the line, not wrong: checking again in {NEAR_RECHECK_S}s with another input")
+        t = threading.Timer(NEAR_RECHECK_S, self._schedule_check, args=(peer, tuple(span), "near"))
+        t.daemon = True
+        t.start()
 
     def _ban_math(self, peer, span, why: str) -> None:
         self.limits.bad_math(peer.dev, self.model_id)
