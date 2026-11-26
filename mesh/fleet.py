@@ -1328,10 +1328,10 @@ class Fleet:
 
         start, end = span
         try:
-            want = mathcheck.reference(self.model_path, self.cfg, self.model_id, start, end, self.bits)
+            x, want = mathcheck.fixed_case(self.model_path, self.cfg, self.model_id, start, end, self.bits)
             if not peer.alive or getattr(peer, "loaded", None) != (self.model_id, start, end):
                 return
-            got = mathcheck.run_on(peer, mathcheck.case_input(self.cfg.hidden))
+            got = mathcheck.run_on(peer, x)
         except Exception as exc:  # noqa: BLE001
             log("math_check_skipped", name=peer.name, why=why, error=f"{type(exc).__name__}: {exc}"[:200])
             return

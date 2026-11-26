@@ -712,20 +712,33 @@ def mac_layer_budget(cfg, dtype) -> int:
     edges = cfg.vocab * cfg.hidden * 2 * (1 if tied else 2) + cfg.hidden * 8192 * 4
     # 11-26: the float32 head copy (Coordinator head_f32, on since 11-25) is ~1.2 GB more on
     # the 30B; it wasn't counted, so the Mac took layers it couldn't afford (watchdog x2)
-    if __import__("os").environ.get("NODATACENTERSJUSTFRIENDS_HEAD_F32", "1") != "0":
-        edges += cfg.vocab * cfg.hidden * 4
     per_layer = _layer_params(cfg) * (2 * _overflow_ratio() if MAC_WEIGHTS["int8"] else
                                       2 if dtype == torch.float16 else 4)
+    from . import memguard
+    head = memguard.headroom_bytes()
+    # The float32 head copy is a speed extra (~20 ms a word), never a requirement: it is
+    # kept only when the host can afford it plus one layer plus a working reserve for
+    # several answers at once (11-26: Deep Brief's 4 answers + Scout swung ~2-3 GB and
+    # the watchdog stopped the host). On any host, whatever its memory.
+    f32 = cfg.vocab * cfg.hidden * 4
+    reserve = 2 * 1024 ** 3
+    import os as _os
+    want = _os.environ.get("NODATACENTERSJUSTFRIENDS_HEAD_F32", "auto")
+    afford = head is None or head - edges - f32 - per_layer - reserve > 0
+    if want == "0" or (want == "auto" and not afford):
+        _os.environ["NODATACENTERSJUSTFRIENDS_HEAD_F32"] = "0"
+    else:
+        edges += f32
+    edges += reserve
     room = total * 0.72 - edges - 1024 ** 3
     # measure, don't assume (11-21): what is actually free above the watchdog
     # line, less room for cutting one layer for a device at a time
-    from . import memguard
-    head = memguard.headroom_bytes()
     if head is not None:
         cut = 5 * _layer_params(cfg) * 0.5625          # cutting one 4-bit layer peaks ~4.8x its size
         room = min(room, head - edges - cut)
     n = max(1, int(room // per_layer))
     print(json.dumps({"event": "mac_memory_check", "layers_fit": n, "per_layer_mb": round(per_layer / 2 ** 20),
+                      "head_f32": _os.environ.get("NODATACENTERSJUSTFRIENDS_HEAD_F32") != "0",
                       "headroom_mb": None if head is None else head // 2 ** 20}), flush=True)
     return n
 

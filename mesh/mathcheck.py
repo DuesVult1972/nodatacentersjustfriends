@@ -114,6 +114,43 @@ def reference(model_dir: str, cfg, model_id: str, start: int, end: int, bits: in
     return out
 
 
+def boundaries(model_dir: str, cfg, model_id: str, bits: int) -> np.ndarray:
+    """11-26: the fixed case carried through EVERY layer once: row L is the activation
+    entering layer L (row 0 = the case input, row cfg.layers = after the last layer).
+    Any slice [s, e) is then a lookup: input row s, expected row e. The per-slice cache
+    rebuilt a whole slice on the host for every new plan (the 11-25 memory trip)."""
+    path = CACHE / f"{model_id}-b{bits}-boundaries.npy"
+    try:
+        out = np.load(path)
+        if out.shape[0] == cfg.layers + 1:
+            return out
+    except (OSError, ValueError):
+        pass
+    from .qwen3 import BlockRunner
+    rows = []
+    with _ref_lock, torch.no_grad():
+        h = case_input(cfg.hidden).to(torch.float32)
+        rows.append(h.numpy().reshape(-1).copy())
+        for layer in range(cfg.layers):
+            runner = BlockRunner(cfg, [_layer(model_dir, cfg, layer, bits)], layer, device="cpu")
+            h = runner.forward("ref", 0, h)
+            del runner
+            rows.append(h.numpy().reshape(-1).astype(np.float32).copy())
+    out = np.stack(rows)
+    try:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        np.save(path, out)
+    except OSError:
+        pass
+    return out
+
+
+def fixed_case(model_dir: str, cfg, model_id: str, start: int, end: int, bits: int):
+    """(input rows, expected output) for slice [start, end) from the boundaries."""
+    b = boundaries(model_dir, cfg, model_id, bits)
+    return torch.from_numpy(b[start].reshape(1, -1).copy()), b[end]
+
+
 def check_input(recent: list, hidden: int, rows: int = 4) -> torch.Tensor:
     """11-25: the input for one check. The fixed case vector is in the public code, so
     a dishonest device could spot it and answer it right while changing real answers.
