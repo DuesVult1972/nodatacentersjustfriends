@@ -40,10 +40,10 @@ FACTS_CHARS = 420
 PLAN_TOKENS = 260
 BRIEF_TOKENS = 1100
 BRIEF_MODE = os.environ.get("NODATACENTERSJUSTFRIENDS_BRIEF", "skeleton")   # skeleton | one
-SKELETON_TOKENS = 280
+SKELETON_TOKENS = 450      # 11-26 A/B: 2 of 5 skeletons ran out at 280 before PHASES
 # section -> tokens; longest first so the 4 chat slots start the long ones and the short
 # ones fill slots as they free up (wall time = skeleton + the longest section)
-SECTION_TOKENS = {"phase": 320, "things": 280, "decisions": 220, "rec": 150}
+SECTION_TOKENS = {"phase": 380, "things": 360, "decisions": 300, "rec": 180}   # 11-26: 280/220 cut sections mid-sentence
 # 11-25 live verdict: one writer. Two halves at once contradicted each other, and a self
 # fact-check pasted its commentary into the brief and can't catch facts the model invents
 # itself. Both were removed in the 11-25 cleanup (git 02205d2^ has them).
@@ -95,7 +95,8 @@ SKELETON = _BRIEF_HEAD + (
 _SECTION_HEAD = _BRIEF_HEAD + (
     "The brief's locked plan. Use these exact choices and numbers; never change them and "
     "never add a new total:\nRecommendation: {pick}\n{locked}\nThe plan's phases:\n{phases}\n\n"
-    "Several writers are writing the brief's sections at the same time. ")
+    "Several writers are writing the brief's sections at the same time. Never mention the "
+    "locked plan, phases, sections or other writers in your text. ")
 SECTION_ASK = {
     "rec": "You write only the Recommendation: 2-4 sentences, what to do and why.",
     "phase": ("You write only phase {n} of {of} of the plan: {heading} - {what}. Concrete "
@@ -103,9 +104,9 @@ SECTION_ASK = {
               "other phases."),
     "things": ("You write only 'Things you didn't ask about': 3-5 bullets from the expert "
                "research (risks, costs, timing, rules, smarter alternatives), each with what "
-               "to do."),
+               "to do. Under 170 words."),
     "decisions": ("You write only 'Decisions left to you': 2-4 numbered choices only the person "
-                  "can make, each with the default the locked plan assumes."),
+                  "can make, each with the default the plan above assumes. Under 120 words."),
 }
 SECTION_TAIL = " Start directly with the content: no heading, no intro, no closing remarks."
 
@@ -117,18 +118,18 @@ def parse_skeleton(text: str) -> dict | None:
     pick = re.search(r"PICK\s*:\s*(.+)", t)
     lk = re.search(r"LOCKED\s*:?\s*\n([\s\S]*?)(?:\n\s*PHASES|$)", t)
     ph = re.search(r"PHASES\s*:?\s*\n([\s\S]*)$", t)
-    if not (pick and ph):
+    if not pick:
         return None
     locked = [re.sub(r"^[-*•\s]+", "", x).strip() for x in (lk.group(1).splitlines() if lk else [])]
     locked = [x for x in locked if len(x) > 2][:8]
     phases = []
-    for line in re.findall(r"^\s*\d+[.)]\s*(.+)$", ph.group(1), re.M):
+    for line in (re.findall(r"^\s*\d+[.)]\s*(.+)$", ph.group(1), re.M) if ph else []):
         clean = re.sub(r"[*_`#]", "", line).strip()
         m = re.match(r"(.{2,70}?)\s+[-–—:]\s+(.+)", clean)
         phases.append(((m.group(1) if m else clean[:60]).strip().rstrip("."),
                        (m.group(2) if m else clean).strip()))
-    if not phases:
-        return None
+    if not phases:                   # cut off before PHASES: one phase is still a plan
+        phases = [("The plan", "the concrete plan in order")]
     return {"pick": re.sub(r"[*_`]", "", pick.group(1)).strip(), "locked": locked, "phases": phases[:3]}
 
 

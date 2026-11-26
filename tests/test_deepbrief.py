@@ -153,7 +153,7 @@ class DeepBriefTest(unittest.TestCase):
         self.assertEqual(len(sections), 5)                          # 2 phases + things + decisions + rec
         self.assertTrue(all("Budget $3,000" in q and "Fly to Tampa for 5 days" in q for q, _ in sections))
         self.assertTrue(all("Plan a trip to Florida" in q for q, _ in sections))
-        self.assertEqual([mt for _, mt in sections], [320, 320, 280, 220, 150])   # longest first
+        self.assertEqual([mt for _, mt in sections], [380, 380, 360, 300, 180])   # longest first
         self.assertGreaterEqual(live["max"], 4)                      # sections ran at once
 
     def test_parse_skeleton(self):
@@ -162,6 +162,9 @@ class DeepBriefTest(unittest.TestCase):
         self.assertEqual(p["locked"], ["Budget $3,000", "Fly CLT to TPA"])
         self.assertEqual(p["phases"][0], ("Getting there", "flights and car"))
         self.assertIsNone(deepbrief.parse_skeleton("just prose, no plan"))
+        cut = deepbrief.parse_skeleton("PICK: Gym in the garage\nLOCKED:\n- $3,000 total\n- rubber floor")
+        self.assertEqual(cut["phases"], [("The plan", "the concrete plan in order")])   # cut before PHASES
+        self.assertEqual(cut["locked"], ["$3,000 total", "rubber floor"])
         self.assertEqual(deepbrief.new_money("costs $9,999 and $3,000", "Budget $3,000"), ["$9,999"])
         self.assertEqual(deepbrief._clean_section("**Recommendation:**\nGo."), "Go.")
 
