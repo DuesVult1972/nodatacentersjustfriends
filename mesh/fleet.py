@@ -59,6 +59,7 @@ CRASH_TTL = 24 * 3600   # a crash lowers the limit for a day, then it is retried
 LOAD_SETTLE_S = 60.0    # a device that dies this soon after loading failed that load
 CHECK_EVERY_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_CHECK_EVERY_S", "900"))  # repeat math check while idle
 BAD_MATH_TTL = 24 * 3600   # a device that failed the math check carries no layers for a day
+FLAKY_DROPS, FLAKY_WINDOW_S, FLAKY_REST_S = 2, 1800, 1800
 MEASURE_KEEP_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_MEASURE_KEEP_S", str(12 * 3600)))   # a device's last test stays good this long
 # 11-26 live: the RTX scored 0.9987 / 1.0 / 0.9989 / 0.983 / 0.993 on the same 47 layers;
 # one input that flips an expert choice moved it under 0.99 and benched the whole crew for
@@ -778,7 +779,7 @@ class Fleet:
         from .planner import min_layers
 
         need = min_layers(self.cfg.layers)
-        can = self._max_layers(peer)
+        can = self._max_layers(peer, resting_counts=False)   # resting is temporary, this verdict is not
         if can >= need:
             return
         why = (f"holds {can} layer(s) of {self.cfg.layers}; a real share is {need}")
@@ -802,7 +803,29 @@ class Fleet:
         finally:
             peer.send_lock.release()
 
-    def _max_layers(self, peer, use_kind: bool = True) -> int:
+    # 11-26: a device that drops while loading, again and again (a laptop going to sleep),
+    # kept being planned in and the crew never launched. Twice within FLAKY_WINDOW_S ->
+    # no layers for FLAKY_REST_S (it can still help: seeding, checks, Scout).
+    def _note_flaky(self, names) -> None:
+        now = time.time()
+        self._flaky = getattr(self, "_flaky", {})
+        for name in names:
+            peer = self.peers.get(name)
+            dev = (peer.dev if peer else "") or name
+            hits = [t for t in self._flaky.get(dev, []) if now - t < FLAKY_WINDOW_S] + [now]
+            self._flaky[dev] = hits
+            if len(hits) == FLAKY_DROPS:
+                log("device_resting", name=name, dev=dev, minutes=FLAKY_REST_S // 60,
+                    note=f"dropped while loading {FLAKY_DROPS} times: no layers for a while, so the crew can launch")
+
+    def _resting(self, peer) -> bool:
+        hits = getattr(self, "_flaky", {}).get(peer.dev or peer.name, [])
+        recent = [t for t in hits if time.time() - t < FLAKY_WINDOW_S]
+        return len(recent) >= FLAKY_DROPS and time.time() - recent[-1] < FLAKY_REST_S
+
+    def _max_layers(self, peer, use_kind: bool = True, resting_counts: bool = True) -> int:
+        if resting_counts and self._resting(peer):
+            return 0
         m = self.measured[self._key(peer)]
         budget_layers = int(m["budget_mb"] * 1e6 // self.layer_bytes)
         return self.limits.cap(peer.dev, self.model_id, budget_layers, m.get("kind"),
@@ -1132,7 +1155,9 @@ class Fleet:
                 raise LoadFailed(lost)
             peers = [p for p in peers if p.alive]
             self.status = "planning"
-            scout = self._plan_scout(peers) if self.light else None
+            # NODATACENTERSJUSTFRIENDS_SCOUT_POOL=0 (benchmarks): no Scout pool, every device is crew
+            pool_on = os.environ.get("NODATACENTERSJUSTFRIENDS_SCOUT_POOL", "1") != "0"
+            scout = self._plan_scout(peers) if self.light and pool_on else None
             # a pool device leaves the crew only if it had to load Scout into its
             # crew memory; one that runs Scout for itself serves both
             taken = {n for n in (scout["names"] if scout else []) if not self._runs_scout(n, peers)}
@@ -1506,6 +1531,7 @@ class Fleet:
                 self._wait_change(mark)
                 continue
             except LoadFailed as exc:
+                self._note_flaky(exc.names)
                 self.status = "a device dropped while loading; re-planning"
                 log("load_failed", workers=exc.names,
                     note="re-planning with the devices that are connected")
