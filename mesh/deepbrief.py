@@ -7,9 +7,13 @@
              all at once on the crew; each part ends with KEY FACTS.
     wave 2   Scout reads wave 1's facts and lists what they unlock; those + leftover
              topics run at once, carrying wave 1's facts.
-    brief    two crew parts at once from every part's facts: (Recommendation + The plan)
-             and (Things you didn't ask about + Decisions left to you). 11-25 live run:
-             one 900-token brief stream was 42% of the time and hit its cap mid-sentence.
+    brief    skeleton first, then every section at once (Butch 11-26, Decision #183): the
+             crew locks the pick, the shared facts and numbers, and the plan's phases in
+             ~200 tokens; then Recommendation, each phase, Things you didn't ask about and
+             Decisions left to you are written at the same time against that lock, so they
+             can't disagree (11-25: two free halves at once contradicted each other), and
+             the long serial tail (one 1,100-token writer) becomes skeleton + the longest
+             section. NODATACENTERSJUSTFRIENDS_BRIEF=one keeps the single writer.
     check    the crew re-reads the brief for claims that are likely wrong (places,
              airports, distances, invented names) and returns exact replacements; the
              ones whose text is found are fixed in place, the rest are listed.
@@ -24,6 +28,7 @@ The device context (fleet.CREW_CTX, 2048 tokens for prompt + answer) sizes every
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 
@@ -34,6 +39,11 @@ PART_TOKENS = 380
 FACTS_CHARS = 420
 PLAN_TOKENS = 260
 BRIEF_TOKENS = 1100
+BRIEF_MODE = os.environ.get("NODATACENTERSJUSTFRIENDS_BRIEF", "skeleton")   # skeleton | one
+SKELETON_TOKENS = 280
+# section -> tokens; longest first so the 4 chat slots start the long ones and the short
+# ones fill slots as they free up (wall time = skeleton + the longest section)
+SECTION_TOKENS = {"phase": 320, "things": 280, "decisions": 220, "rec": 150}
 # 11-25 live verdict: one writer. Two halves at once contradicted each other, and a self
 # fact-check pasted its commentary into the brief and can't catch facts the model invents
 # itself. Both were removed in the 11-25 cleanup (git 02205d2^ has them).
@@ -72,6 +82,77 @@ BRIEF_ONE = _BRIEF_HEAD + (
     "(3-5 bullets from the expert research, each with what to do)\n## Decisions left to you\n"
     "(2-4 numbered choices only the person can make, each with the default the plan assumed). "
     "Keep it consistent: decisions must match the plan above.")
+SKELETON = _BRIEF_HEAD + (
+    "Before the brief is written in parts, lock its plan so every part agrees. Resolve "
+    "conflicts between the research parts here. Only real places you are sure of. Write "
+    "exactly this and nothing else:\n"
+    "PICK: (the one thing you recommend, one line)\n"
+    "LOCKED:\n- (each choice and number every part must use: places, dates, durations, "
+    "budget and totals, the key numbers; 4-8 short lines)\n"
+    "PHASES:\n1. (short heading) - (what this part of the plan covers)\n"
+    "(2 or 3 phases, in the order the person does them)")
+
+_SECTION_HEAD = _BRIEF_HEAD + (
+    "The brief's locked plan. Use these exact choices and numbers; never change them and "
+    "never add a new total:\nRecommendation: {pick}\n{locked}\nThe plan's phases:\n{phases}\n\n"
+    "Several writers are writing the brief's sections at the same time. ")
+SECTION_ASK = {
+    "rec": "You write only the Recommendation: 2-4 sentences, what to do and why.",
+    "phase": ("You write only phase {n} of {of} of the plan: {heading} - {what}. Concrete "
+              "steps in order with the numbers that matter. Under 170 words. Nothing from the "
+              "other phases."),
+    "things": ("You write only 'Things you didn't ask about': 3-5 bullets from the expert "
+               "research (risks, costs, timing, rules, smarter alternatives), each with what "
+               "to do."),
+    "decisions": ("You write only 'Decisions left to you': 2-4 numbered choices only the person "
+                  "can make, each with the default the locked plan assumes."),
+}
+SECTION_TAIL = " Start directly with the content: no heading, no intro, no closing remarks."
+
+
+def parse_skeleton(text: str) -> dict | None:
+    """The crew's skeleton -> {"pick", "locked": [..], "phases": [(heading, what)]}, or
+    None when it isn't usable (then the single writer runs)."""
+    t = _strip_think(text)
+    pick = re.search(r"PICK\s*:\s*(.+)", t)
+    lk = re.search(r"LOCKED\s*:?\s*\n([\s\S]*?)(?:\n\s*PHASES|$)", t)
+    ph = re.search(r"PHASES\s*:?\s*\n([\s\S]*)$", t)
+    if not (pick and ph):
+        return None
+    locked = [re.sub(r"^[-*•\s]+", "", x).strip() for x in (lk.group(1).splitlines() if lk else [])]
+    locked = [x for x in locked if len(x) > 2][:8]
+    phases = []
+    for line in re.findall(r"^\s*\d+[.)]\s*(.+)$", ph.group(1), re.M):
+        clean = re.sub(r"[*_`#]", "", line).strip()
+        m = re.match(r"(.{2,70}?)\s+[-–—:]\s+(.+)", clean)
+        phases.append(((m.group(1) if m else clean[:60]).strip().rstrip("."),
+                       (m.group(2) if m else clean).strip()))
+    if not phases:
+        return None
+    return {"pick": re.sub(r"[*_`]", "", pick.group(1)).strip(), "locked": locked, "phases": phases[:3]}
+
+
+def _clean_section(text: str) -> str:
+    """Drop a heading or label the writer put on top anyway."""
+    lines = _strip_think(text).splitlines()
+    while lines and (not lines[0].strip() or lines[0].lstrip().startswith("#")
+                     or re.match(r"^\**(recommendation|phase \d|things you|decisions left)[^\n]{0,60}:?\**$",
+                                 lines[0].strip(), re.I)):
+        lines.pop(0)
+    return "\n".join(lines).strip()
+
+
+_MONEY = re.compile(r"\$\s?\d[\d,]*(?:\.\d+)?\s?[kK]?")
+
+
+def new_money(section: str, known: str) -> list:
+    """Dollar figures a section states that the lock and the research never did (logged
+    for the A/B: a writer inventing totals is the contradiction we split to avoid)."""
+    norm = lambda m: re.sub(r"[\s,$]", "", m).lower()
+    have = {norm(m) for m in _MONEY.findall(known)}
+    return sorted({m.strip() for m in _MONEY.findall(section) if norm(m) not in have})
+
+
 def _strip_think(text: str) -> str:
     return re.sub(r"<think>[\s\S]*?(</think>|$)", "", text).strip()
 
@@ -222,12 +303,81 @@ class _Run:
         return new
 
     def brief(self) -> str:
-        """One writer for the whole brief; streams as it's written."""
+        mode = getattr(self.job, "brief_mode", "") or BRIEF_MODE
+        if mode == "ab":                  # dev A/B: both from the same research, one after the other
+            t = time.time()
+            one = self.brief_one()
+            t_one = time.time() - t
+            t = time.time()
+            sk = self.brief_skeleton()
+            t_sk = time.time() - t
+            ab = {"one_s": round(t_one, 1), "skeleton_s": round(t_sk, 1)}
+            self.ab = {**ab, "one": one, "skeleton": sk, "stats": getattr(self, "sk_stats", {})}
+            print(json.dumps({"event": "brief_ab", **ab, **getattr(self, "sk_stats", {})}), flush=True)
+            return f"# A: one writer ({ab['one_s']} s)\n\n{one}\n\n---\n\n# B: skeleton + sections ({ab['skeleton_s']} s)\n\n{sk}"
+        if mode == "one":
+            return self.brief_one()
+        return self.brief_skeleton()
+
+    def _facts_block(self) -> str:
         good = self.good()
-        facts = "\n\n".join(f"{p['title']}:\n{split_facts(p['text'])[1]}" for p in good)[:2800]
-        one = self.crew(BRIEF_ONE.format(request=self.request, facts=facts), BRIEF_TOKENS, "brief")
+        return "\n\n".join(f"{p['title']}:\n{split_facts(p['text'])[1]}" for p in good)[:2800]
+
+    def brief_one(self) -> str:
+        """One writer for the whole brief; streams as it's written."""
+        one = self.crew(BRIEF_ONE.format(request=self.request, facts=self._facts_block()), BRIEF_TOKENS, "brief")
         self.wait([one], lambda d: self.show("Writing your brief from all the answers…", _strip_think(one.text)))
         return _strip_think(one.text)
+
+    def brief_skeleton(self) -> str:
+        """Lock the plan (one short stream), then write every section at once."""
+        facts = self._facts_block()
+        t0 = time.time()
+        sk = self.crew(SKELETON.format(request=self.request, facts=facts), SKELETON_TOKENS, "skeleton")
+        self.wait([sk], lambda d: self.show("Locking the plan so every section agrees…"))
+        plan = parse_skeleton(sk.text) if sk.status == "ready" else None
+        if plan is None:                  # unusable skeleton: the single writer still gives a brief
+            print(json.dumps({"event": "skeleton_unusable", "text": _strip_think(sk.text)[:200]}), flush=True)
+            self.sk_stats = {"skeleton": "unusable"}
+            return self.brief_one()
+        skel_s = time.time() - t0
+        n = len(plan["phases"])
+        head = dict(request=self.request, facts=facts, pick=plan["pick"],
+                    locked="\n".join(f"- {x}" for x in plan["locked"]),
+                    phases="\n".join(f"{i + 1}. {h} - {w}" for i, (h, w) in enumerate(plan["phases"])))
+        jobs = [(f"phase{i + 1}", SECTION_ASK["phase"].format(n=i + 1, of=n, heading=h, what=w),
+                 SECTION_TOKENS["phase"]) for i, (h, w) in enumerate(plan["phases"])]
+        jobs += [(k, SECTION_ASK[k], SECTION_TOKENS[k]) for k in ("things", "decisions", "rec")]
+        subs = {}
+        for key, ask, mt in jobs:         # longest first: past the chat slots they queue
+            try:
+                subs[key] = self.crew(_SECTION_HEAD.format(**head) + ask + SECTION_TAIL, mt, key)
+            except Exception:  # noqa: BLE001 - a section that can't start is retried below
+                subs[key] = None
+
+        def assemble() -> str:
+            txt = lambda k: _clean_section(subs[k].text) if subs.get(k) is not None else ""
+            out = ["## Recommendation", txt("rec"), "## The plan"]
+            for i, (h, _) in enumerate(plan["phases"]):
+                out += [f"### {i + 1}. {h}", txt(f"phase{i + 1}")]
+            out += ["## Things you didn't ask about", txt("things"), "## Decisions left to you", txt("decisions")]
+            return "\n\n".join(x for x in out if x is not None)
+
+        self.wait(list(subs.values()),
+                  lambda d: self.show(f"Writing {len(subs)} sections at once: {d} of {len(subs)} done", assemble()))
+        for key, ask, mt in jobs:         # one retry for a section that failed or came back empty
+            sj = subs.get(key)
+            if sj is None or sj.status != "ready" or not _clean_section(sj.text):
+                subs[key] = self.crew(_SECTION_HEAD.format(**head) + ask + SECTION_TAIL, mt, key + "-again")
+                self.wait([subs[key]], lambda d: self.show("Rewriting a section that came back empty…", assemble()))
+        known = facts + " " + plan["pick"] + " " + head["locked"]
+        drift = {k: new_money(_clean_section(sj.text), known) for k, sj in subs.items() if sj is not None}
+        drift = {k: v for k, v in drift.items() if v}
+        self.sk_stats = {"skeleton_s": round(skel_s, 1), "sections": len(subs), "phases": n,
+                         "new_money": drift, "tokens": {k: sj.tokens for k, sj in subs.items() if sj is not None}}
+        print(json.dumps({"event": "skeleton_brief", **self.sk_stats,
+                          "seconds": round(time.time() - t0, 1)}), flush=True)
+        return assemble()
 
     def finish(self, brief: str, label: str) -> None:
         self.show("", brief)
@@ -237,6 +387,8 @@ class _Run:
             self.job.progress = ""
             self.job.deep = {"request": self.request, "context": self.context,
                              "parts": [{k: p[k] for k in ("title", "q", "wave", "text")} for p in good]}
+            if getattr(self, "ab", None):
+                self.job.deep["ab"] = self.ab
         print(json.dumps({"event": label, "parts": len(good), "brief": bool(brief),
                           "seconds": round(time.time() - self.t0, 1)}), flush=True)
         self.board._finish(self.job, "ready")

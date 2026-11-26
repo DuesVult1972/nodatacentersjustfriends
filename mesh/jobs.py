@@ -40,6 +40,7 @@ class Job:
     error: str = ""
     note: str = ""                 # why it was routed here (shown to the user)
     progress: str = ""             # split jobs: "2 of 3 parts done" (shown while it works)
+    brief_mode: str = ""           # Deep Brief: "" (default) | one | skeleton | ab (dev A/B)
     queued_at: float = field(default_factory=time.time)
     started_at: float = 0.0
     done_at: float = 0.0
@@ -99,7 +100,7 @@ class JobBoard:
     # waves (batched: one trip per device per word for the whole wave), then one brief
     # written by the crew. See mesh/deepbrief.py.
     def submit_split(self, messages: list, max_tokens: int = 600, conversation_id: str = "",
-                     context_version: int = 0) -> Job:
+                     context_version: int = 0, brief_mode: str = "") -> Job:
         ok, why, model = self.available["heavy"]()
         if not ok:
             raise RuntimeError(why)
@@ -107,7 +108,8 @@ class JobBoard:
             raise ValueError("last message must be the user's")
         job = Job(id=uuid.uuid4().hex[:12], mode="heavy", messages=messages, max_tokens=max_tokens,
                   conversation_id=conversation_id, context_version=context_version, model=model,
-                  note="Deep Brief: Scout planned the questions, the crew answered them in parallel waves and wrote your brief")
+                  note="Deep Brief: Scout planned the questions, the crew answered them in parallel waves and wrote your brief",
+                  brief_mode=brief_mode if brief_mode in ("one", "skeleton", "ab") else "")
         with self.lock:
             self.jobs[job.id] = job
             self.order.append(job.id)

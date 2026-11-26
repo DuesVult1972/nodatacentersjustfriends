@@ -25,6 +25,8 @@ def wait(b, jid):
 
 PLAN = (" **Getting there**: drive or fly from Charlotte\n2. **Where to base**: which Florida area fits\n"
         "3. **Budget**: typical costs\n4. **Packing**: what to bring\n")
+SKEL = ("<think>x</think>PICK: Fly to Tampa for 5 days\nLOCKED:\n- Budget $3,000\n- Fly CLT to TPA\n"
+        "PHASES:\n1. **Getting there** - flights and car\n2. Days in Tampa - what to do each day\n")
 NEXT = " **Hotels**: hotels in the chosen area\n2. **Getting there**: duplicate is dropped\n"
 
 
@@ -47,7 +49,11 @@ class DeepBriefTest(unittest.TestCase):
                 live["now"] += 1
                 live["max"] = max(live["max"], live["now"])
             try:
-                if "Write their brief" in q:
+                if "lock its plan" in q:
+                    txt = SKEL
+                elif "Several writers" in q:
+                    txt = "section text $1,500 total" if "Decisions left" in q.split("Several writers")[1] else "section text"
+                elif "Write their brief" in q:
                     txt = ("## Recommendation\nFly to Tampa.\n## The plan\nDay 1 TPA airport.\n"
                            "## Things you didn't ask about\n- storms\n## Decisions left to you\n1. dates")
                 else:
@@ -60,7 +66,7 @@ class DeepBriefTest(unittest.TestCase):
                 with lock:
                     live["now"] -= 1
         b = board(light, heavy)
-        j = b.submit_split([{"role": "user", "content": "Plan a trip to Florida"}])
+        j = b.submit_split([{"role": "user", "content": "Plan a trip to Florida"}], brief_mode="one")
         r = wait(b, j.id)
         self.assertEqual(r["status"], "ready", r)
         self.assertTrue(r["text"].startswith("## Recommendation"))
@@ -90,6 +96,8 @@ class DeepBriefTest(unittest.TestCase):
         self.assertIn("Update from the person: Our budget is only $2,000", redone[0])
         self.assertIn("fact about Getting the", redone[0])                    # kept parts carried
         self.assertIn("### Budget _(redone)_", rr["text"])
+        self.assertTrue(rr["text"].startswith("## Recommendation\n\nsection text"))     # revise: skeleton default
+        self.assertIn("### 2. Days in Tampa", rr["text"])
         self.assertIn("### Hotels", rr["text"])                                # kept, not redone
 
     def test_no_scout_plan_still_briefs(self):
@@ -103,6 +111,59 @@ class DeepBriefTest(unittest.TestCase):
         self.assertEqual(r["status"], "ready")
         self.assertIn("### The answer", r["text"])
         self.assertIn("### What you might not have thought of", r["text"])
+
+    def test_skeleton_sections_at_once(self):
+        seen, live, lock = [], {"now": 0, "max": 0}, threading.Lock()
+
+        def light(msgs, mt, emit):
+            for t in PLAN:
+                emit(t)
+
+        def heavy(msgs, mt, emit):
+            q = msgs[-1]["content"]
+            with lock:
+                seen.append((q, mt))
+                live["now"] += 1
+                live["max"] = max(live["max"], live["now"])
+            try:
+                if "lock its plan" in q:
+                    txt = SKEL
+                elif "Several writers" in q:
+                    ask = q.split("Several writers are writing the brief's sections at the same time. ")[1]
+                    txt = "## Heading the writer added\n" + ask.split(":")[0] + " body"
+                    if "Decisions left" in ask:
+                        txt += " costs $9,999"
+                else:
+                    txt = "part\nKEY FACTS:\n- f $3,000"
+                for ch in txt:
+                    emit(ch)
+                    time.sleep(0.003)
+            finally:
+                with lock:
+                    live["now"] -= 1
+        b = board(light, heavy)
+        r = wait(b, b.submit_split([{"role": "user", "content": "Plan a trip to Florida"}]).id)
+        self.assertEqual(r["status"], "ready", r)
+        brief = r["text"].split("\n\n---\n\n")[0]
+        heads = [l for l in brief.splitlines() if l.startswith("#")]
+        self.assertEqual(heads, ["## Recommendation", "## The plan", "### 1. Getting there", "### 2. Days in Tampa",
+                                 "## Things you didn't ask about", "## Decisions left to you"])
+        self.assertNotIn("Heading the writer added", brief)
+        sections = [(q, mt) for q, mt in seen if "Several writers" in q]
+        self.assertEqual(len(sections), 5)                          # 2 phases + things + decisions + rec
+        self.assertTrue(all("Budget $3,000" in q and "Fly to Tampa for 5 days" in q for q, _ in sections))
+        self.assertTrue(all("Plan a trip to Florida" in q for q, _ in sections))
+        self.assertEqual([mt for _, mt in sections], [320, 320, 280, 220, 150])   # longest first
+        self.assertGreaterEqual(live["max"], 4)                      # sections ran at once
+
+    def test_parse_skeleton(self):
+        p = deepbrief.parse_skeleton(SKEL)
+        self.assertEqual(p["pick"], "Fly to Tampa for 5 days")
+        self.assertEqual(p["locked"], ["Budget $3,000", "Fly CLT to TPA"])
+        self.assertEqual(p["phases"][0], ("Getting there", "flights and car"))
+        self.assertIsNone(deepbrief.parse_skeleton("just prose, no plan"))
+        self.assertEqual(deepbrief.new_money("costs $9,999 and $3,000", "Budget $3,000"), ["$9,999"])
+        self.assertEqual(deepbrief._clean_section("**Recommendation:**\nGo."), "Go.")
 
     def test_parse_and_facts(self):
         f = deepbrief.parse_list(PLAN)
