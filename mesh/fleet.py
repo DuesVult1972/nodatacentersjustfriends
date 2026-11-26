@@ -54,6 +54,7 @@ class LoadFailed(Exception):
 # --------------------------------------------------------------------------
 # Learned per-device memory limits
 
+RETEST_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_RETEST_S", "1800"))  # first GPU re-test; doubles each time
 CRASH_TTL = 24 * 3600   # a crash lowers the limit for a day, then it is retried
 LOAD_SETTLE_S = 60.0    # a device that dies this soon after loading failed that load
 CHECK_EVERY_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_CHECK_EVERY_S", "900"))  # repeat math check while idle
@@ -638,7 +639,7 @@ class Fleet:
                                   timeout=120, idle=60)
             result = {"ms_per_layer": float(reply["ms_per_layer"]),
                       "budget_mb": float(reply.get("budget_mb", 400)),
-                      "kind": reply.get("kind"),
+                      "kind": reply.get("kind"), "fell_back": reply.get("fell_back"),
                       "mem": reply.get("mem"), "ident": reply.get("ident"),
                       "scout": reply.get("scout_local"),
                       "storage_mb": reply.get("storage_mb")}
@@ -648,6 +649,8 @@ class Fleet:
         except RuntimeError as exc:          # connected but cannot compute
             log("probe_failed", name=peer.name, error=str(exc), note="standby, 0 layers")
             result = {"ms_per_layer": 1e6, "budget_mb": 0.0, "kind": "no-gpu"}
+        if result.get("fell_back") or result["kind"] == "no-gpu":
+            self._retest_later(peer, "its graphics test failed at join")
         pings = []
         for _ in range(5):
             begin = time.perf_counter()
@@ -745,6 +748,26 @@ class Fleet:
                        self.measured[self._key(p)]["round_trip_ms"])
                 for p in pool if self._key(p) in self.measured]
         return not carries_layers(devs, self.cfg.layers).get(peer.name, "")
+
+    def _retest_later(self, peer, why: str) -> None:
+        """11-26: a device whose GPU failed its test (left on a fallback engine or with
+        none) is re-tested by reloading its page later: nobody may be there to do it, and
+        GPUs that fail once (a driver reset) often work after a fresh start. Only while it
+        carries no layers (a reload drops a seat), and at most once per RETEST_S."""
+        def go():
+            if not peer.alive:
+                return
+            seated = any(p is peer for p in self.seats if p is not None)
+            if seated:                       # carrying layers on its fallback: leave it
+                return
+            log("device_retest", name=peer.name, dev=peer.dev, why=why)
+            self._tell(peer, {"op": "reload", "why": why})
+        tries = self.__dict__.setdefault("_retests", {})
+        n = tries.get(peer.dev or peer.name, 0)
+        tries[peer.dev or peer.name] = n + 1
+        t = threading.Timer(min(RETEST_S * 2 ** n, 24 * 3600), go)
+        t.daemon = True
+        t.start()
 
     def _mac_info(self):
         if self._mac_cache is None:
@@ -1205,7 +1228,7 @@ class Fleet:
         peer.seeding_layers = list(layers)
         try:
             reply, _ = peer._call({"op": "seed", "layers": layers, "ice": seeding.ICE,
-                                   "seeds": self._seed_holders(layers, peer)}, timeout=3600, idle=60)
+                                   "seeds": self._seed_holders(layers, peer)}, timeout=3600, idle=120)
             before = len(peer.have)
             peer.have.update(reply.get("have") or [])
             peer.kept_mb = getattr(peer, "kept_mb", 0.0) + max(0, len(peer.have) - before) * self.layer_bytes / 1e6

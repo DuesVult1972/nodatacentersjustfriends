@@ -3887,6 +3887,12 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
           return;
         }
         if (header.op === 'heartbeat') return;      // see the watchdog above
+        if (header.op === 'reload') {                // 11-26: the host re-tests a device nobody can touch
+          say(`the host asked this page to start fresh (${header.why || 'retry'})`, 'muted');
+          reportDiag('reload asked by host: ' + (header.why || ''));
+          setTimeout(() => { try { location.reload(); } catch (e) {} }, 500);
+          return;
+        }
         if (header.op === 'role') {                  // 11-25 (#180): what this device does for the crew
           helperRole = header.role === 'helper';
           say(helperRole ? `this device helps the crew without carrying layers (${header.why}): it keeps slices for others and checks the crew's math`
@@ -3899,9 +3905,36 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
         }
         if (header.op === 'probe') {
           say('measuring this device for the planner…', 'muted');
-          const be = await pickBackend();
-          const r = be === 'webgpu' ? await probeDevice({ ...header, say })
-                  : be === 'webgl' ? await probeWebGL(header) : await probeCpu(header);
+          // 11-26: a GPU that fails its test (a Windows laptop: "DXGI_ERROR_DEVICE_REMOVED"
+          // at requestDevice) left the device with nothing, at a house where nobody can
+          // touch it. Retry once, then fall down the engines in the same join: WebGL2,
+          // then CPU. The host re-tests a fallen-back device later (reload op).
+          let be = await pickBackend(), r = null, fellBack = '';
+          if (be === 'webgpu') {
+            for (let attempt = 0; attempt < 2 && !r; attempt++) {
+              try { r = await probeDevice({ ...header, say }); }
+              catch (e) {
+                reportDiag(`webgpu test failed (try ${attempt + 1} of 2): ${String(e.message || e).slice(0, 200)}`);
+                if (attempt === 0) await new Promise((ok) => setTimeout(ok, 3000));
+              }
+            }
+            if (!r) {
+              fellBack = 'webgpu';
+              try { createGL().dispose(); be = 'webgl'; } catch (e) { be = 'cpu'; }
+              backendPick = Promise.resolve(be);     // loads and checks use the same engine
+              say(`the graphics chip failed its WebGPU test: using ${be === 'webgl' ? 'WebGL2' : 'the CPU'} instead`, 'muted');
+            }
+          }
+          if (!r) {
+            try { r = be === 'webgl' ? await probeWebGL(header) : await probeCpu(header); }
+            catch (e) {
+              if (be !== 'webgl') throw e;
+              reportDiag(`webgl test failed: ${String(e.message || e).slice(0, 200)}; using the CPU`);
+              fellBack = fellBack || 'webgl'; be = 'cpu'; backendPick = Promise.resolve('cpu');
+              r = await probeCpu(header);
+            }
+          }
+          if (fellBack) r.fell_back = fellBack;
           // the host can set a memory limit per kind of device (e.g. ios-webgl)
           if (header.budgets && header.budgets[r.kind]) r.budget_mb = header.budgets[r.kind];
           if (be !== 'webgpu' && header.need_mb && !r.mem) {
@@ -4189,8 +4222,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
           // 11-25 (Decision #180): keep these layers in storage for loading devices
           if (header.ice) ice = header.ice;
           seedMap = header.seeds || {};
-          let moved = 0;
-          const ka = setInterval(() => { try { if (ws.readyState === 1) ws.send(encodeFrame({ op: 'progress', id: header.id, got: moved, total: 0 }, new Uint8Array(0))); } catch (e) {} }, 5000);
+          // progress frames only when bytes moved (11-26: a stalled seed kept the host
+          // waiting an hour because the keep-alive said "alive" with nothing moving)
+          let moved = 0, told = -1;
+          const ka = setInterval(() => { try { if (ws.readyState === 1 && moved !== told) { told = moved; ws.send(encodeFrame({ op: 'progress', id: header.id, got: moved, total: 0 }, new Uint8Array(0))); } } catch (e) {} }, 5000);
           let kept;
           try { kept = await keepPieces(header.layers || [], (n) => { moved += n; }); }
           finally { clearInterval(ka); }
