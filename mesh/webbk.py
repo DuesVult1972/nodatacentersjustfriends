@@ -866,6 +866,18 @@ fn argmax_k(@builtin(local_invocation_id) lid: vec3<u32>) {
 """
 
 ENGINE_JS = r"""
+// 11-26 (measured in real Chrome): a background tab keeps full GPU speed (9.0 vs 9.2 ms)
+// but a timer step takes ~690 ms instead of 3. Work never waits on timers to yield:
+// a message to itself is not throttled.
+function yieldNow() {
+  return new Promise((r) => {
+    if (typeof MessageChannel === 'undefined') return setTimeout(r, 0);
+    const c = new MessageChannel();
+    c.port1.onmessage = () => { c.port1.close(); r(); };
+    c.port2.postMessage(0);
+  });
+}
+
 const NOSLEEP_MP4 = "data:video/mp4;base64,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Z2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0xIDh4OGRjdD0xIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS00IHRocmVhZHM9MiBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTMgYl9weXJhbWlkPTIgYl9hZGFwdD0xIGJfYmlhcz0wIGRpcmVjdD0xIHdlaWdodGI9MSBvcGVuX2dvcD0wIHdlaWdodHA9MiBrZXlpbnQ9MjUwIGtleWludF9taW49MSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMjAAgAAAACNliIQAF85//vfUt8yy7gcitguo96KcjIHuDBlRonyBvXtGzQEYIAcBGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAHAAAADEGaIWxBfOf+2qajQAEYIAcBGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAH";
 // Load a layer range ONE LAYER AT A TIME: every layer is its own saved slice,
 // so a device moved from layers 6-10 to 4-10 reuses 6-9 and downloads only 4-5
@@ -1071,7 +1083,7 @@ async function readBody(body, total, onProgress, regions) {
     }
     if (onProgress) onProgress(received, total);
     // hashing is CPU work: let the page answer pings and send keepalives
-    if (sinceYield > 32e6) { sinceYield = 0; await new Promise((r) => setTimeout(r, 0)); }
+    if (sinceYield > 32e6) { sinceYield = 0; await yieldNow(); }
   }
   if (received !== total) throw new Error('shard truncated: ' + received + ' of ' + total + ' bytes');
   return { bytes, sha: hash.hex() };
@@ -2428,10 +2440,7 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
   try {
     while (ok + SPIKE_STEP_MB <= cap) {
       // a hidden tab gets its GPU work held back: wait until it is visible again
-      if (typeof document !== 'undefined' && document.hidden) {
-        try { localStorage.removeItem('qm_spike'); } catch (e) {}   // waiting is not a crash
-        await new Promise((r) => { const f = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', f); r(); } }; document.addEventListener('visibilitychange', f); });
-      }
+      // 11-26: no waiting for the screen: a background tab's GPU runs at full speed
       try { localStorage.setItem('qm_spike', String(ok + SPIKE_STEP_MB)); } catch (e) {}
       if (!device) {
         // no WebGPU (WebGL or CPU engine): the layers live in page memory, so test
@@ -2440,7 +2449,7 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
         let b = null;
         try { b = new Uint8Array(SPIKE_STEP_MB * 1048576); b.fill(1); } catch (e) { stop = 'out of memory'; break; }
         bufs.push(b); ok += SPIKE_STEP_MB;
-        await sleepMs(0);
+        await yieldNow();
         continue;
       }
       device.pushErrorScope('out-of-memory');
@@ -2973,7 +2982,7 @@ export async function probeWebGL(d) {
         best = Math.min(best, performance.now() - t);
       }
       total += best;
-      await new Promise((r) => setTimeout(r, 0));
+      await yieldNow();
     }
     const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
     const ios = /iPhone|iPad/.test(ua) ||
@@ -3242,7 +3251,7 @@ export async function probeCpu(d) {
       total += performance.now() - t;
     }
     runs.push(total);
-    await new Promise((r) => setTimeout(r, 0));  // let the socket breathe
+    await yieldNow();  // let the socket breathe
   }
   runs.sort((a, b) => a - b);
   const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
@@ -3355,7 +3364,7 @@ function keepAwake(say) {
     if (document.visibilityState === 'visible') acquire(false);
     else {
       reportDiag('tab hidden or covered' + (st.audioOk ? ' (audio keep-alive on, should keep working)' : ' (no keep-alive: may be throttled)'));
-      if (!st.audioOk) say('tab backgrounded: this device is paused until it is visible again', 'bad');
+      if (!st.audioOk) say('tab in the background: still working (graphics keep full speed)', 'muted');
     }
   });
   acquire(false);
