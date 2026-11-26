@@ -1145,16 +1145,17 @@ async function loadSlice(shardUrl, opts = {}) {
   // hand it over directly (WebRTC). The SHA-256 below still checks every byte, so a
   // bad copy costs time, never correctness; any trouble falls back to the host.
   let body = null, source = 'host';
-  if (opts.fromSeeds) {
-    try {
-      const got = await opts.fromSeeds(manifest, cacheKey);
-      if (got) { body = got.stream; source = 'seed:' + got.name; }
-    } catch (e) { body = null; }
-  }
+  // 11-26: Hugging Face first (16 s a layer on a friend's M4 vs 150-275 s device to device)
   if (!body) {
     try {
       const hub = await hubStream(manifest, opts);
       if (hub) { body = hub; source = 'hub'; say('downloading layers from Hugging Face', 'muted'); }
+    } catch (e) { body = null; }
+  }
+  if (!body && opts.fromSeeds) {
+    try {
+      const got = await opts.fromSeeds(manifest, cacheKey);
+      if (got) { body = got.stream; source = 'seed:' + got.name; }
     } catch (e) { body = null; }
   }
   const fromHost = async (why) => {
