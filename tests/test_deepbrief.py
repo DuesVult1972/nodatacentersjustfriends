@@ -8,7 +8,13 @@ from mesh import deepbrief
 from mesh.jobs import JobBoard
 
 
-def board(light, heavy, slots=4):
+def board(light, heavy, slots=4, hops=3):
+    b = _board(light, heavy, slots)
+    b.chain_hops = lambda: hops          # a long chain: sections at once (auto mode)
+    return b
+
+
+def _board(light, heavy, slots=4):
     return JobBoard({"light": light, "heavy": heavy},
                     {"light": threading.BoundedSemaphore(1), "heavy": threading.BoundedSemaphore(slots)},
                     {"light": lambda: (True, "", "L"), "heavy": lambda: (True, "", "H")})
@@ -155,6 +161,23 @@ class DeepBriefTest(unittest.TestCase):
         self.assertTrue(all("Plan a trip to Florida" in q for q, _ in sections))
         self.assertEqual([mt for _, mt in sections], [380, 380, 360, 300, 180])   # longest first
         self.assertGreaterEqual(live["max"], 4)                      # sections ran at once
+
+    def test_auto_short_chain_uses_one_writer(self):
+        seen = []
+
+        def light(msgs, mt, emit):
+            for t in PLAN:
+                emit(t)
+
+        def heavy(msgs, mt, emit):
+            q = msgs[-1]["content"]
+            seen.append(q)
+            emit("## Recommendation\nx" if "Write their brief" in q else "p\nKEY FACTS:\n- f")
+        b = board(light, heavy, hops=1)
+        r = wait(b, b.submit_split([{"role": "user", "content": "Plan a trip"}]).id)
+        self.assertEqual(r["status"], "ready", r)
+        self.assertTrue(any("Write their brief" in q for q in seen))
+        self.assertFalse(any("lock its plan" in q for q in seen))
 
     def test_parse_skeleton(self):
         p = deepbrief.parse_skeleton(SKEL)

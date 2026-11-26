@@ -39,7 +39,12 @@ PART_TOKENS = 380
 FACTS_CHARS = 420
 PLAN_TOKENS = 260
 BRIEF_TOKENS = 1100
-BRIEF_MODE = os.environ.get("NODATACENTERSJUSTFRIENDS_BRIEF", "skeleton")   # skeleton | one
+BRIEF_MODE = os.environ.get("NODATACENTERSJUSTFRIENDS_BRIEF", "auto")   # auto | skeleton | one
+# auto: sections at once only where they pay. 11-26 live on PC 47 + Mac 1 (one network
+# device): the single writer took 178-420 s, skeleton + sections 290-468 s (the skeleton
+# alone ~80-130 s). Parallel work hides internet trips; with one trip per word there is
+# little to hide (crew 4 at once = 2x total there, still not enough to pay the skeleton).
+SKELETON_MIN_HOPS = int(os.environ.get("NODATACENTERSJUSTFRIENDS_SKELETON_MIN_HOPS", "3"))
 SKELETON_TOKENS = 450      # 11-26 A/B: 2 of 5 skeletons ran out at 280 before PHASES
 # section -> tokens; longest first so the 4 chat slots start the long ones and the short
 # ones fill slots as they free up (wall time = skeleton + the longest section)
@@ -305,6 +310,9 @@ class _Run:
 
     def brief(self) -> str:
         mode = getattr(self.job, "brief_mode", "") or BRIEF_MODE
+        if mode == "auto":
+            hops = getattr(self.board, "chain_hops", lambda: 0)()
+            mode = "skeleton" if hops >= SKELETON_MIN_HOPS else "one"
         if mode == "ab":                  # dev A/B: both from the same research, one after the other
             t = time.time()
             one = self.brief_one()

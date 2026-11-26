@@ -243,6 +243,12 @@ def attach(state, light_path: str | None = None) -> None:
         slots={"light": threading.BoundedSemaphore(2), "heavy": state.chat_slots},
         available={"light": light_ok, "heavy": heavy_ok})
 
+    def chain_hops() -> int:
+        """Devices reached over the network in the crew's chain (each is a trip per word)."""
+        pipe = getattr(state, "pipeline", None)
+        return sum(1 for st in (pipe.stages if pipe else []) if st.__class__.__name__ != "LocalStage")
+    state.jobs.chain_hops = chain_hops
+
 
 def _peers(state) -> list[dict]:
     """Devices with their (private) device id and verified work, for internal use."""

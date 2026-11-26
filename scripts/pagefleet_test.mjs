@@ -28,9 +28,13 @@ const edges = await loadEdges('', fetch);
 const events = [];
 const mb = Math.floor(12 * model.layer_bytes / 1e6) + 1;     // each device holds 12 layers
 const budgets = Object.fromEntries(['desktop', 'desktop-cpu', 'desktop-webgl', 'ios', 'ios-cpu', 'ios-webgl'].map((k) => [k, mb]));
-const fleet = new PageFleet({ model, edges, budgets, hostMax: 4, workers: 3, settleMs: 800,
+const fleet = new PageFleet({ model, edges, budgets, hostMax: 4, workers: 3, settleMs: 800, spikeMaxMb: 400,
+  upgrade: { gain: 0.15, holdMs: 3000, everyMs: 0 },
+  // test only: the late devices are measured as a fast big one and a barely better one
+  measureOverride: (name, m) => name === 'dev-fast' ? { ms_per_layer: m.ms_per_layer / 4, budget_mb: 30 * model.layer_bytes / 1e6 }
+                             : name === 'dev-meh' ? { round_trip_ms: m.round_trip_ms } : null,
   makeLocal: (a, b) => page.createCpuEngine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }),
-  log: (e) => { events.push(e); if (['plan', 'chat_ready', 'worker_lost', 'answer_restarted', 'plan_waiting'].includes(e.event)) console.log('  ' + JSON.stringify(e)); } });
+  log: (e) => { events.push(e); if (['device_measured', 'probe_failed', 'plan', 'chat_ready', 'worker_lost', 'answer_restarted', 'plan_waiting', 'upgrade_check', 'upgrade_start', 'upgraded', 'upgrade_failed'].includes(e.event)) console.log('  ' + JSON.stringify(e)); } });
 const links = {};
 for (const name of ['dev-a', 'dev-b', 'dev-c']) {
   const [hostEnd, devEnd] = linkPair(5);
@@ -62,5 +66,24 @@ const okDrop = text === Object.values(ref)[0];
 console.log(`answer with a device dropping mid-way: ${okDrop ? 'finished, same text' : 'DIFF ' + JSON.stringify(text)}`);
 if (!okDrop) fails++;
 fails += await ask('after the drop (2 devices + host layers)');
+// a fast device joins the working pool: used, after the hold, between answers
+function join(name) {
+  const [hostEnd, devEnd] = linkPair(5);
+  page.workerMain({ shardUrl: '/shard', wsUrl: '', connect: () => devEnd, onStatus: () => {} });
+  links[name] = hostEnd; fleet.add(hostEnd, name);
+}
+join('dev-fast');
+for (let i = 0; i < 120 && !events.some((e) => e.event === 'upgraded'); i++) await fleet.generate(ids, 4).then(() => new Promise((r) => setTimeout(r, 200)));
+const up = events.find((e) => e.event === 'upgraded');
+console.log(up ? `fast device used: ${JSON.stringify(fleet.current.layers)}` : 'NO UPGRADE');
+if (!up) fails++;
+fails += await ask('after the upgrade');
+// a barely better device joins: no change (no re-planning churn)
+const before = JSON.stringify(fleet.current.layers);
+join('dev-meh');
+await new Promise((r) => setTimeout(r, 6000));
+const churn = JSON.stringify(fleet.current.layers) !== before || events.filter((e) => e.event === 'upgraded').length > 1;
+console.log(churn ? 'CHURN: re-planned for a small gain' : 'barely-better device: no re-plan (kept the chain)');
+if (churn) fails++;
 console.log(fails ? `${fails} FAILED` : 'PAGE FLEET: ALL PASS');
 process.exit(fails ? 1 : 0);

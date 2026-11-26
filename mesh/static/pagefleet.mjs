@@ -11,10 +11,23 @@
 import { RemoteStage, PageCoordinator, localStage } from './pagehost.mjs';
 import { planLatency, carriesLayers, minLayers, rangesFromPlan } from './planner.mjs';
 
+// Upgrades (Butch 11-26: "we dont want the crew to keep re-planning and never launching but
+// we do want to account for fast devices when they come online"): a device that joins a
+// working pool is used only when the pool would be clearly faster with it, it has stayed
+// online a while, and the last upgrade wasn't recent. The new device downloads its slice
+// while the current chain keeps answering; the swap happens between answers.
+export const UPGRADE = { gain: 0.15, holdMs: 120000, everyMs: 600000 };
+
 export class PageFleet {
   constructor({ model, edges, makeLocal = null, hostMs = 5, hostMax = 0, budgets = null,
-                settleMs = 1500, workers = 1, say = () => {}, log = () => {} }) {
-    Object.assign(this, { model, edges, makeLocal, hostMs, hostMax, budgets, settleMs, workers, say, log });
+                settleMs = 1500, workers = 1, say = () => {}, log = () => {}, upgrade = UPGRADE,
+                measureOverride = null, spikeMaxMb = null }) {
+    Object.assign(this, { model, edges, makeLocal, hostMs, hostMax, budgets, settleMs, workers, say, log,
+                          upgrade, measureOverride, spikeMaxMb });
+    this.inFlight = 0;
+    this.lastUpgrade = 0;
+    this.current = null;               // { msPerToken, layers }
+    this.upgrading = false;
     this.devices = new Map();          // name -> { stage, link, measured, alive, loaded }
     this.stages = [];
     this.coordinator = null;
@@ -40,6 +53,7 @@ export class PageFleet {
         op: 'probe', hidden: M.hidden, heads: M.heads, kv_heads: M.kv_heads, head_dim: M.head_dim,
         intermediate: M.intermediate, bits: M.bits, budgets: this.budgets,
         need_mb: Math.ceil(minLayers(M.layers) * M.layer_bytes / 1e6 / 0.8), layer_mb: layerMb,
+        spike_max_mb: this.spikeMaxMb,
       }, undefined, 120000);
       const pings = [];
       for (let i = 0; i < 5; i++) {
@@ -49,12 +63,80 @@ export class PageFleet {
       }
       d.measured = { ms_per_layer: +r.ms_per_layer, budget_mb: +(r.budget_mb ?? 400), kind: r.kind,
                      round_trip_ms: Math.round((Math.min(...pings) + 2) * 10) / 10 };
+      if (this.measureOverride) Object.assign(d.measured, this.measureOverride(name, d.measured) || {});
+      d.since = Date.now();
       this.log({ event: 'device_measured', name, ...d.measured });
     } catch (e) {
       this.log({ event: 'probe_failed', name, error: String(e.message || e) });
       d.measured = { ms_per_layer: 1e6, budget_mb: 0, kind: 'no-gpu', round_trip_ms: 1e6 };
     }
-    if (d.alive) this._schedule();
+    if (!d.alive) return;
+    if (this.coordinator) this._watchUpgrade(d);    // a working pool: only a clear win changes it
+    else this._schedule();
+  }
+
+  // -- upgrades ----------------------------------------------------------------------
+  _candidate() {
+    const M = this.model;
+    const live = [...this.devices.values()].filter((d) => d.alive && d.measured);
+    const devs = live.map((d) => ({ name: d.name, ms_per_layer: d.measured.ms_per_layer,
+                                    max_layers: Math.floor(d.measured.budget_mb * 1e6 / M.layer_bytes),
+                                    round_trip_ms: d.measured.round_trip_ms }));
+    const why = carriesLayers(devs, M.layers);
+    for (const d of devs) if (why[d.name]) d.max_layers = 0;
+    return { devs, plan: planLatency(devs, M.layers, this.hostMs, this.hostMax, 0, minLayers(M.layers)) };
+  }
+
+  _watchUpgrade(d) {
+    let cand;
+    try { cand = this._candidate(); } catch (e) { return; }
+    const now = this.current ? this.current.msPerToken : Infinity;
+    const gain = 1 - cand.plan.ms_per_token / now;
+    const uses = (cand.plan.layers[d.name] || 0) > 0;
+    this.log({ event: 'upgrade_check', name: d.name, now_ms: now, with_ms: cand.plan.ms_per_token,
+               gain: Math.round(gain * 100) / 100, uses });
+    if (!uses || gain < this.upgrade.gain) return;      // not worth a change
+    const wait = Math.max(d.since + this.upgrade.holdMs - Date.now(), this.lastUpgrade + this.upgrade.everyMs - Date.now(), 0);
+    clearTimeout(d.upgradeTimer);
+    d.upgradeTimer = setTimeout(() => { if (d.alive) this.planning = this.planning.then(() => this._upgrade()).catch((e) => {
+      this.log({ event: 'upgrade_failed', why: String(e.message || e) }); this.upgrading = false;
+    }); }, wait);
+  }
+
+  async _upgrade() {
+    if (!this.coordinator || this.upgrading) return;
+    let cand;
+    try { cand = this._candidate(); } catch (e) { return; }
+    if (1 - cand.plan.ms_per_token / this.current.msPerToken < this.upgrade.gain) return;   // still a clear win?
+    const M = this.model;
+    const { names, ranges } = rangesFromPlan(cand.plan, cand.devs.map((d) => d.name));
+    this.upgrading = true;
+    this.log({ event: 'upgrade_start', from_ms: this.current.msPerToken, to_ms: cand.plan.ms_per_token, layers: cand.plan.layers });
+    // 1. devices not serving now download their new slices while the old chain answers
+    const serving = new Set(this.stages);
+    for (const [i, name] of names.entries()) {
+      const d = this.devices.get(name);
+      if (!d || serving.has(d.stage)) continue;
+      const [a, b] = ranges[i];
+      if (!d.loaded || d.loaded[0] !== a || d.loaded[1] !== b) { await d.stage.load(M.model_id, a, b); d.loaded = [a, b]; }
+    }
+    // 2. between answers: hold new ones, let the running ones finish, then swap
+    const old = this.coordinator;
+    this.coordinator = null;
+    this.status = 'switching to a faster chain';
+    while (this.inFlight > 0) await new Promise((r) => setTimeout(r, 100));
+    this.lastUpgrade = Date.now();
+    try {
+      await this._apply(cand.plan, names, ranges);
+      this.log({ event: 'upgraded', ms_per_token: cand.plan.ms_per_token });
+    } catch (e) {
+      this.coordinator = old;                           // keep answering on the old chain
+      this.status = 'ready';
+      for (const w of this.readyWaiters.splice(0)) w();
+      throw e;
+    } finally {
+      this.upgrading = false;
+    }
   }
 
   _lost(name, why) {
@@ -91,9 +173,15 @@ export class PageFleet {
     for (const d of devs) if (why[d.name]) d.max_layers = 0;
     const plan = planLatency(devs, M.layers, this.hostMs, this.hostMax, this.hostMax > 0 ? 0 : 0, minLayers(M.layers));
     const { names, ranges, hostStart } = rangesFromPlan(plan, devs.map((d) => d.name));
-    const no = ++this.planNo;
-    this.log({ event: 'plan', no, layers: plan.layers, host_layers: plan.host_layers, ms_per_token: plan.ms_per_token });
+    this.log({ event: 'plan', layers: plan.layers, host_layers: plan.host_layers, ms_per_token: plan.ms_per_token });
     this.status = 'loading layers';
+    await this._apply(plan, names, ranges);
+  }
+
+  async _apply(plan, names, ranges) {
+    const M = this.model;
+    const hostStart = ranges.length ? ranges[ranges.length - 1][1] : 0;
+    const no = ++this.planNo;
     const stages = [];
     for (const [i, name] of names.entries()) {
       const d = this.devices.get(name);
@@ -115,6 +203,7 @@ export class PageFleet {
     }
     if (no !== this.planNo) return;                 // a newer plan took over
     this.stages = stages;
+    this.current = { msPerToken: plan.ms_per_token, layers: plan.layers };
     this.coordinator = new PageCoordinator(this.edges, stages);
     this.status = 'ready';
     this.log({ event: 'chat_ready', stages: names.map((n, i) => [n, ranges[i]]), host: hostStart < M.layers ? [hostStart, M.layers] : null });
@@ -134,12 +223,15 @@ export class PageFleet {
     for (let attempt = 0; ; attempt++) {
       await this.ready();
       const co = this.coordinator;
+      this.inFlight += 1;
       try {
         return await co.generateIds(ids, maxTokens, opts);
       } catch (e) {
         if (attempt >= 2) throw e;
         this.log({ event: 'answer_restarted', why: String(e.message || e) });
         if (this.coordinator === co) { this.coordinator = null; this._schedule(); }
+      } finally {
+        this.inFlight -= 1;
       }
     }
   }
