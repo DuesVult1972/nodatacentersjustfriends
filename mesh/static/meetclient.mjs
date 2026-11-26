@@ -82,6 +82,10 @@ export class MeetClient {
       else if (m.kind === 'offer') this._accept(m).catch((e) => this.say('link from ' + m.from + ' failed: ' + e.message));
     } else if (m.op === 'peer') {
       if (this.onPeer) this.onPeer(m);
+    } else if (m.op === 'reload') {
+      // the site has newer code: this page reloads itself (no setup on anyone's machine)
+      this.say('newer code on the site: reloading');
+      if (this.onReload) this.onReload(m); else if (globalThis.location && globalThis.location.reload) setTimeout(() => globalThis.location.reload(), 500);
     } else if (m.op === 'handover') {
       if (this.onHandover) this.onHandover(m); else this.release();
     }

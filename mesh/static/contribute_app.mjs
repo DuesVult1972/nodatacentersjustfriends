@@ -1,0 +1,93 @@
+// The site's page in the page-host world (Decision #184): open it and you can chat; press
+// Contribute and this browser carries work (or hosts, if it is the most capable one here).
+// Nothing to install. The meeting point and this page come from the Cloudflare Worker; model
+// files come through it from wherever they are kept.
+import { Contributor } from './contribute.mjs';
+import { loadEdges } from './pagehost.mjs';
+import { makeTokenizer, chatPrompt } from './scout_tok.js';
+
+const $ = (id) => document.getElementById(id);
+const ICE = [{ urls: 'stun:stun.cloudflare.com:3478' }];
+
+function deviceId() {
+  let id = '';
+  try { id = localStorage.getItem('qm_dev') || ''; } catch (e) {}
+  if (!/^[a-z0-9]{6,20}$/.test(id)) {
+    id = Math.random().toString(36).slice(2, 12);
+    try { localStorage.setItem('qm_dev', id); } catch (e) {}
+  }
+  return id;
+}
+
+function deviceName() {
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return 'iPhone';
+  if (/iPad/.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua))) return 'iPad';
+  if (/Android/.test(ua)) return 'Android';
+  if (/Macintosh/.test(ua)) return 'Mac';
+  if (/Windows/.test(ua)) return 'PC';
+  return 'computer';
+}
+
+export async function main({ code = '' } = {}) {
+  const page = await import('/shader.js');          // the device code (same as for the Python host)
+  const say = (t) => { $('status').textContent = t; };
+  const hostKit = async () => {
+    say('this device hosts: loading the model’s edges');
+    const [model, tokData] = await Promise.all([
+      fetch('/host/model').then((r) => r.json()),
+      fetch('/host/tokenizer.json').then((r) => r.json()),
+    ]);
+    const edges = await loadEdges('', fetch);
+    const engine = page.hasWebGPU() ? page.createEngine : page.createCpuEngine;
+    return { model, edges, tok: makeTokenizer(tokData), chatPrompt,
+             makeLocal: (a, b) => engine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }) };
+  };
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const c = new Contributor({ meetUrl: `${proto}//${location.host}/meet`, dev: deviceId(), name: deviceName(),
+                              code, ice: ICE, page, hostKit, contribute: false, say,
+                              log: (e) => { if (window.NDC_LOG) window.NDC_LOG.push(e); } });
+  window.NDC = c;                                   // for tests and support
+  window.NDC_LOG = window.NDC_LOG || [];
+  const role = () => {
+    const r = c.role, h = c.meet && c.meet.host;
+    $('role').textContent = r === 'host' ? 'This device is hosting the crew.'
+      : r === 'device' ? `Contributing: carrying work for ${h}.`
+      : c.contributing ? 'Contributing: waiting for a host.'
+      : h ? 'Connected. Press Contribute to lend this device.' : 'Connected. No host yet: press Contribute.';
+    $('contribute').hidden = c.contributing;
+  };
+  c.onRole = role;
+  await c.start();
+  role();
+  setInterval(role, 2000);
+  $('contribute').onclick = () => {
+    c.contribute();
+    try { navigator.wakeLock && navigator.wakeLock.request('screen'); } catch (e) {}
+    role();
+  };
+  $('ask').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const q = $('q').value.trim();
+    if (!q) return;
+    $('q').value = '';
+    const out = document.createElement('div');
+    out.className = 'turn';
+    out.innerHTML = '<p class="you"></p><p class="crew">…</p>';
+    out.querySelector('.you').textContent = q;
+    $('log').prepend(out);
+    const crew = out.querySelector('.crew');
+    try {
+      const text = await c.chat([{ role: 'user', content: q }], {
+        maxTokens: 600,
+        onText: (w, all) => { crew.textContent = all.replace(/<think>[\s\S]*?(<\/think>|$)/, '').trim() || '…'; },
+        onRestart: () => { crew.textContent = '… (asking again)'; },
+      });
+      crew.textContent = text.replace(/<think>[\s\S]*?<\/think>/, '').trim();
+    } catch (e) {
+      crew.textContent = 'No answer: ' + e.message;
+      crew.classList.add('bad');
+    }
+  };
+  return c;
+}

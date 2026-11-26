@@ -26,7 +26,27 @@ const DEFAULTS = {
   TICK_MS: 2000,
 };
 
-const OPEN = ['/static/fox/', '/favicon.ico', '/shader.js', '/scout/tokenizer.js', '/static/marked.js', '/healthz'];
+// the page's own code files are plain client code (no secrets, no compute) and load without
+// the invite: some iPhones' Safari does not send the cookie on module imports (11-22)
+const OPEN = ['/static/', '/favicon.ico', '/shader.js', '/scout/tokenizer.js', '/healthz'];
+
+// model files the page needs, passed through to FILES_ORIGIN (Butch's host today; any file
+// store later). Only these: the host's other routes (jobs, admin) are never reachable here.
+const FILES_GET = ['/host/model', '/host/edges', '/host/edges/meta', '/host/tokenizer.json', '/shard', '/shard/head',
+                   '/scout/local/info', '/scout/tokenizer.json', '/diag/report'];
+const FILES_POST = ['/device/identify'];
+
+async function passThrough(req, env, url) {
+  const ok = req.method === 'GET' ? FILES_GET.includes(url.pathname) : req.method === 'POST' && FILES_POST.includes(url.pathname);
+  if (!ok || !env.FILES_ORIGIN) return null;
+  const to = new URL(url.pathname + url.search, env.FILES_ORIGIN);
+  to.searchParams.delete('token');
+  const h = new Headers();
+  for (const k of ['Content-Type', 'Range', 'Accept']) if (req.headers.get(k)) h.set(k, req.headers.get(k));
+  if (env.FILES_TOKEN) h.set('X-NDC-Token', env.FILES_TOKEN);
+  const res = await fetch(to, { method: req.method, headers: h, body: req.method === 'POST' ? req.body : undefined });
+  return new Response(res.body, { status: res.status, headers: res.headers });
+}
 
 function token(req, url) {
   const q = url.searchParams.get('token');
@@ -63,6 +83,8 @@ export default {
       const id = env.MEET.idFromName('net');
       return env.MEET.get(id).fetch(req);
     }
+    const passed = await passThrough(req, env, url);
+    if (passed) return passed;
     const res = await env.ASSETS.fetch(req);
     if (good && url.searchParams.get('token')) {      // remember the invite on this browser
       const r = new Response(res.body, res);
