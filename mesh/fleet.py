@@ -59,6 +59,7 @@ CRASH_TTL = 24 * 3600   # a crash lowers the limit for a day, then it is retried
 LOAD_SETTLE_S = 60.0    # a device that dies this soon after loading failed that load
 CHECK_EVERY_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_CHECK_EVERY_S", "900"))  # repeat math check while idle
 BAD_MATH_TTL = 24 * 3600   # a device that failed the math check carries no layers for a day
+MEASURE_KEEP_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_MEASURE_KEEP_S", str(12 * 3600)))   # a device's last test stays good this long
 # 11-26 live: the RTX scored 0.9987 / 1.0 / 0.9989 / 0.983 / 0.993 on the same 47 layers;
 # one input that flips an expert choice moved it under 0.99 and benched the whole crew for
 # a day. A broken device lands far off (cosine well under 0.9). Near the line = check again
@@ -162,6 +163,23 @@ class DeviceLimits:
         with self._lock:
             self._entry(dev, model)["bad_math_t"] = time.time()
             self._save()
+
+    # 11-26 (Butch: "i cant reload them. you have to, or they cant be"): a host restart
+    # forgot every measurement, so every device had to pass the test again - and a tab
+    # in the background can't (the test waits for the screen). Kept per device + model.
+    def remember(self, dev: str, model: str, measured: dict) -> None:
+        if not dev or not measured or measured.get("kind") == "no-gpu" or measured.get("fell_back"):
+            return
+        with self._lock:
+            self._entry(dev, model)["measured"] = {**measured, "t": time.time()}
+            self._save()
+
+    def recall(self, dev: str, model: str, max_age_s: float = MEASURE_KEEP_S) -> dict | None:
+        with self._lock:
+            m = self.data.get(dev, {}).get(model, {}).get("measured")
+        if not dev or not m or time.time() - m.get("t", 0) > max_age_s:
+            return None
+        return {k: v for k, v in m.items() if k != "t"}
 
     def math_banned(self, dev: str, model: str) -> bool:
         with self._lock:
@@ -592,6 +610,7 @@ class Fleet:
             peer = self.Peer(name, Connection(sock, f"ws:{name}"), dev, have,
                              first("ua")[:60])
             peer.code = code
+            peer.backend = first("backend")[:10]      # the engine this page load picked
             peer.on_lost = self._on_lost
             peer.on_signal = self._relay           # WebRTC offers/answers (seeding)
             self.peers[name] = peer
@@ -701,8 +720,22 @@ class Fleet:
         failed = []
 
         def run(peer):
+            kept = self.limits.recall(peer.dev, self.model_id)
+            backend = getattr(peer, "backend", "")
+            if kept and backend:
+                k = kept.get("kind") or ""
+                was = "webgl" if k.endswith("-webgl") else "cpu" if k.endswith("-cpu") else "webgpu"
+                if was != backend:                    # its graphics changed since: test again
+                    kept = None
+            if kept and backend:
+                # known device (host restart, reconnect): no test, no visible tab needed
+                self.measured[self._key(peer)] = kept
+                log("device_remembered", name=peer.name, dev=peer.dev, ms_per_layer=kept.get("ms_per_layer"),
+                    budget_mb=kept.get("budget_mb"), kind=kept.get("kind"))
+                return
             try:
                 self.measured[self._key(peer)] = self._probe(peer)
+                self.limits.remember(peer.dev, self.model_id, self.measured[self._key(peer)])
             except Exception as exc:  # noqa: BLE001 - the device dropped
                 log("probe_lost", name=peer.name, error=f"{type(exc).__name__}: {exc}")
                 failed.append(peer.name)

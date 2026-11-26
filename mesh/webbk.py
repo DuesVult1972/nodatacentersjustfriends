@@ -3550,8 +3550,11 @@ export function startWorkerPage({ say, reload, onState, getLocalEngine }) {
     if (running) return;
     running = true;
     if (onState) onState('connecting');
-    pruneOldSlices(say).then(savedSlices).then((have) => {
+    pruneOldSlices(say).then(savedSlices).then(async (have) => {
       const q = new URLSearchParams({ token, name, dev, ua: ua.slice(0, 60) });
+      // 11-26: the engine this page picked; a host that remembers this device's test
+      // re-tests it only when this differs (no visible tab needed to rejoin otherwise)
+      try { q.set('backend', await pickBackend()); } catch (e) {}
       try {   // screen size + pixel density: the host turns it into a model name
         if (typeof screen !== 'undefined') {
           const w = Math.min(screen.width, screen.height), h = Math.max(screen.width, screen.height);
