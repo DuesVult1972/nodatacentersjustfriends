@@ -83,30 +83,52 @@ def case_input(hidden: int, rows: int = 1) -> torch.Tensor:
     return torch.from_numpy(np.tile(case_vector(hidden), (rows, 1)).copy())
 
 
-def reference(model_dir: str, cfg, model_id: str, start: int, end: int, bits: int) -> np.ndarray:
-    """The slice's output for the case input, from the host's own copy of the
-    quantized weights. Cached per model + slice."""
-    path = CACHE / f"{model_id}-b{bits}-{start}-{end}.npy"
-    try:
-        return np.load(path)
-    except (OSError, ValueError):
-        pass
+def compute(model_dir: str, cfg, start: int, end: int, bits: int, x: torch.Tensor) -> np.ndarray:
+    """The slice's output for input rows x (positions 0..n-1, a fresh session), from
+    the host's own copy of the quantized weights, one layer in memory at a time."""
     from .qwen3 import BlockRunner
 
     with _ref_lock:
-        h = case_input(cfg.hidden)
+        h = x.to(torch.float32)
         with torch.no_grad():
             for layer in range(start, end):
                 runner = BlockRunner(cfg, [_layer(model_dir, cfg, layer, bits)], layer, device="cpu")
                 h = runner.forward("ref", 0, h)
                 del runner
-        out = h.numpy().reshape(-1).astype(np.float32)
+        return h.numpy().reshape(-1).astype(np.float32)
+
+
+def reference(model_dir: str, cfg, model_id: str, start: int, end: int, bits: int) -> np.ndarray:
+    """The slice's output for the fixed case input. Cached per model + slice."""
+    path = CACHE / f"{model_id}-b{bits}-{start}-{end}.npy"
+    try:
+        return np.load(path)
+    except (OSError, ValueError):
+        pass
+    out = compute(model_dir, cfg, start, end, bits, case_input(cfg.hidden))
     try:
         CACHE.mkdir(parents=True, exist_ok=True)
         np.save(path, out)
     except OSError:
         pass
     return out
+
+
+def check_input(recent: list, hidden: int, rows: int = 4) -> torch.Tensor:
+    """11-25: the input for one check. The fixed case vector is in the public code, so
+    a dishonest device could spot it and answer it right while changing real answers.
+    A check instead uses rows that really flowed into this device recently (it has
+    seen them already; the order is shuffled), topped up with fresh random rows. It
+    looks like the start of any conversation."""
+    import random
+
+    pool = list(recent)
+    random.shuffle(pool)
+    picked = [r.reshape(1, -1).to(torch.float32) for r in pool[:rows]]
+    rng = np.random.default_rng()
+    while len(picked) < rows:
+        picked.append(torch.from_numpy((rng.standard_normal((1, hidden)) * 0.5).astype(np.float32)))
+    return torch.cat(picked, 0)
 
 
 def verdict(got: np.ndarray, want: np.ndarray) -> dict:
@@ -121,13 +143,33 @@ def verdict(got: np.ndarray, want: np.ndarray) -> dict:
             "relative_l2": round(rel, 5) if np.isfinite(rel) else None}
 
 
-def run_on(peer, hidden: int) -> np.ndarray:
-    """The case input through one device's slice (its own session, then freed)."""
+def run_on(peer, x: torch.Tensor) -> np.ndarray:
+    """Input rows through one device's slice, in a session named like any real one
+    (then freed)."""
+    import uuid
+
+    session = uuid.uuid4().hex
     try:
-        out = peer.forward(SESSION, 0, case_input(hidden))
+        out = peer.forward(session, 0, x)
     finally:
         try:
-            peer.reset(SESSION)
+            peer.reset(session)
         except Exception:  # noqa: BLE001 - the verdict matters, not the cleanup
             pass
-    return out.detach().cpu().numpy() if hasattr(out, "detach") else np.asarray(out)
+    return out.detach().cpu().numpy().reshape(-1) if hasattr(out, "detach") else np.asarray(out).reshape(-1)
+
+
+def run_on_helper(helper, model_id: str, start: int, end: int, x: torch.Tensor,
+                  timeout: float = 900, extra: dict | None = None) -> np.ndarray:
+    """A helper device (Decision #180: too small to carry layers) computes the same
+    slice one layer at a time from its own copy, off the answer's path. The host
+    then only computes when the two disagree."""
+    rows, hidden = x.shape
+    reply, blob = helper._call({"op": "check", "model": model_id, "start": int(start), "end": int(end),
+                                "n": int(rows), "hidden": int(hidden), "wire": "f32", **(extra or {})},
+                               x.detach().cpu().numpy().astype("<f4").tobytes(),
+                               timeout=timeout, idle=60)
+    have = getattr(helper, "have", None)
+    if have is not None:              # the pieces it now keeps also seed others
+        have.update(reply.get("have") or [])
+    return np.frombuffer(blob, dtype="<f4").astype(np.float32).copy()

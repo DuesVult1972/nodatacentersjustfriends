@@ -1069,6 +1069,7 @@ async function loadSlice(shardUrl, opts = {}) {
           say(`using saved layers (${(total / 1e6).toFixed(0)} MB, checksum ok)`, 'ok');
           reportDiag(`layers: saved copy, ${(total / 1e6).toFixed(0)} MB, checksum ok, ${(performance.now() - tLoad).toFixed(0)} ms`);
           if (opts.onProgress) opts.onProgress(total, total, true);   // true: from the saved copy, not the network
+          if (opts.onPiece) opts.onPiece('saved', total);
           return { manifest, bytes: got.bytes };
         }
         await cache.delete(cacheKey);
@@ -1078,9 +1079,27 @@ async function loadSlice(shardUrl, opts = {}) {
       try { await cache.delete(cacheKey); } catch (e2) {}
     }
   }
-  const resp = await fetch(shardUrl, opts.signal ? { signal: opts.signal } : undefined);
-  if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
-  let body = resp.body, saving = null;
+  // 11-25 (Decision #180): a device that carries no layers may hold this piece and
+  // hand it over directly (WebRTC). The SHA-256 below still checks every byte, so a
+  // bad copy costs time, never correctness; any trouble falls back to the host.
+  let body = null, source = 'host';
+  if (opts.fromSeeds) {
+    try {
+      const got = await opts.fromSeeds(manifest, cacheKey);
+      if (got) { body = got.stream; source = 'seed:' + got.name; }
+    } catch (e) { body = null; }
+  }
+  const fromHost = async (why) => {
+    say(`a helper's copy failed (${why}); downloading from the host`, 'muted');
+    reportDiag(`seed copy failed (${source}): ${why}; from the host instead`);
+    return loadSlice(shardUrl, { ...opts, manifest, fromSeeds: null });
+  };
+  if (!body) {
+    const resp = await fetch(shardUrl, opts.signal ? { signal: opts.signal } : undefined);
+    if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
+    body = resp.body;
+  }
+  let saving = null;
   // Save only when it can work. The save runs off a tee of the download, and if
   // it fails mid-way the tee keeps buffering everything for it: on 11-17 an
   // iPad with full storage ("internal error") ended up holding the slice twice
@@ -1141,12 +1160,15 @@ async function loadSlice(shardUrl, opts = {}) {
                          opts.regionsFor ? opts.regionsFor(manifest) : null);
   } catch (e) {
     if (cache) { try { await settled(saving, 5000); await settled(cache.delete(cacheKey), 5000); } catch (e2) {} }
+    if (source !== 'host' && !(opts.signal && opts.signal.aborted)) return fromHost(e.message);
     throw e;
   }
   if (got.sha !== manifest.sha256) {
     if (cache) { try { await settled(saving, 5000); await settled(cache.delete(cacheKey), 5000); } catch (e2) {} }
+    if (source !== 'host') return fromHost('checksum');
     throw new Error('downloaded layers failed the checksum');
   }
+  if (opts.onPiece) opts.onPiece(source, total);
   reportDiag(`layers: downloaded ${(total / 1e6).toFixed(0)} MB + checksum in ${(performance.now() - tLoad).toFixed(0)} ms`);
   const saved = saving ? await settled(saving, 20000) : false;
   if (saved) { markUsed(cacheKey); say('layers saved on this device for next time', 'ok'); }
@@ -2330,8 +2352,9 @@ export async function gpuScore(device) {
 // size again for a day.
 const SPIKE_STEP_MB = 64;
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
-export async function memorySpike(device, ceilingMb, say) {
+export async function memorySpike(device, ceilingMb, say, stepMb) {
   say = say || (() => {});
+  const SPIKE_STEP_MB = stepMb || 64;   // 11-25: smaller steps for small layers
   let cap = ceilingMb;
   try {
     const killed = +localStorage.getItem('qm_spike') || 0;          // killed mid-test last time
@@ -2354,6 +2377,16 @@ export async function memorySpike(device, ceilingMb, say) {
         await new Promise((r) => { const f = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', f); r(); } }; document.addEventListener('visibilitychange', f); });
       }
       try { localStorage.setItem('qm_spike', String(ok + SPIKE_STEP_MB)); } catch (e) {}
+      if (!device) {
+        // no WebGPU (WebGL or CPU engine): the layers live in page memory, so test
+        // that. Filling the bytes makes the memory real. (11-25: these devices had
+        // no memory test at all and their limits were learned by crashing loads.)
+        let b = null;
+        try { b = new Uint8Array(SPIKE_STEP_MB * 1048576); b.fill(1); } catch (e) { stop = 'out of memory'; break; }
+        bufs.push(b); ok += SPIKE_STEP_MB;
+        await sleepMs(0);
+        continue;
+      }
       device.pushErrorScope('out-of-memory');
       const b = device.createBuffer({ size: SPIKE_STEP_MB * 1048576, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const e = device.createCommandEncoder(); e.clearBuffer(b); device.queue.submit([e.finish()]);   // make it real
@@ -2366,7 +2399,8 @@ export async function memorySpike(device, ceilingMb, say) {
       if (ok % 256 === 0) say(`memory test: ${ok} MB ok`, 'muted');
     }
   } finally {
-    for (const b of bufs) b.destroy();
+    for (const b of bufs) if (b.destroy) b.destroy();
+    bufs.length = 0;
     try { localStorage.removeItem('qm_spike'); } catch (e) {}
   }
   say(`memory test: ${ok} MB held (${stop})`, 'ok');
@@ -2462,7 +2496,15 @@ export async function probeDevice(d) {
     // up to what this device's identity says is sensible, and plan on 80% of
     // what the GPU accepted (the rest is KV cache, activations, the page).
     const ceiling = Math.min(d.spike_max_mb || 16384, (ident && ident.prior_mb) || (ios ? 512 : 2048));   // 16 GB: big desktop cards (mesh/devices.py)
-    const mem = await memorySpike(device, ceiling, d.say);
+    // 11-25 (Decision #180): the host says what a real share of this model needs.
+    // A device whose ceiling is already below it can never carry layers, so the
+    // spike only proves enough for one layer (helper jobs: checking, seeding)
+    // instead of pushing toward a size that could kill the tab for nothing.
+    const below = d.need_mb && ceiling < d.need_mb;
+    const target = below ? Math.min(ceiling, Math.ceil((d.layer_mb || 64) * 1.3 / 0.8 / 64) * 64) : ceiling;
+    if (below && d.say) d.say(`a real share of this model needs ${d.need_mb} MB; this device tops out near ${ceiling} MB, so it will help by seeding and checking`, 'muted');
+    const mem = await memorySpike(device, target, d.say);
+    if (below) mem.below_share = true;
     // Scout on this device (automatic, 11-21): if it holds Scout's whole small
     // model with room to spare and runs it fast enough, it will run Scout itself;
     // that memory is set aside so the crew plan does not count on it.
@@ -3559,6 +3601,174 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
     ws.binaryType = 'arraybuffer';
     let engine = null;
     let scoutEngine = null;     // Scout's pool (frames tagged pool: 'scout'); may be the device's own Scout
+    let helperRole = false;     // 11-25 (#180): a helper seeds slices and checks math, never carries layers
+
+    // --- seeding (11-25, Decision #180) -----------------------------------------
+    // Devices that carry no layers keep layer pieces in storage and hand them straight
+    // to a loading device over WebRTC. The host only relays the two short connection
+    // messages (offer, answer), so its upload is spent once per piece, not once per
+    // device. Pieces are checked by SHA-256 on arrival like any download.
+    let ice = [{ urls: 'stun:stun.cloudflare.com:3478' }];
+    let seedMap = {};                  // layer -> names of devices holding it (from the host)
+    const rtcAnswers = new Map();      // offer id -> resolve(answer sdp)
+    const seedLinks = new Map();       // seed name -> Promise<link | null>
+    const rtcOk = typeof RTCPeerConnection !== 'undefined';
+    const sendSignal = (h) => { try { ws.send(encodeFrame({ op: 'rtc', ...h }, new Uint8Array(0))); } catch (e) {} };
+    const gathered = (pc, ms = 3000) => new Promise((r) => {
+      if (pc.iceGatheringState === 'complete') return r();
+      const t = setTimeout(r, ms);
+      pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); r(); } });
+    });
+    function onSignal(h) {
+      if (h.kind === 'answer') { const w = rtcAnswers.get(h.sid); if (w) w(h.sdp); }
+      else if (h.kind === 'offer' && rtcOk) serveSeed(h).catch((e) => reportDiag('seeding to ' + h.from + ' failed: ' + e.message));
+    }
+    async function serveSeed(h) {                       // the seed's side
+      const pc = new RTCPeerConnection({ iceServers: ice });
+      pc.ondatachannel = (ev) => {
+        const dc = ev.channel; dc.binaryType = 'arraybuffer';
+        let q = Promise.resolve();
+        dc.onmessage = (m) => {
+          q = q.then(() => sendPiece(dc, JSON.parse(m.data), h.from))
+               .catch((e) => { try { dc.send(JSON.stringify({ ok: false, error: e.message })); } catch (e2) {} });
+        };
+        dc.onclose = () => { try { pc.close(); } catch (e) {} };
+      };
+      await pc.setRemoteDescription({ type: 'offer', sdp: h.sdp });
+      await pc.setLocalDescription(await pc.createAnswer());
+      await gathered(pc);
+      sendSignal({ kind: 'answer', to: h.from, sid: h.sid, sdp: pc.localDescription.sdp });
+    }
+    async function sendPiece(dc, req, to) {
+      const cache = await caches.open('qwenmesh-shards-v1');
+      const hit = await cache.match(req.key);
+      if (!hit) { dc.send(JSON.stringify({ ok: false, error: 'no copy here' })); return; }
+      dc.send(JSON.stringify({ ok: true }));
+      const reader = hit.body.getReader();
+      let sent = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        for (let o = 0; o < value.length; o += 65536) {
+          while (dc.bufferedAmount > (4 << 20)) await new Promise((r) => setTimeout(r, 20));   // backpressure
+          if (dc.readyState !== 'open') throw new Error('link closed');
+          dc.send(value.slice(o, Math.min(o + 65536, value.length)));
+        }
+        sent += value.length;
+      }
+      try { const used = JSON.parse(localStorage.getItem('qm_used') || '{}'); used[req.key] = Date.now(); localStorage.setItem('qm_used', JSON.stringify(used)); } catch (e) {}
+      say(`handed ${(sent / 1e6).toFixed(0)} MB of layers to ${to}`, 'muted');
+      reportDiag(`seeded ${(sent / 1e6).toFixed(1)} MB to ${to}`);
+    }
+    function linkTo(name) {                             // the loading device's side
+      if (!seedLinks.has(name)) seedLinks.set(name, openLink(name).catch(() => null));
+      return seedLinks.get(name);
+    }
+    async function openLink(name) {
+      const pc = new RTCPeerConnection({ iceServers: ice });
+      const dc = pc.createDataChannel('layers', { ordered: true });
+      dc.binaryType = 'arraybuffer';
+      const sid = Math.random().toString(36).slice(2);
+      await pc.setLocalDescription(await pc.createOffer());
+      await gathered(pc);
+      const sdp = await new Promise((r) => {
+        rtcAnswers.set(sid, r); setTimeout(() => r(null), 10000);
+        sendSignal({ kind: 'offer', to: name, sid, sdp: pc.localDescription.sdp });
+      });
+      rtcAnswers.delete(sid);
+      const drop = () => { seedLinks.delete(name); try { pc.close(); } catch (e) {} };
+      if (!sdp) { drop(); return null; }               // no answer: the host is used instead
+      await pc.setRemoteDescription({ type: 'answer', sdp });
+      const open = await new Promise((r) => { if (dc.readyState === 'open') return r(true); dc.onopen = () => r(true); setTimeout(() => r(false), 10000); });
+      if (!open) { drop(); return null; }              // e.g. both behind strict routers
+      let onMsg = null, busy = Promise.resolve();
+      dc.onmessage = (m) => { if (onMsg) onMsg(m.data); };
+      dc.onclose = () => { seedLinks.delete(name); if (onMsg) onMsg(null); };
+      // one piece at a time on a link: resolves to { stream } once the seed has it
+      const fetchPiece = (key, total) => {
+        const turn = busy.then(() => new Promise((resolve) => {
+          let got = 0, ctrl = null, stall = null, finish;
+          const done = new Promise((r) => { finish = r; });
+          const fail = (e) => {
+            clearTimeout(stall); onMsg = null; drop();   // a broken link is not reused
+            if (ctrl) { try { ctrl.error(e); } catch (x) {} } else resolve(null);
+            finish();
+          };
+          const arm = () => { clearTimeout(stall); stall = setTimeout(() => fail(new Error('helper stalled')), 15000); };
+          onMsg = (data) => {
+            if (data === null) return fail(new Error('helper went away'));
+            if (typeof data === 'string') {
+              const j = JSON.parse(data);
+              if (!j.ok) return fail(new Error('helper: ' + j.error));
+              arm();
+              resolve({ stream: new ReadableStream({ start(c) { ctrl = c; }, cancel() { fail(new Error('cancelled')); } }), done });
+              return;
+            }
+            const u8 = new Uint8Array(data);
+            got += u8.length; arm();
+            ctrl.enqueue(u8);
+            if (got >= total) { clearTimeout(stall); onMsg = null; ctrl.close(); finish(); }
+          };
+          arm();
+          dc.send(JSON.stringify({ key }));
+        }));
+        busy = turn.then((x) => x && x.done).catch(() => {});
+        return turn;
+      };
+      return { name, fetchPiece };
+    }
+    async function fromSeeds(manifest, key) {
+      if (!rtcOk) return null;
+      for (const name of (seedMap[manifest.start] || [])) {
+        const link = await linkTo(name);
+        if (!link) continue;
+        const got = await link.fetchPiece(key, manifest.bytes);
+        if (got) return { stream: got.stream, name };
+      }
+      return null;
+    }
+    // a helper's job: keep these layer pieces in STORAGE (not memory) for others
+    async function keepPieces(layers, onMoved) {
+      const cache = await caches.open('qwenmesh-shards-v1');
+      const hashOf = async (body) => {
+        const h = sha256Stream(), r = body.getReader();
+        for (;;) { const { done, value } = await r.read(); if (done) break; h.update(value); onMoved(value.length); }
+        return h.hex();
+      };
+      const kept = [];
+      for (const L of layers) {
+        const url = `${shardUrl}?start=${L}&end=${L + 1}`;
+        const mr = await fetch(url + '&meta=1');
+        if (!mr.ok) throw new Error('shard manifest: HTTP ' + mr.status);
+        const m = await mr.json();
+        const key = `/shard-cache/${encodeURIComponent(m.model)}/${m.start}-${m.end}/${m.sha256}`;
+        const hit = await cache.match(key);
+        if (hit && await hashOf(hit.body) === m.sha256) { kept.push(L); continue; }
+        try {
+          const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null;
+          if (est && est.quota && est.quota - (est.usage || 0) < m.bytes * 1.2) break;    // full: keep what fits
+        } catch (e) {}
+        for (const tryHelpers of [true, false]) {
+          let body = null;
+          if (tryHelpers) { const got = await fromSeeds(m, key).catch(() => null); body = got && got.stream; }
+          if (!body) {
+            if (tryHelpers) continue;
+            const resp = await fetch(url);
+            if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
+            body = resp.body;
+          }
+          try {
+            await cache.put(key, new Response(body, { headers: { 'Content-Type': 'application/octet-stream' } }));
+            const back = await cache.match(key);
+            if (back && await hashOf(back.body) === m.sha256) { kept.push(L); break; }
+          } catch (e) { /* tried again from the host */ }
+          await cache.delete(key);
+          if (!tryHelpers) throw new Error(`layer ${L} failed its checksum`);
+        }
+        try { const used = JSON.parse(localStorage.getItem('qm_used') || '{}'); used[key] = Date.now(); localStorage.setItem('qm_used', JSON.stringify(used)); } catch (e) {}
+      }
+      return kept;
+    }
 
     ws.onopen = () => {
       say('connected to coordinator');
@@ -3605,6 +3815,13 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
     let chain = Promise.resolve();
     ws.addEventListener('message', () => { lastHeard = performance.now(); });
     ws.onmessage = (event) => {
+      try {                                    // WebRTC signals: never queued behind a load
+        const v = new DataView(event.data), jl = v.getUint32(0);
+        if (jl < 20000) {
+          const h = JSON.parse(dec.decode(new Uint8Array(event.data, 8, jl)));
+          if (h.op === 'rtc') { lastHeard = performance.now(); onSignal(h); return; }
+        }
+      } catch (e) { /* not a signal: the handler below reports bad frames */ }
       event.arrived = performance.now();       // per-hop timing: queue wait
       lastWork = performance.now();
       lastHeard = performance.now();
@@ -3630,6 +3847,12 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
           return;
         }
         if (header.op === 'heartbeat') return;      // see the watchdog above
+        if (header.op === 'role') {                  // 11-25 (#180): what this device does for the crew
+          helperRole = header.role === 'helper';
+          say(helperRole ? `this device helps the crew without carrying layers (${header.why}): it keeps slices for others and checks the crew's math`
+                         : 'this device can carry layers', helperRole ? 'muted' : 'ok');
+          return;
+        }
         if (header.op === 'ping') {
           ws.send(encodeFrame({ op: 'ping', ok: true, id: header.id }, new Uint8Array(0)));
           return;
@@ -3641,6 +3864,30 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
                   : be === 'webgl' ? await probeWebGL(header) : await probeCpu(header);
           // the host can set a memory limit per kind of device (e.g. ios-webgl)
           if (header.budgets && header.budgets[r.kind]) r.budget_mb = header.budgets[r.kind];
+          if (be !== 'webgpu' && header.need_mb && !r.mem) {
+            // 11-25 (Decision #180): these devices had no memory test, so their limits
+            // (and whether they hold a real share at all) were learned by crashing loads.
+            // Tested now, in seconds, before anything downloads: up to the device's
+            // ceiling, or only one layer (helper jobs) when the ceiling is already below
+            // a real share. A page killed by the test reopens knowing the size.
+            const ios = r.kind && r.kind.startsWith('ios');
+            const ceiling = Math.min(header.spike_max_mb || 16384, ios ? 512 : 2048);
+            const below = ceiling < header.need_mb;
+            const step = Math.max(8, Math.min(64, 2 ** Math.round(Math.log2(Math.max(16, header.layer_mb || 128) / 2))));
+            const target = below ? Math.min(ceiling, Math.ceil(header.layer_mb * 1.3 / 0.8)) : ceiling;
+            const mem = await memorySpike(null, target, say, step);
+            r.mem = mem;
+            r.budget_mb = Math.min(r.budget_mb, Math.floor(mem.tested_mb * 0.8));
+            if (mem.tested_mb < header.need_mb) {
+              mem.below_share = true;
+              say(`this device holds about ${mem.tested_mb} MB; a real share of this model needs ${header.need_mb} MB, so it helps by seeding and checking`, 'muted');
+            }
+          }
+          // free storage: slices a helper device can keep for others (seeding, 11-25)
+          try {
+            const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null;
+            if (est && est.quota) r.storage_mb = Math.floor((est.quota - (est.usage || 0)) / 1e6);
+          } catch (e) {}
           reportDiag(`probe: ${r.ms_per_layer} ms/layer, budget ${r.budget_mb} MB, ${r.kind}${r.renderer ? ' (' + r.renderer + ')' : ''}, ${r.probe_ms} ms` +
                      (r.mem ? `; memory held ${r.mem.tested_mb} of ${r.mem.ceiling_mb} MB (${r.mem.stop})` : '') + (r.ident ? '; ' + r.ident.label : ''));
           if (r.ms_per_layer) say(`speed: ${r.ms_per_layer} ms per layer` + (r.mem ? `, memory ${r.mem.tested_mb} MB` : ''), 'ok');
@@ -3690,6 +3937,10 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
           // normal disconnect clears it (see ws.onclose).
           const sliceId = `${header.model}:${header.start}-${header.end}`;
           try { localStorage.setItem('qm_loading', sliceId); } catch (e) {}
+          if (header.ice) ice = header.ice;
+          seedMap = header.seeds || {};
+          const from = { host: 0, seeds: 0, saved: 0 };
+          const onPiece = (src, bytes) => { from[src === 'host' || src === 'saved' ? src : 'seeds'] += bytes; };
           // a Scout-pool load keeps the crew slice aside and becomes scoutEngine at the end
           const crewKeep = header.pool === 'scout' ? engine : null;
           if (header.pool === 'scout') { if (scoutEngine && scoutEngine.dispose && !scoutEngine.shared && !scoutEngine.own) scoutEngine.dispose(); scoutEngine = null; }
@@ -3705,6 +3956,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
               `${shardUrl}?start=${header.start}&end=${header.end}` +
                 (header.shard_model ? '&model=' + encodeURIComponent(header.shard_model) : ''),   // Scout's pool
               { onStatus: say, signal: loadAbort.signal, maxCtx: header.max_ctx || undefined,
+                fromSeeds, onPiece,
                 // the crash marker names the layer being loaded: if the page is
                 // killed, the host learns the exact count it held (layer - start)
                 onLayerStart: (layer) => { try { localStorage.setItem('qm_loading', `${sliceId}@${layer}`); } catch (e) {} },
@@ -3786,7 +4038,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
           ws.send(encodeFrame({ op: 'hello', ok: true, id: header.id, model: header.model,
                                 start: header.start, end: header.end,
                                 device: engine.kind || 'webgpu', hidden: engine.manifest.hidden,
-                                layers: engine.manifest.layers, multi: true }, new Uint8Array(0)));
+                                layers: engine.manifest.layers, multi: true, from }, new Uint8Array(0)));
           if (header.pool === 'scout') { scoutEngine = engine; engine = crewKeep; return; }
           if (engine.startWarm && header.warm !== false) {
             // only within 10 s of real work: warm during answers, idle between them
@@ -3859,6 +4111,54 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
             say('reply failed: ' + e.message, 'bad');
             throw e;
           }
+          return;
+        }
+        if (header.op === 'seed') {
+          // 11-25 (Decision #180): keep these layers in storage for loading devices
+          if (header.ice) ice = header.ice;
+          seedMap = header.seeds || {};
+          let moved = 0;
+          const ka = setInterval(() => { try { if (ws.readyState === 1) ws.send(encodeFrame({ op: 'progress', id: header.id, got: moved, total: 0 }, new Uint8Array(0))); } catch (e) {} }, 5000);
+          let kept;
+          try { kept = await keepPieces(header.layers || [], (n) => { moved += n; }); }
+          finally { clearInterval(ka); }
+          say(`keeping ${kept.length} layer piece${kept.length === 1 ? '' : 's'} for other devices`, 'ok');
+          ws.send(encodeFrame({ op: 'seed', ok: true, id: header.id, layers: kept, have: await savedSlices() }, new Uint8Array(0)));
+          return;
+        }
+        if (header.op === 'check') {
+          // 11-25 (Decision #180): a helper computes a slice ONE layer at a time from
+          // its own saved copies (only one layer in memory), so the host doesn't have
+          // to. The crash marker names each layer: a helper killed by one layer is
+          // learned at 0 and gets no more checks.
+          const n = header.n, hidden = header.hidden;
+          let h = new Float32Array(n * hidden);
+          new Uint8Array(h.buffer).set(blob.subarray(0, n * hidden * 4));
+          if (header.ice) ice = header.ice;
+          if (header.seeds) seedMap = header.seeds;
+          const be = await pickBackend();
+          const make = be === 'webgpu' ? createEngine : (url, o) => createCpuEngine(url, { ...o, backend: be });
+          let moved = 0;
+          const ka = setInterval(() => { try { if (ws.readyState === 1) ws.send(encodeFrame({ op: 'progress', id: header.id, got: moved, total: 0 }, new Uint8Array(0))); } catch (e) {} }, 5000);
+          say(`checking the crew's math on layers ${header.start}:${header.end}, one at a time`, 'muted');
+          try {
+            for (let L = header.start; L < header.end; L++) {
+              try { localStorage.setItem('qm_loading', `${header.model}:${L}-${L + 1}@${L}`); } catch (e) {}
+              const E = await make(`${shardUrl}?start=${L}&end=${L + 1}`, { onStatus: () => {}, maxCtx: n + 8, maxSessions: 1, fromSeeds,
+                onProgress: (got) => { moved = (L - header.start) * 1e10 + got; } });
+              try {
+                if (E.useSession) E.useSession('check');
+                const out = new Float32Array(n * hidden);
+                for (let r = 0; r < n; r++) out.set(await E.forward(h.subarray(r * hidden, (r + 1) * hidden), r), r * hidden);
+                h = out;
+              } finally {
+                try { if (E.dispose) E.dispose(); } catch (e) {}
+                try { localStorage.removeItem('qm_loading'); } catch (e) {}
+              }
+              moved = (L - header.start + 1) * 1e10;
+            }
+          } finally { clearInterval(ka); }
+          ws.send(encodeFrame({ op: 'check', ok: true, id: header.id, have: await savedSlices() }, h));
           return;
         }
         if (header.op === 'forward_multi') {    // 11-25: rows of several conversations in one frame

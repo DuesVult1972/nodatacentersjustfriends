@@ -16,8 +16,14 @@
 //               {"ms_per_layer": 14, "kind": "ios"}
 //   slow_ms     extra ms per layer per forward (a slow device)
 //   slow_load_s a load takes this long (progress frames meanwhile)
-//   corrupt     its forward replies come back as garbage (a device whose math is wrong)
-//   mem_layers  the "page" is killed while loading more layers than this
+//   corrupt     its forward (and helper check) replies come back as garbage
+//   corrupt_seed  layer pieces it hands to other devices (seeding) are garbage
+//   mem_layers  the "page" is killed while loading more layers than this, and its
+//               memory test (spike) is killed past the same size
+//   spike_blind the memory test passes but loads still die (learned from crashes)
+//
+// WebRTC (seeding) needs `npm install` in scripts/ (node-datachannel). It runs in
+// this main thread: the library crashes inside worker threads.
 //   drop_load   close the connection (a network drop) during the Nth load (1-based)
 //   freeze_load freeze the page (socket stays open) during the Nth load
 //   leave_after seconds after the first successful load: leave for good
@@ -34,6 +40,59 @@ profile.dir = profile.dir || `/tmp/qm-sim/${profile.name || 'device'}`;
 mkdirSync(profile.dir, { recursive: true });
 
 const log = (msg) => console.log(`[sim ${profile.name || '?'}] ${msg}`);
+
+// The page's WebRTC runs here (node-datachannel crashes inside worker threads);
+// simpage.mjs forwards its RTCPeerConnection calls and gets the events back.
+let RTC = null;
+try { RTC = (await import('node-datachannel/polyfill')).RTCPeerConnection; } catch (e) { log('no WebRTC: ' + e.message); }
+const rtcPcs = new Map(), rtcDcs = new Map();
+const gatheredPc = (pc) => new Promise((r) => {
+  if (pc.iceGatheringState === 'complete') return r();
+  const t = setTimeout(r, 3000);
+  pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); r(); } });
+});
+function wireDc(w, id, dc) {
+  dc.binaryType = 'arraybuffer';
+  rtcDcs.set(id, dc);
+  const to = (m) => { try { w.postMessage({ type: 'rtc-r', dc: id, ...m }); } catch (e) {} };
+  // a browser's bufferedAmount is live; keep the page's copy current (the page's
+  // backpressure loop waits on it)
+  let last = 0;
+  const tick = setInterval(() => { let a = 0; try { a = dc.bufferedAmount; } catch (e) {} if (a !== last) { last = a; to({ ev: 'buffered', amount: a }); } }, 20);
+  dc.onopen = () => to({ ev: 'open' });
+  dc.onclose = () => { clearInterval(tick); to({ ev: 'close' }); };
+  dc.onmessage = (ev) => to({ ev: 'message', data: ev.data });
+}
+async function rtcHost(w, m) {
+  const reply = (result, error) => { try { w.postMessage({ type: 'rtc-r', rid: m.rid, result, error }); } catch (e) {} };
+  try {
+    if (m.op === 'new') {
+      const pc = new RTC({ iceServers: (m.cfg.iceServers || []) });
+      pc.ondatachannel = (ev) => { const id = `in-${process.pid}-${Math.random().toString(36).slice(2)}`; wireDc(w, id, ev.channel);
+                                   try { w.postMessage({ type: 'rtc-r', ev: 'datachannel', pc: m.pc, dc: id }); } catch (e) {} };
+      rtcPcs.set(m.pc, pc); return;
+    }
+    const pc = rtcPcs.get(m.pc);
+    if (m.op === 'dc') { wireDc(w, m.dc, pc.createDataChannel(m.label, m.opts)); return; }
+    if (m.op === 'offer' || m.op === 'answer') {
+      await pc.setLocalDescription(m.op === 'offer' ? await pc.createOffer() : await pc.createAnswer());
+      await gatheredPc(pc); reply(pc.localDescription.sdp); return;
+    }
+    if (m.op === 'remote') { await pc.setRemoteDescription(m.desc); reply(true); return; }
+    if (m.op === 'send') {
+      const dc = rtcDcs.get(m.dc); if (!dc || dc.readyState !== 'open') return;
+      dc.send(typeof m.data === 'string' ? m.data : new Uint8Array(m.data));
+      try { w.postMessage({ type: 'rtc-r', dc: m.dc, ev: 'buffered', amount: dc.bufferedAmount }); } catch (e) {}
+      return;
+    }
+    if (m.op === 'dcclose') { const dc = rtcDcs.get(m.dc); if (dc) dc.close(); return; }
+    if (m.op === 'close') { if (pc) pc.close(); rtcPcs.delete(m.pc); return; }
+  } catch (e) { if (m.rid) reply(null, String(e.message || e)); }
+}
+function rtcCloseAll() {
+  for (const pc of rtcPcs.values()) { try { pc.close(); } catch (e) {} }
+  rtcPcs.clear(); rtcDcs.clear();
+}
 let loads = 0, leaving = false, current = null;
 
 function startPage(why) {
@@ -43,9 +102,11 @@ function startPage(why) {
                        { workerData: { host, profile, loads } });
   current = w;
   w.on('message', (m) => {
+    if (m.type === 'rtc') { if (RTC) rtcHost(w, m); return; }
     if (m.type === 'log') { if (process.env.SIM_VERBOSE) log(m.text); return; }
     if (m.type === 'oom') {
-      log(`out of memory loading layer ${m.layers} (limit ${profile.mem_layers}): page killed`);
+      log(m.spike_mb ? `out of memory in the memory test at ${m.spike_mb} MB: page killed (no layers loaded)`
+                     : `out of memory loading layer ${m.layers} (limit ${profile.mem_layers}): page killed`);
       kill('killed (out of memory)');
       return;
     }
@@ -75,6 +136,7 @@ function startPage(why) {
                  profile.leave_after * 1000);
     }
     if (m.type === 'reload') {
+      rtcCloseAll();
       w.terminate().then(() => startPage('reload'));
     }
   });
@@ -84,6 +146,7 @@ function startPage(why) {
 function kill(why) {
   const w = current;
   current = null;
+  rtcCloseAll();                         // a killed page's connections die with it
   w.terminate().then(() => setTimeout(() => startPage('after ' + why), profile.reload_ms ?? 1500));
 }
 

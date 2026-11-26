@@ -14,3 +14,4 @@ certs/
 host.json
 logs/
 art_in/
+node_modules/

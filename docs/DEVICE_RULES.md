@@ -41,19 +41,21 @@ running jobs per address (`mesh/public.py`).
 
 | | |
 |---|---|
-| Rule | Each new device is checked once: GPU type (WebGPU, WebGL or CPU), a memory test, the time per layer, and 5 pings for the round trip. The result is kept by device id, so a reconnect is not checked again. A device that joins while the crew is already running is checked at once, not when a seat falls empty. |
+| Rule | Each new device is checked once: GPU type (WebGPU, WebGL or CPU), a **memory test (spike)**, the time per layer, and 5 pings for the round trip. The result is kept by device id, so a reconnect is not checked again. A device that joins while the crew is already running is checked at once, not when a seat falls empty. |
+| Memory test | The page allocates memory step by step (GPU buffers on WebGPU, page memory on WebGL and CPU) up to its ceiling, and plans on 80% of what it held. Before each step it writes a marker: if the browser kills the page, it reopens knowing the size and stays below it for a day. The host sends what a real share needs (rule 3); a device whose ceiling is already below that only tests one layer's worth, so its tab isn't risked for nothing. Since 11-25 every backend runs the test (WebGL and CPU devices used to have none, and their limits were learned by crashing loads). |
 | Host does | Turns the memory test into a layer budget, then lowers it by what this device, or an identical one, has crashed at (rule 6). A device that connects but cannot compute becomes a standby with 0 layers. |
 | Timers | probe 120 s total, 60 s of silence ends it |
-| Status | OK (`basic`) |
+| Status | OK (`basic`, `spike_decides`) |
 
 ### 3. Who carries layers (Decision #180)
 
 | | |
 |---|---|
-| Rule | A device carries layers only if it holds a **real share**: at least 5% of the model's layers (2 of 28, 5 of the 235B's 94). It must also **keep up**: no more than 8× slower per layer than the fastest device holding a real share. No slice is ever smaller than the minimum. A device below either line never carries layers, even when the pool is short of memory: the host waits for a strong device rather than build a fragile chain. Weak devices stay connected for jobs off the answer's critical path (seeding slices, checking math; not built yet). |
+| Rule | A device carries layers only if it holds a **real share**: at least 5% of the model's layers (2 of 28, 5 of the 235B's 94). It must also **keep up**: no more than 8× slower per layer than the fastest device holding a real share. No slice is ever smaller than the minimum. A device below either line never carries layers, even when the pool is short of memory: the host waits for a strong device rather than build a fragile chain. Weak devices stay connected as **helpers**: they keep layer pieces for others (rule 4b) and check the crew's math (rule 5b). |
 | Why | Every device in the chain adds one internet trip to every word, plus its own risk of dropping. An old phone holding about 1% of the model costs more than it gives. |
+| Decided by | The **memory test**, seconds after joining: a device that can't hold a real share is told it's a helper at once (`device_weak`) and is never sent a load. Nothing has to load and fail first. The speed half is relative to the pool, so the plan decides it, also before any load. |
 | Settings | `NODATACENTERSJUSTFRIENDS_MIN_SHARE` (0.05), `NODATACENTERSJUSTFRIENDS_SPEED_FACTOR` (8) |
-| Status | OK (`tonight`, `pooled_235b_shape`) |
+| Status | OK (`spike_decides`: weak devices decided 0.1–2.1 s after joining, none loaded; `tonight`, `pooled_235b_shape`) |
 
 ### 3b. Seat or standby
 
@@ -72,6 +74,16 @@ running jobs per address (`mesh/public.py`).
 | Host does | All devices load at once. A device that drops while loading makes the host re-plan with whoever is still connected. A device that stops early is re-planned with the layers it proved it can hold. |
 | Status | OK (`drop_during_load`, `freeze_during_load`, `crash_learns`) |
 
+### 4b. Seeding (helpers keep pieces for others)
+
+| | |
+|---|---|
+| Rule | Helpers keep the crew's layer pieces in **storage** (not memory), up to 2 copies of each layer, assigned by free space. A loading device is told which helpers hold each of its layers and takes them over a direct WebRTC link; the host only relays the two short connection messages. Every piece is still checked by SHA-256, so a bad copy costs time, never correctness. Any trouble (no link, a stall over 15 s, a bad checksum) falls back to the host's own download. Devices that carry layers are never asked to hand pieces over (their link is busy with answers). |
+| Host's upload | A layer nobody holds gets one helper copy from the host; further copies go helper to helper. A helper's math check downloads the same pieces, and those count as copies. After that, a replacement, a reload or a new friend loads with **0 bytes from the host**. Pieces are per layer, so a new plan with different ranges reuses them. |
+| Outside service | STUN (`stun.cloudflare.com`) tells two homes how to reach each other. It sees addresses only, never layers or prompts. `NODATACENTERSJUSTFRIENDS_ICE` changes or removes it. Two devices behind strict routers can't link; they use the host. |
+| Settings | `NODATACENTERSJUSTFRIENDS_SEED_COPIES` (2), `NODATACENTERSJUSTFRIENDS_SEEDING=0` turns it off |
+| Status | OK (`seeding`: replacement loaded 95 MB from helpers, 0 from the host; `bad_seed`: every corrupt piece caught, fell back to the host) |
+
 ### 5. Serve
 
 | | |
@@ -83,10 +95,11 @@ running jobs per address (`mesh/public.py`).
 
 | | |
 |---|---|
-| Rule | When a device loads a slice, the host sends one fixed input through it and compares the result with its own reference for the same quantized weights. It does this again every 15 minutes while no answer is running. A device whose numbers are wrong (bad driver, broken kernel, or dishonest) is dropped and carries no layers for a day. An error, such as the device being busy, is skipped and retried next round. |
-| How | The reference is computed one layer at a time on the host, and for mixture-of-experts layers only the routed experts are dequantized (about 1 s per 30B layer). It's cached per slice. Thresholds: cosine ≥ 0.99 and relative error ≤ 0.15 (honest simulated devices: 1.0 and 0.0005). |
-| Window | Until a new slice's reference exists, the device serves unchecked: about 1 s per layer the first time, then immediate. |
-| Status | OK (`lying_device`) |
+| Rule | When a device loads a slice, and every 15 minutes while no answer is running, a few input rows go through its slice in a session named like any real one. The rows are ones it really received recently (shuffled), topped up with random rows, so a dishonest device can't recognise a check (the old fixed input was in the public code). A **helper** computes the same slice one layer at a time from its own copies (only one layer in memory) and the results are compared. If they agree, that's the verdict, with no host work. If they disagree, or no helper is free, the host computes its own reference and bans whoever is wrong, device or helper. Wrong = dropped, no layers or helper jobs for a day. An error, such as the device being busy, is skipped and retried next round. |
+| How | The host's reference is computed one layer at a time on its CPU; for mixture-of-experts layers only the routed experts are dequantized (about 1 s per 30B layer). Thresholds: cosine ≥ 0.99 and relative error ≤ 0.15 (honest simulated devices: 1.0 and 0.0005). The helper that keeps a range checks it, so its pieces are already there. |
+| Privacy | A helper sees a few activation rows from the stage it checks, the same kind of data each device in the chain already sees. No prompts or answers are stored on any friend's device. |
+| Window | A new slice serves while its first check runs (seconds with a helper or on the host). |
+| Status | OK (`lying_device`; `helper_checks`: a lying device and a lying helper both banned, honest ones not) |
 
 ### 6. Learned memory limits
 
@@ -163,6 +176,8 @@ Status: OK (`crash_learns`, `tonight` both evenings: 0 crashes on the second).
 | Math check repeats while idle | every 15 min | `CHECK_EVERY_S` |
 | A device that failed the math check | no layers for 24 h | `BAD_MATH_TTL` |
 | A death this soon after a load is a failed load | 60 s | `LOAD_SETTLE_S` |
+| A helper's link that sends nothing | given up after 15 s (host download instead) | page `fetchPiece` |
+| Seeding round (new pieces for helpers) | every 15 s with the heartbeat | `Fleet._seed_round` |
 | A learned limit expires after | 24 h | `CRASH_TTL` |
 | Crew access kept while reconnecting | 30 min | `RECENT_S` |
 | Page retry after the host goes away | 4 s, backing off to 60 s | `PAGE_RETRY_MS` |
@@ -192,9 +207,19 @@ Still open:
 6. **What the friend sees in the app is not checked against these rules.** The
    page messages above are the device page's own; the friends app shows its own
    states.
-9. **Weak devices have no job yet.** Rule 3 keeps them out of the chain; seeding
-   slices and checking math off the critical path are the next builds
-   (Decision #180).
+9. ~~Weak devices have no job yet~~ FIXED 11-25: helpers seed (rule 4b) and check
+   math (rule 5b). Decided by the memory test, not by failed loads (rule 3).
+
+Known limits of the 11-25 builds:
+
+- First evening: the host uploads each layer to the device that runs it **and** once to a
+  helper. That's 2× the upload of no seeding on night one; every load after is free.
+- A helper keeps only what fits its storage (Safari gives a site about 1 GB, about 3 pieces
+  of the 30B and none of the 235B's 1.3 GB layers). Old laptops and desktops are the
+  real seeds for big models.
+- Strong devices on WebGL/CPU now get their limit from the memory test too. A page that
+  passes the test and still dies loading (seen 11-16) is learned from the crash, as before
+  (`crash_learns`).
 
 ## The gate
 

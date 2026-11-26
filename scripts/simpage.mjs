@@ -12,6 +12,7 @@ const post = (m) => parentPort.postMessage(m);
 globalThis.window = globalThis;
 const lsFile = `${dir}/localStorage.json`;
 const ls = existsSync(lsFile) ? JSON.parse(readFileSync(lsFile, 'utf8')) : {};
+let probeLayerMb = 0;            // from the host's probe request (one layer, MB)
 const saveLs = () => writeFileSync(lsFile, JSON.stringify(ls));
 globalThis.localStorage = {
   getItem: (k) => (k in ls ? ls[k] : null),
@@ -20,6 +21,17 @@ globalThis.localStorage = {
     // 11-25: out of memory at the layer that doesn't fit, like a real phone (the old
     // 300 ms timer after load-start let pages die a layer early or late, so crash
     // reports were wrong and good phones were learned a layer too small)
+    // 11-25: the memory test (spike) is killed the same way when it steps past this
+    // device's memory: mem_layers layers' worth after the page's 80% planning share
+    // spike_blind: the test passes but loads still die (seen 11-16: page memory, not
+    // GPU memory, was the limit), so the host must learn from the crash
+    if (k === 'qm_spike' && profile.mem_layers !== undefined && probeLayerMb && !profile.spike_blind) {
+      const limit = (profile.mem_layers + 0.9) * probeLayerMb / 0.8;
+      if (+v > limit) {
+        post({ type: 'oom', spike_mb: +v });
+        const end = Date.now() + 3600e3; while (Date.now() < end) { /* the tab is being killed */ }
+      }
+    }
     const m = k === 'qm_loading' && /:(\d+)-(\d+)@(\d+)$/.exec(String(v));
     if (m && profile.mem_layers !== undefined && +m[3] - +m[1] >= profile.mem_layers) {
       post({ type: 'oom', layers: +m[3] - +m[1] + 1 });
@@ -49,6 +61,49 @@ globalThis.location = { search: url.search, protocol: url.protocol, host: url.ho
                         reload: () => post({ type: 'reload' }) };
 Object.defineProperty(globalThis, 'navigator', { value: { userAgent: profile.ua, maxTouchPoints: profile.touch || 0 },
                                                    configurable: true });
+// Real WebRTC between simulated devices (seeding). node-datachannel crashes inside
+// worker threads, so the real connections live in simdevice.mjs's main thread and
+// this page gets a thin stand-in with the browser's API (only what the page uses).
+{
+  let nextId = 0, nextRid = 0;
+  const waits = new Map(), pcs = new Map(), dcs = new Map();
+  const rpc = (op, args, transfer) => new Promise((resolve, reject) => {
+    const rid = ++nextRid; waits.set(rid, { resolve, reject });
+    parentPort.postMessage({ type: 'rtc', op, rid, ...args }, transfer || []);
+  });
+  globalThis.__rtcReply = (m) => {
+    if (m.rid) { const w = waits.get(m.rid); waits.delete(m.rid); if (w) (m.error ? w.reject(new Error(m.error)) : w.resolve(m.result)); return; }
+    if (m.ev === 'datachannel') { const pc = pcs.get(m.pc); const dc = new SimDC(m.dc); if (pc && pc.ondatachannel) pc.ondatachannel({ channel: dc }); return; }
+    const dc = dcs.get(m.dc); if (!dc) return;
+    if (m.ev === 'open') { dc.readyState = 'open'; if (dc.onopen) dc.onopen(); }
+    else if (m.ev === 'close') { dc.readyState = 'closed'; if (dc.onclose) dc.onclose(); }
+    else if (m.ev === 'message') { if (dc.onmessage) dc.onmessage({ data: m.data }); }
+    else if (m.ev === 'buffered') dc.bufferedAmount = m.amount;
+  };
+  class SimDC {
+    constructor(id) { this.id = id; this.readyState = 'connecting'; this.bufferedAmount = 0; this.binaryType = 'arraybuffer'; dcs.set(id, this); }
+    send(d) {
+      if (typeof d === 'string') { parentPort.postMessage({ type: 'rtc', op: 'send', dc: this.id, data: d }); return; }
+      let b = new Uint8Array(d.buffer ? d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) : d);
+      if (profile.corrupt_seed) { b = new Uint8Array(b); for (let i = 0; i < b.length; i += 7) b[i] ^= 0x5a; }
+      this.bufferedAmount += b.length;
+      parentPort.postMessage({ type: 'rtc', op: 'send', dc: this.id, data: b.buffer }, [b.buffer]);
+    }
+    close() { parentPort.postMessage({ type: 'rtc', op: 'dcclose', dc: this.id }); }
+  }
+  globalThis.RTCPeerConnection = class SimPC {
+    constructor(cfg) { this.id = ++nextId; pcs.set(this.id, this); this.iceGatheringState = 'new'; this.localDescription = null;
+                       parentPort.postMessage({ type: 'rtc', op: 'new', pc: this.id, cfg: cfg || {} }); }
+    createDataChannel(label, opts) { const id = `${process.pid}-${this.id}-${++nextId}`; const dc = new SimDC(id);
+                                     parentPort.postMessage({ type: 'rtc', op: 'dc', pc: this.id, dc: id, label, opts: opts || {} }); return dc; }
+    async createOffer() { return { type: 'offer', sdp: await rpc('offer', { pc: this.id }) }; }      // gathered already
+    async createAnswer() { return { type: 'answer', sdp: await rpc('answer', { pc: this.id }) }; }
+    async setLocalDescription(d) { this.localDescription = d; this.iceGatheringState = 'complete'; }
+    async setRemoteDescription(d) { await rpc('remote', { pc: this.id, desc: { type: d.type, sdp: d.sdp } }); }
+    addEventListener() {}
+    close() { parentPort.postMessage({ type: 'rtc', op: 'close', pc: this.id }); }
+  };
+}
 const realFetch = globalThis.fetch;
 globalThis.fetch = (u, o) => realFetch(new URL(String(u), host), o);
 
@@ -73,6 +128,7 @@ globalThis.WebSocket = class SimSocket extends RealWS {
     this.addEventListener('message', (ev) => {
       try {
         const { header } = parse(ev.data);
+        if (header.op === 'probe' && header.layer_mb) probeLayerMb = header.layer_mb;
         if (header.op === 'hello' && header.start !== undefined) {
           layers = header.end - header.start;
           post({ type: 'load-start', layers });
@@ -108,7 +164,7 @@ globalThis.WebSocket = class SimSocket extends RealWS {
       if (header.op === 'hello' && header.ok) post({ type: 'loaded', layers });
       // a device whose math is wrong (bad driver, broken kernel, or dishonest):
       // its activations come back as garbage (11-25, DEVICE_RULES gap 3)
-      if (header.op === 'forward' && header.ok !== false && profile.corrupt && blob.length) {
+      if ((header.op === 'forward' || header.op === 'check') && header.ok !== false && profile.corrupt && blob.length) {
         const bad = new Uint8Array(blob);
         for (let i = 0; i < bad.length; i += 3) bad[i] ^= 0x5a;
         return super.send(build(header, bad));
@@ -123,6 +179,7 @@ globalThis.WebSocket = class SimSocket extends RealWS {
   }
 };
 parentPort.on('message', (m) => {
+  if (m.type === 'rtc-r') { globalThis.__rtcReply(m); return; }
   if (m.type === 'drop' && sock) sock.close();
   if (m.type === 'deaf') deaf = true;
   if (m.type === 'freeze') { const end = Date.now() + 3600e3; while (Date.now() < end) { /* frozen page */ } }

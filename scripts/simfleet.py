@@ -74,7 +74,10 @@ class Run:
                 "--grace", str(grace), "--settle", "2", "--load-idle", str(load_idle), *extra]
         for b in budgets:
             args += ["--budget", b]
-        env = dict(os.environ, PYTHONPATH=str(ROOT), NODATACENTERSJUSTFRIENDS_LIMITS=str(self.limits))
+        # memory tests stop at 160 MB per simulated device (each test really allocates)
+        env = dict(os.environ, PYTHONPATH=str(ROOT), NODATACENTERSJUSTFRIENDS_LIMITS=str(self.limits),
+                   NODATACENTERSJUSTFRIENDS_SPIKE_MAX_MB="160",
+                   NODATACENTERSJUSTFRIENDS_ICE="")      # one machine: no STUN needed
         self.host = subprocess.Popen(args, cwd=ROOT, env=env, stdout=open(self.log_path, "w"),
                                      stderr=subprocess.STDOUT)
         self.sims: dict[str, subprocess.Popen] = {}
@@ -171,11 +174,12 @@ def s_basic(ref):
 
 
 def s_crash_learns(ref):
-    """A fast device whose page dies above 3 layers: the host learns its limit
-    from the crash reports, then a restarted host respects it from the start."""
+    """A fast device whose page dies above 3 layers although its memory test passed:
+    the host learns its limit from the crash reports, then a restarted host respects
+    it from the start."""
     r = Run("crash_learns", workers=3, mac_max=12)
     try:
-        r.sim("fast", probe={"ms_per_layer": 2, "kind": "ios"}, mem_layers=3)
+        r.sim("fast", probe={"ms_per_layer": 2, "kind": "ios"}, mem_layers=3, spike_blind=True)
         r.sim("b", probe={"ms_per_layer": 10, "kind": "ios"})
         r.sim("c", probe={"ms_per_layer": 10, "kind": "ios"})
         r.wait("chat_ready", timeout=240)
@@ -187,7 +191,7 @@ def s_crash_learns(ref):
         r.stop()
     r2 = Run("crash_learns", workers=3, mac_max=12, limits=r.limits)
     try:
-        r2.sim("fast", probe={"ms_per_layer": 2, "kind": "ios"}, mem_layers=3)
+        r2.sim("fast", probe={"ms_per_layer": 2, "kind": "ios"}, mem_layers=3, spike_blind=True)
         r2.sim("b", probe={"ms_per_layer": 10, "kind": "ios"})
         r2.sim("c", probe={"ms_per_layer": 10, "kind": "ios"})
         r2.wait("chat_ready", timeout=120)
@@ -413,14 +417,166 @@ def s_lying_device(ref):
         r.sim("liar", probe={"ms_per_layer": 8, "kind": "ios"}, corrupt=True)   # fastest: always seated
         bad = r.wait("device_failed_math", timeout=180)
         assert bad["name"] == "liar", f"the wrong device failed: {bad}"
-        honest = [e for e in r.events() if e.get("event") == "math_check" and e.get("ok")]
-        assert {e["name"] for e in honest} >= {"a", "b"} - {bad["name"]} or honest, "no honest device passed"
-        before = r.count("chat_ready")
-        r.wait("chat_ready", timeout=180, after=before)          # the chain without it
-        assert "liar" not in _chain_names(r), "the liar is still in the chain"
+        # the chain without it (a chain published the moment it was dropped heals
+        # through its empty seat: grace, then a re-plan)
+        deadline = time.time() + 180
+        while "liar" in _chain_names(r) if r.count("chat_ready") else True:
+            assert time.time() < deadline, "the liar is still in the chain"
+            time.sleep(0.5)
         r.check_answers(ref)
+        deadline = time.time() + 120
+        honest = []
+        while not honest:
+            assert time.time() < deadline, "no honest device passed its check"
+            honest = [e for e in r.events() if e.get("event") == "math_check" and e.get("ok")]
+            time.sleep(0.5)
         print(f"    caught the liar; honest checks passed: "
               f"{sorted({e['name'] for e in honest})}")
+    finally:
+        r.stop()
+
+
+def s_spike_decides(ref):
+    """Decision #180 decided by the memory test (spike) seconds after a device joins:
+    weak devices never get a load, so nothing has to load and fail first. A weak
+    device joining a running crew is decided the same way."""
+    r = Run("spike_decides", workers=3, mac_max=16)
+    try:
+        r.sim("a", probe={"ms_per_layer": 10, "kind": "ios"}, mem_layers=8)
+        r.sim("b", probe={"ms_per_layer": 12, "kind": "ios"}, mem_layers=8)
+        for n in ("old1", "old2"):
+            r.sim(n, probe={"ms_per_layer": 30, "kind": "ios-webgl"}, mem_layers=1)
+        r.wait("chat_ready", timeout=180)
+        r.sim("late", probe={"ms_per_layer": 33, "kind": "ios-webgl"}, mem_layers=1)
+        r.wait("device_weak", timeout=60, after=2)
+        joined = {e["name"]: e for e in r.events() if e.get("event") == "worker_connected"}
+        weak = {e["name"]: e for e in r.events() if e.get("event") == "device_weak"}
+        assert set(weak) == {"old1", "old2", "late"}, f"weak devices: {sorted(weak)}"
+        slow = {n: e["seconds_since_join"] for n, e in weak.items() if e["seconds_since_join"] > 20}
+        assert not slow, f"decided too late: {slow}"
+        for n in weak:
+            text = (r.dir / f"sim-{n}.log").read_text()
+            assert "load #" not in text, f"{n} was handed layers"
+        assert r.count("device_crashed_loading") == 0, "a load crashed"
+        r.check_answers(ref)
+        print("    weak devices decided " + ", ".join(f"{n} in {e['seconds_since_join']} s"
+                                              for n, e in sorted(weak.items())) + "; none loaded layers")
+    finally:
+        r.stop()
+
+
+def s_helper_checks(ref):
+    """Weak devices check the crew's math one layer at a time from their own copies
+    (#180), on inputs a cheater can't recognise. Agreement = no host work; a
+    disagreement makes the host compute and ban whoever is wrong: here a lying
+    device AND a lying helper."""
+    r = Run("helper_checks", workers=3, mac_max=16, budgets=["ios=100"], grace=6)
+    try:
+        r.sim("a", probe={"ms_per_layer": 10, "kind": "ios"})
+        r.sim("b", probe={"ms_per_layer": 10, "kind": "ios"})
+        r.sim("liar", probe={"ms_per_layer": 8, "kind": "ios"}, corrupt=True)     # always seated
+        r.sim("helper", probe={"ms_per_layer": 30, "kind": "ios-webgl"}, mem_layers=1)
+        r.sim("badhelper", probe={"ms_per_layer": 25, "kind": "ios-webgl"}, mem_layers=1, corrupt=True)
+        deadline = time.time() + 240
+        def banned():
+            return {e["name"] for e in r.events() if e.get("event") == "device_failed_math"}
+        while not {"liar", "badhelper"} <= banned():
+            assert time.time() < deadline, f"not caught in time; banned: {sorted(banned())}"
+            time.sleep(1)
+        assert "helper" not in banned() and not banned() & {"a", "b"}, f"an honest device was banned: {sorted(banned())}"
+        by_helper = [e for e in r.events() if e.get("event") == "math_check" and e.get("by") == "helper" and e.get("ok")]
+        deadline = time.time() + 120
+        while not by_helper:
+            assert time.time() < deadline, "no check was settled by a helper alone"
+            time.sleep(1)
+            by_helper = [e for e in r.events() if e.get("event") == "math_check" and e.get("by") == "helper" and e.get("ok")]
+        r.check_answers(ref)
+        host_checks = sum(1 for e in r.events() if e.get("event") == "math_check" and e.get("by") == "host")
+        print(f"    helper settled {len(by_helper)} check(s) alone; host computed {host_checks}; "
+              f"banned: {sorted(banned())}")
+    finally:
+        r.stop()
+
+
+def _host_bytes(r, after_line: int = 0) -> int:
+    return sum(e.get("bytes", 0) for e in r.events()[after_line:] if e.get("event") == "shard_served")
+
+
+def s_seeding(ref):
+    """Two weak helpers keep the crew's layer pieces (#180). A replacement device that
+    has never seen the model loads its whole slice from them over WebRTC: zero bytes
+    from the host. Answers identical."""
+    r = Run("seeding", workers=2, mac_max=16, budgets=["ios=100"], grace=6)
+    try:
+        r.sim("a", probe={"ms_per_layer": 10, "kind": "ios"})
+        r.sim("b", probe={"ms_per_layer": 11, "kind": "ios"})
+        for n in ("h1", "h2"):
+            r.sim(n, probe={"ms_per_layer": 30, "kind": "ios-webgl"}, mem_layers=1)
+        r.wait("chat_ready", timeout=180)
+        # both helpers keep every piece; the host uploads each piece once to helpers
+        def holds():
+            out = {}
+            for e in r.events():
+                if e.get("event") == "seeded":
+                    out[e["name"]] = set(e.get("holds") or [])
+            return out
+        deadline = time.time() + 150
+        while not (len(holds()) == 2 and all(h >= set(range(12)) for h in holds().values())):
+            assert time.time() < deadline, f"helpers did not get 2 copies: {holds()}"
+            time.sleep(1)
+        first = _host_bytes(r)
+        hello_bytes = sum((e.get("source") or {}).get("host", 0) for e in r.events() if e.get("event") == "worker_hello")
+        to_helpers = first - hello_bytes
+        assert to_helpers <= 12 * 16.0e6, f"the host uploaded {to_helpers / 1e6:.0f} MB to helpers (12 pieces = 190 MB)"
+        r.sim("c", probe={"ms_per_layer": 12, "kind": "ios"})   # fresh: no saved layers
+        time.sleep(6)
+        mark = len(r.events())
+        serving = [e["name"] for e in r.events() if e.get("event") == "worker_hello"]
+        victim = next(n for n in ("a", "b") if n in serving)
+        r.kill_sim(victim)
+        hello = None
+        deadline = time.time() + 120
+        while hello is None:
+            assert time.time() < deadline, "the replacement never loaded"
+            hello = next((e for e in r.events()[mark:] if e.get("event") == "worker_hello" and e.get("name") == "c"), None)
+            time.sleep(0.5)
+        src = hello.get("source") or {}
+        host_after = _host_bytes(r, mark)
+        assert src.get("seeds", 0) > 0, f"nothing came from helpers: {src}"
+        assert src.get("host", 0) == 0 and host_after == 0, f"the host still uploaded: {src}, {host_after} bytes"
+        r.check_answers(ref)
+        print(f"    first load: {hello_bytes / 1e6:.0f} MB to devices + {to_helpers / 1e6:.0f} MB to helpers "
+              f"(second copies helper to helper); replacement: "
+              f"{src['seeds'] / 1e6:.0f} MB from helpers, 0 from the host")
+    finally:
+        r.stop()
+
+
+def s_bad_seed(ref):
+    """The only helper's copy is corrupt: the replacement's checksum catches every
+    piece and it falls back to the host's own download. Answers identical."""
+    r = Run("bad_seed", workers=2, mac_max=16, budgets=["ios=100"], grace=6)
+    try:
+        r.sim("a", probe={"ms_per_layer": 10, "kind": "ios"})
+        r.sim("b", probe={"ms_per_layer": 11, "kind": "ios"})
+        r.sim("bad", probe={"ms_per_layer": 30, "kind": "ios-webgl"}, mem_layers=1, corrupt_seed=True)
+        r.wait("chat_ready", timeout=180)
+        r.wait("seeded", timeout=120)
+        r.sim("c", probe={"ms_per_layer": 12, "kind": "ios"})
+        time.sleep(6)
+        mark = len(r.events())
+        serving = [e["name"] for e in r.events() if e.get("event") == "worker_hello"]
+        r.kill_sim(next(n for n in ("a", "b") if n in serving))
+        hello = None
+        deadline = time.time() + 120
+        while hello is None:
+            assert time.time() < deadline, "the replacement never loaded"
+            hello = next((e for e in r.events()[mark:] if e.get("event") == "worker_hello" and e.get("name") == "c"), None)
+            time.sleep(0.5)
+        src = hello.get("source") or {}
+        assert src.get("seeds", 0) == 0 and src.get("host", 0) > 0, f"bad copies got through? {src}"
+        r.check_answers(ref)
+        print(f"    every bad piece caught; {src['host'] / 1e6:.0f} MB from the host instead")
     finally:
         r.stop()
 

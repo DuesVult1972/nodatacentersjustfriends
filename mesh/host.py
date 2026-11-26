@@ -211,6 +211,9 @@ document.getElementById('go').onclick=async()=>{
                     self.send_header("Content-Length", str(len(blob)))
                     self.end_headers()
                     public.send_capped(self, view)    # paced when it leaves through the tunnel
+                    # 11-25: the host's upload is the scarce thing seeding saves; count it
+                    print(json.dumps({"event": "shard_served", "layers": [start, end],
+                                      "bytes": len(blob), "model": want or None}), flush=True)
                 return
             if route == "/ws":
                 self._upgrade()
@@ -798,6 +801,15 @@ class WSStage:
             self.last_seen = now
             if reply.get("op") == "tick":
                 continue               # radio keep-awake, not a reply
+            if reply.get("op") == "rtc":
+                # 11-25: a WebRTC signal for another device (seeding); relayed, not a reply
+                relay = getattr(self, "on_signal", None)
+                if relay is not None:
+                    try:
+                        relay(self, reply)
+                    except Exception:  # noqa: BLE001 - a bad signal must not kill the reader
+                        pass
+                continue
             print(json.dumps({"event": "reader_frame", "worker": self.name,
                               "id": reply.get("id"), "op": reply.get("op"),
                               "bytes": len(payload)}), flush=True)

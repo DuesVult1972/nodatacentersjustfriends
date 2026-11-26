@@ -316,6 +316,21 @@ def _peer_class():
             self.ident = None          # mesh/devices.py identity from the probe
             self.joined = time.time()
 
+        # 11-25: a few rows this device really received, for unpredictable math checks
+        def _remember(self, x, pool):
+            if pool is None and getattr(x, "ndim", 0) == 2 and x.shape[0]:
+                recent = self.__dict__.setdefault("recent_rows", [])
+                recent.append(x[-1].detach().to("cpu").float().clone())
+                del recent[:-8]
+
+        def forward(self, session, start, x, pool=None):
+            self._remember(x, pool)
+            return super().forward(session, start, x, pool=pool)
+
+        def submit(self, session, start, x, pool=None):
+            self._remember(x, pool)
+            return super().submit(session, start, x, pool=pool)
+
         def _lost(self, why: str) -> None:
             if not getattr(self, "lost_why", None):
                 self.lost_why = why
@@ -549,6 +564,7 @@ class Fleet:
             peer = self.Peer(name, Connection(sock, f"ws:{name}"), dev, have,
                              first("ua")[:60])
             peer.on_lost = self._on_lost
+            peer.on_signal = self._relay           # WebRTC offers/answers (seeding)
             self.peers[name] = peer
             self.last_change = time.time()
             self.cond.notify_all()
@@ -614,6 +630,9 @@ class Fleet:
                                    "desktop_budget_mb": self.desktop_budget_mb or None,
                                    "bits": self.bits,
                                    "budgets": self.budgets or None,
+                                   # Decision #180, decided by the memory spike: what a real
+                                   # share needs (the page plans on 80% of what it held)
+                                   "need_mb": self._need_mb(), "layer_mb": int(self.layer_bytes / 1e6) + 1,
                                    # tests/demos: cap the device memory test (NODATACENTERSJUSTFRIENDS_SPIKE_MAX_MB)
                                    "spike_max_mb": int(os.environ.get("NODATACENTERSJUSTFRIENDS_SPIKE_MAX_MB", "0")) or None},
                                   timeout=120, idle=60)
@@ -621,7 +640,8 @@ class Fleet:
                       "budget_mb": float(reply.get("budget_mb", 400)),
                       "kind": reply.get("kind"),
                       "mem": reply.get("mem"), "ident": reply.get("ident"),
-                      "scout": reply.get("scout_local")}
+                      "scout": reply.get("scout_local"),
+                      "storage_mb": reply.get("storage_mb")}
             # --budget KIND=MB applies to the kind the planner sees
             if result["kind"] in self.budgets:
                 result["budget_mb"] = float(self.budgets[result["kind"]])
@@ -668,7 +688,47 @@ class Fleet:
                 peer.ident = m.get("ident")
                 # crash lessons are shared by same kind AND same model only
                 self.limits.set_kind(peer.dev, kind_key(peer.kind, peer.ident))
+                if not getattr(peer, "verdict_done", False):   # once per connection
+                    peer.verdict_done = True
+                    self._spike_verdict(peer)
         return failed
+
+    def _need_mb(self) -> int:
+        from .planner import min_layers
+
+        return int(min_layers(self.cfg.layers) * self.layer_bytes / 1e6 / 0.8) + 1
+
+    def _spike_verdict(self, peer) -> None:
+        """Decision #180 straight from the memory spike, seconds after joining: a device
+        that can't hold a real share is a helper from now on. Nothing is loaded and
+        nothing has to fail first. (Speed is relative to the pool, so that half of the
+        rule is decided by the plan.)"""
+        from .planner import min_layers
+
+        need = min_layers(self.cfg.layers)
+        can = self._max_layers(peer)
+        if can >= need:
+            return
+        why = (f"holds {can} layer(s) of {self.cfg.layers}; a real share is {need}")
+        self._no_layers[peer.name] = why
+        log("device_weak", name=peer.name, dev=peer.dev, can=can, need=need,
+            seconds_since_join=round(time.time() - peer.joined, 1),
+            note="decided by the memory spike: never loads layers, helps instead")
+        self._tell(peer, {"op": "role", "role": "helper", "why": why})
+
+    def _tell(self, peer, header: dict) -> bool:
+        """A frame that needs no reply (role, relayed WebRTC signals)."""
+        from .protocol import send_frame
+
+        if not peer.alive or not peer.send_lock.acquire(timeout=5):
+            return False
+        try:
+            send_frame(peer.conn.sock, header)
+            return True
+        except Exception:  # noqa: BLE001 - the socket is gone; its reader notices
+            return False
+        finally:
+            peer.send_lock.release()
 
     def _max_layers(self, peer, use_kind: bool = True) -> int:
         m = self.measured[self._key(peer)]
@@ -775,6 +835,9 @@ class Fleet:
                     if not quiet and self._no_layers.get(d.name) != why[d.name]:
                         log("device_no_layers", name=d.name, why=why[d.name],
                             note="stays connected; weak devices seed and check, not compute")
+                        peer = next((p for p in peers if p.name == d.name), None)
+                        if peer is not None and d.name not in self._no_layers:   # not told by the spike
+                            self._tell(peer, {"op": "role", "role": "helper", "why": why[d.name]})
                     self._no_layers[d.name] = why[d.name]
                     d.max_layers = 0
                 else:
@@ -836,6 +899,10 @@ class Fleet:
                   "max_ctx": CREW_CTX}
         if scout:                       # slices of Scout's small model (/shard?model=...)
             header.update(shard_model=Path(self.light["path"]).name, pool="scout")
+        else:                           # helpers holding these layers (seeding, #180)
+            from . import seeding
+
+            header.update(seeds=self._seed_holders(range(start, end), peer), ice=seeding.ICE)
         reply, _ = peer._call(header, timeout=3600, idle=self.load_idle)
         setattr(peer, attr, (model_id, start, end))
         if not scout:
@@ -846,7 +913,8 @@ class Fleet:
         peer.have.add(f"{model_id}:{start}-{end}")
         self.limits.loaded(peer.dev, model_id, end - start)
         log("worker_hello", name=peer.name, layers=[start, end], device=reply.get("device"),
-            pool="scout" if scout else "crew", shared=bool(reply.get("shared")))
+            pool="scout" if scout else "crew", shared=bool(reply.get("shared")),
+            source=reply.get("from"))       # bytes from the host / helpers / its own saved copy
 
     def _load_all(self, pairs) -> list[str]:
         failed = []
@@ -1065,6 +1133,84 @@ class Fleet:
                                       "ms_per_token": pick.get("ms_per_token") if pick else None}
         log("scout_pool", stages=[{"name": p.name, "layers": list(r)} for p, r in zip(stages, ranges)])
 
+    # -- seeding (Decision #180) ---------------------------------------------------
+
+    def _relay(self, src, header: dict) -> None:
+        """A WebRTC offer or answer from one device to another, passed on unchanged.
+        Only names the host knows; nothing else goes through."""
+        target = self.peers.get(str(header.get("to", ""))[:40])
+        if target is None or target is src or header.get("kind") not in ("offer", "answer"):
+            return
+        sdp = str(header.get("sdp", ""))
+        if len(sdp) > 20000:
+            return
+        if header["kind"] == "offer" and any(p is target for p in self.seats):
+            return                    # a device carrying layers is never asked to hand pieces over
+        self._tell(target, {"op": "rtc", "kind": header["kind"], "sid": str(header.get("sid", ""))[:40],
+                            "sdp": sdp, "from": src.name})
+
+    def _seed_holders(self, layers, exclude) -> dict:
+        """layer -> devices that can hand it over: connected, not carrying layers right
+        now (their link is busy with answers), not banned."""
+        from . import seeding
+
+        with self.lock:
+            seated = {id(p) for p in self.seats if p is not None}
+            devices = {p.name: p.have for p in self.peers.values()
+                       if p.alive and p is not exclude and id(p) not in seated
+                       and not self.limits.math_banned(p.dev, self.model_id)}
+        return seeding.holders(layers, devices, self.model_id)
+
+    def _seed_round(self) -> None:
+        """Every heartbeat: give idle helpers the crew's layer pieces to keep, until
+        each layer the devices carry has seeding.COPIES holders."""
+        from . import seeding
+
+        if os.environ.get("NODATACENTERSJUSTFRIENDS_SEEDING", "1") == "0":
+            return
+        with self.lock:
+            spans = [r for p, r in zip(self.seats, self.ranges) if p is not None]
+            seated = {id(p) for p in self.seats if p is not None}
+            helpers = [p for p in self.peers.values() if p.alive and id(p) not in seated
+                       and p.name in self._no_layers and self._key(p) in self.measured
+                       and not self.limits.math_banned(p.dev, self.model_id)]
+        layers = sorted({layer for a, b in spans for layer in range(a, b)})
+        if not layers or not helpers:
+            return
+        layer_mb = self.layer_bytes / 1e6
+        info = {}
+        for p in helpers:
+            storage = self.measured[self._key(p)].get("storage_mb")
+            free = (seeding.UNKNOWN_STORAGE_MB if storage is None else float(storage)) - getattr(p, "kept_mb", 0.0)
+            info[p.name] = {"have": {layer for layer in layers if seeding.piece(self.model_id, layer) in p.have}
+                                    | set(getattr(p, "seeding_layers", ())),      # in flight counts
+                            "free_mb": 0.0 if getattr(p, "helper_busy", False) else free}
+        by_name = {p.name: p for p in helpers}
+        for name, todo in seeding.assign(layers, info, layer_mb).items():
+            peer = by_name[name]
+            peer.helper_busy = True
+            threading.Thread(target=self._seed_job, args=(peer, todo), daemon=True).start()
+
+    def _seed_job(self, peer, layers) -> None:
+        from . import seeding
+
+        begin = time.time()
+        peer.seeding_layers = list(layers)
+        try:
+            reply, _ = peer._call({"op": "seed", "layers": layers, "ice": seeding.ICE,
+                                   "seeds": self._seed_holders(layers, peer)}, timeout=3600, idle=60)
+            before = len(peer.have)
+            peer.have.update(reply.get("have") or [])
+            peer.kept_mb = getattr(peer, "kept_mb", 0.0) + max(0, len(peer.have) - before) * self.layer_bytes / 1e6
+            log("seeded", name=peer.name, layers=reply.get("layers"), asked=layers,
+                holds=seeding.held(peer.have, self.model_id),
+                seconds=round(time.time() - begin, 1))
+        except Exception as exc:  # noqa: BLE001 - next round tries again
+            log("seed_failed", name=peer.name, layers=layers, error=f"{type(exc).__name__}: {exc}"[:200])
+        finally:
+            peer.seeding_layers = []
+            peer.helper_busy = False
+
     # -- math check (DEVICE_RULES gap 3) ------------------------------------------
 
     def _schedule_check(self, peer, span, why: str) -> None:
@@ -1073,29 +1219,87 @@ class Fleet:
         threading.Thread(target=self._check_math, args=(peer, span, why), daemon=True).start()
 
     def _check_math(self, peer, span, why: str) -> None:
-        """One fixed input through the device's slice, compared with the host's own
-        reference for the same quantized weights. Wrong = dropped and kept out for a
-        day; an error (busy, dropped) is skipped and retried on the next round."""
+        """Rows this device really received (shuffled, topped up with random ones) go
+        through its slice. A helper device (#180) computes the same slice one layer at a
+        time; if they agree, done. If they disagree, or no helper is free, the host
+        computes its own reference and decides who is wrong. Wrong = dropped and no
+        layers for a day; an error (busy, dropped) is skipped and retried next round."""
         from . import mathcheck
 
         start, end = span
+        if not peer.alive or getattr(peer, "loaded", None) != (self.model_id, start, end):
+            return
+        x = mathcheck.check_input(list(getattr(peer, "recent_rows", [])), self.cfg.hidden)
         try:
-            want = mathcheck.reference(self.model_path, self.cfg, self.model_id, start, end, self.bits)
-            if not peer.alive or getattr(peer, "loaded", None) != (self.model_id, start, end):
-                return                                    # it moved on while we computed
-            got = mathcheck.run_on(peer, self.cfg.hidden)
+            got = mathcheck.run_on(peer, x)
         except Exception as exc:  # noqa: BLE001 - no verdict, not a failure
             log("math_check_skipped", name=peer.name, why=why, error=f"{type(exc).__name__}: {exc}"[:200])
             return
-        v = mathcheck.verdict(got, want)
         peer.math_checked = time.time()
-        log("math_check", name=peer.name, dev=peer.dev, layers=[start, end], why=why, **v)
+        helper = self._helper_for_check(peer, (start, end))
+        if helper is not None:
+            try:
+                from . import seeding
+
+                theirs = mathcheck.run_on_helper(helper, self.model_id, start, end, x,
+                                                 extra={"seeds": self._seed_holders(range(start, end), helper),
+                                                        "ice": seeding.ICE})
+                v = mathcheck.verdict(got, theirs)
+                if v["ok"]:
+                    log("math_check", name=peer.name, dev=peer.dev, layers=[start, end], why=why,
+                        by=helper.name, **v)
+                    return
+                log("math_check_disagree", name=peer.name, helper=helper.name, layers=[start, end], **v,
+                    note="the host computes its own reference to decide who is wrong")
+            except Exception as exc:  # noqa: BLE001 - the helper failed: the host checks instead
+                log("helper_check_failed", helper=helper.name, error=f"{type(exc).__name__}: {exc}"[:200])
+                theirs = None
+            finally:
+                helper.helper_busy = False
+        else:
+            theirs = None
+        try:
+            want = mathcheck.compute(self.model_path, self.cfg, start, end, self.bits, x)
+        except Exception as exc:  # noqa: BLE001
+            log("math_check_skipped", name=peer.name, why=why, error=f"{type(exc).__name__}: {exc}"[:200])
+            return
+        v = mathcheck.verdict(got, want)
+        log("math_check", name=peer.name, dev=peer.dev, layers=[start, end], why=why, by="host", **v)
         if not v["ok"]:
-            self.limits.bad_math(peer.dev, self.model_id)
-            log("device_failed_math", name=peer.name, dev=peer.dev, layers=[start, end],
-                note="its answers would be wrong: dropped, no layers for a day")
-            if peer.alive:
-                peer._lost("failed the math check")
+            self._ban_math(peer, (start, end), "its answers would be wrong")
+        if theirs is not None and not mathcheck.verdict(theirs, want)["ok"]:
+            self._ban_math(helper, (start, end), "its checks would be wrong")
+
+    def _ban_math(self, peer, span, why: str) -> None:
+        self.limits.bad_math(peer.dev, self.model_id)
+        log("device_failed_math", name=peer.name, dev=peer.dev, layers=list(span),
+            note=f"{why}: dropped, no layers or helper jobs for a day")
+        if peer.alive:
+            peer._lost("failed the math check")
+
+    def _helper_for_check(self, peer, span):
+        """A free helper that can hold one layer, never the device being checked.
+        The same helper keeps checking the same slice, so its saved one-layer pieces
+        are reused (only the first check of a slice downloads it)."""
+        with self.lock:
+            helpers = [p for p in self.peers.values() if p.alive and p is not peer
+                       and p.name in self._no_layers and not getattr(p, "helper_busy", False)
+                       and self._key(p) in self.measured
+                       and not self.limits.math_banned(p.dev, self.model_id)]
+        helpers = [p for p in helpers if self._max_layers(p) >= 1]
+        if not helpers:
+            return None
+        from .seeding import piece
+
+        # the helper already keeping these layers (no download), then the one that
+        # checked them last, then the fastest
+        helpers.sort(key=lambda p: (sum(piece(self.model_id, l) not in p.have for l in range(*span)),
+                                    getattr(p, "checks_span", None) != span,
+                                    self.measured[self._key(p)]["ms_per_layer"]))
+        pick = helpers[0]
+        pick.helper_busy = True
+        pick.checks_span = span
+        return pick
 
     def _recheck(self) -> None:
         """Every CHECK_EVERY_S, re-check serving devices while no answer is running."""
@@ -1121,6 +1325,7 @@ class Fleet:
             time.sleep(15)
             try:
                 self._recheck()
+                self._seed_round()
             except Exception:  # noqa: BLE001 - the heartbeat must keep going
                 pass
             with self.lock:

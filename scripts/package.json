@@ -1,0 +1,8 @@
+{
+  "name": "ndcjf-simulator",
+  "private": true,
+  "description": "Simulated devices (simdevice.mjs): real WebRTC for seeding tests",
+  "dependencies": {
+    "node-datachannel": "0.33.6"
+  }
+}
