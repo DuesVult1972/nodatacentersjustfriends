@@ -687,6 +687,10 @@ def mac_layer_budget(cfg, dtype) -> int:
     # block the logits are computed from (see Coordinator.logits)
     tied = getattr(cfg, "tie_embeddings", False)
     edges = cfg.vocab * cfg.hidden * 2 * (1 if tied else 2) + cfg.hidden * 8192 * 4
+    # 11-26: the float32 head copy (Coordinator head_f32, on since 11-25) is ~1.2 GB more on
+    # the 30B; it wasn't counted, so the Mac took layers it couldn't afford (watchdog x2)
+    if __import__("os").environ.get("NODATACENTERSJUSTFRIENDS_HEAD_F32", "1") != "0":
+        edges += cfg.vocab * cfg.hidden * 4
     per_layer = _layer_params(cfg) * (2 * _overflow_ratio() if MAC_WEIGHTS["int8"] else
                                       2 if dtype == torch.float16 else 4)
     room = total * 0.72 - edges - 1024 ** 3

@@ -102,6 +102,12 @@ class LightModel:
             # no float32 head copy for Scout (+1.2 GB; 11-25 the watchdog stopped the host)
             self.coord = Coordinator(self.path, HostPipeline([stage], cfg), device=device,
                                      dtype=torch.float32, head_f32=False)
+            # 11-26: weights become resident only when the GPU first touches them (~2.2 GB
+            # for the 8-bit 1.7B). Touch them now, so the memory the Mac's crew share is
+            # planned from is real; before, Scout's first answer took 15% of the Mac's
+            # memory mid-job and the watchdog stopped the host.
+            self.coord.generate_ids(messages_ids(self.coord.tokenizer, [{"role": "user", "content": "hi"}]),
+                                    max_tokens=1, temperature=0.0)
             self.state = "ready"
             print(json.dumps({"event": "light_ready", "model": self.name}), flush=True)
         except Exception as exc:  # noqa: BLE001 - shown on the page
