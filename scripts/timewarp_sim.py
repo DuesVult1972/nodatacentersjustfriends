@@ -32,7 +32,8 @@ PROMPTS = ["Explain how a refrigerator works in one paragraph.",
 def ask(prompt, **kw):
     req = urllib.request.Request(sf.HOST + "/chat", method="POST",
                                  data=json.dumps({"prompt": prompt, "max_tokens": TOKENS,
-                                                  "wan_ms": WAN_MS, **kw}).encode())
+                                                  "wan_ms": WAN_MS, "chain": "chain" in sys.argv[1:],
+                                                  **kw}).encode())
     t0 = time.time()
     text = urllib.request.urlopen(req, timeout=900).read().decode()
     return text, time.time() - t0
@@ -60,8 +61,8 @@ def main() -> int:
                 ms = (done[-1].get("timing") or {}).get("ms_per_token")
                 rows.append({"prompt": prompt[:30], "mode": "plain", "decode_tok_s": round(1000 / ms, 2)})
                 print(json.dumps(rows[-1]), flush=True)
-                for h in (0.6, 0.7, 0.8, 0.9, 0.95):
-                    for window in (8, 12):
+                for h in ((0.8, 0.9, 0.95) if "chain" in sys.argv[1:] else (0.6, 0.7, 0.8, 0.9, 0.95)):
+                    for window in ((12,) if "chain" in sys.argv[1:] else (8, 12)):
                         mark = len(r.events())
                         text, t = ask(prompt, mode="stream", oracle=ids, oracle_hit=h, window=window, lookup=False)
                         d = ([e for e in r.events()[mark:] if e.get("event") == "stream_done"] or [{}])[-1]
@@ -93,7 +94,7 @@ def main() -> int:
                     print(json.dumps(rows[-1]), flush=True)
     finally:
         r.stop()
-    out = sf.WORK / "timewarp" / ("results_oracle.json" if "oracle" in sys.argv[1:] else "results.json")
+    out = sf.WORK / "timewarp" / (("results_oracle" if "oracle" in sys.argv[1:] else "results") + ("_chain" if "chain" in sys.argv[1:] else "") + ".json")
     out.write_text(json.dumps(rows, indent=1))
     print("results:", out)
     return 0 if all(r.get("same_text", True) for r in rows) else 1

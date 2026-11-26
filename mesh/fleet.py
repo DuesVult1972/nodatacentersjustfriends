@@ -1236,14 +1236,22 @@ class Fleet:
         start, end = span
         if not peer.alive or getattr(peer, "loaded", None) != (self.model_id, start, end):
             return
+        helper = self._helper_for_check(peer, (start, end))
+        if helper is None:
+            # 11-25: no helper -> the cached fixed check (computed once per slice). A
+            # fresh reference for random rows costs the host every layer of the slice
+            # each time (on the live host: 44 x 30B layers, memory swinging 1-3 GB, the
+            # watchdog stopped the host). Unpredictable checks need a helper.
+            self._check_fixed(peer, span, why)
+            return
         x = mathcheck.check_input(list(getattr(peer, "recent_rows", [])), self.cfg.hidden)
         try:
             got = mathcheck.run_on(peer, x)
         except Exception as exc:  # noqa: BLE001 - no verdict, not a failure
+            helper.helper_busy = False
             log("math_check_skipped", name=peer.name, why=why, error=f"{type(exc).__name__}: {exc}"[:200])
             return
         peer.math_checked = time.time()
-        helper = self._helper_for_check(peer, (start, end))
         if helper is not None:
             try:
                 from . import seeding
@@ -1276,6 +1284,24 @@ class Fleet:
             self._ban_math(peer, (start, end), "its answers would be wrong")
         if theirs is not None and not mathcheck.verdict(theirs, want)["ok"]:
             self._ban_math(helper, (start, end), "its checks would be wrong")
+
+    def _check_fixed(self, peer, span, why: str) -> None:
+        from . import mathcheck
+
+        start, end = span
+        try:
+            want = mathcheck.reference(self.model_path, self.cfg, self.model_id, start, end, self.bits)
+            if not peer.alive or getattr(peer, "loaded", None) != (self.model_id, start, end):
+                return
+            got = mathcheck.run_on(peer, mathcheck.case_input(self.cfg.hidden))
+        except Exception as exc:  # noqa: BLE001
+            log("math_check_skipped", name=peer.name, why=why, error=f"{type(exc).__name__}: {exc}"[:200])
+            return
+        peer.math_checked = time.time()
+        v = mathcheck.verdict(got, want)
+        log("math_check", name=peer.name, dev=peer.dev, layers=[start, end], why=why, by="host-fixed", **v)
+        if not v["ok"]:
+            self._ban_math(peer, span, "its answers would be wrong")
 
     def _ban_math(self, peer, span, why: str) -> None:
         self.limits.bad_math(peer.dev, self.model_id)

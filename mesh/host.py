@@ -823,6 +823,9 @@ class WSStage:
             print(json.dumps({"event": "reader_frame", "worker": self.name,
                               "id": reply.get("id"), "op": reply.get("op"),
                               "bytes": len(payload)}), flush=True)
+            if reply.get("skipped") and reply.get("for") and reply.get("for") != self.name:
+                self._pending[("skip", reply["for"], reply.get("id"))] = (reply, payload)
+                continue
             self._pending[reply.get("id")] = (reply, payload)
             self.__dict__.setdefault("_arrived", {})[reply.get("id")] = __import__("time").perf_counter()
             event = self._events.get(reply.get("id"))
@@ -1150,13 +1153,54 @@ def _chainable(stage) -> bool:
     return isinstance(stage, WSStage) and not stage._closed
 
 
-def chain_forward(stages, session: str, start: int, x):
-    """One step through consecutive devices without coming back in between: the
-    first device gets the route, each passes its output to the next over WebRTC, the
-    last answers the host (it was told the reply id)."""
-    import time as _t
+class ChainGroup:
+    """Consecutive devices as ONE stage for the assembly line (mesh/stream.py): a
+    word goes in at the first device and comes out of the last over WebRTC, so time
+    warp's in-flight words cost one internet leg per device, not two (11-25)."""
 
-    import numpy as np
+    def __init__(self, stages):
+        self.stages = list(stages)
+        self.name = "chain:" + "+".join(s.name for s in self.stages)
+        self.layers = (self.stages[0].layers[0], self.stages[-1].layers[1])
+
+    def submit(self, session: str, start: int, x, epoch=None):
+        if x.shape[0] > CHAIN_MAX_ROWS:          # prompt chunks: the star way, right here
+            for st in self.stages:
+                x = st.forward(session, start, x)
+            return ("done", x)
+        return ("sent", _chain_send(self.stages, session, start, x, wan=False, epoch=epoch))
+
+    def collect(self, token):
+        import time as _t
+
+        kind, val = token
+        if kind == "done":
+            return val, 0.0, _t.perf_counter()
+        out, ms = _chain_receive(self.stages, *val)
+        return out, ms, _t.perf_counter()
+
+    def cancel(self, session: str, live) -> None:
+        """Every device in the chain skips this session's words from lanes not in
+        `live` (time warp's rollback). Handled ahead of the device's queue; the first
+        device that skips a word answers the host with an empty 'skipped' reply."""
+        from .protocol import send_frame
+
+        for st in self.stages:
+            if st._closed or not st.send_lock.acquire(timeout=2):
+                continue
+            try:
+                send_frame(st.conn.sock, {"op": "cancel", "session": session, "live": list(live)})
+            except Exception:  # noqa: BLE001 - a dead socket is noticed by its reader
+                pass
+            finally:
+                st.send_lock.release()
+
+    def fork(self, src, dst, keep):
+        raise RuntimeError("the spare lane is not supported on the chain")
+
+
+def _chain_send(stages, session, start, x, wan: bool = True, epoch=None):
+    import time as _t
 
     from .protocol import send_frame
 
@@ -1165,24 +1209,71 @@ def chain_forward(stages, session: str, start: int, x):
     rid = last.expect()
     frame = {"op": "forward", "session": session, "start_pos": int(start), "n": int(rows),
              "hidden": int(hidden), "wire": "f16", "route": [s.name for s in stages[1:]],
-             "reply_id": rid, "wan_ms": WAN["ms"], "id": 0}
+             "reply_id": rid, "wan_ms": WAN["ms"], "id": 0, "last": last.name}
+    if epoch is not None:
+        frame["epoch"] = epoch
     payload = x.detach().cpu().numpy().astype("<f2").tobytes()
-    if WAN["ms"]:                                    # host -> first device
+    if wan and WAN["ms"]:                            # host -> first device
         _t.sleep(WAN["ms"] / 1000.0)
     if first._closed:
         raise ConnectionError(f"{first.name} is reconnecting")
     first._ensure_reader()
     with first.send_lock:
         send_frame(first.conn.sock, frame, payload)
-    reply, blob = last.await_reply(rid, timeout=15.0 + 2 * len(stages) * WAN["ms"] / 1000.0)
-    if WAN["ms"]:                                    # last device -> host
-        _t.sleep(WAN["ms"] / 1000.0)
+    return rid, rows, hidden
+
+
+def _chain_receive(stages, rid, rows, hidden):
+    import numpy as np
+
+    # the reply comes from the last device, or from whichever device skipped the word
+    reply, blob = _await_any(stages, rid, timeout=15.0 + 2 * len(stages) * WAN["ms"] / 1000.0)
+    if reply.get("skipped"):
+        # only words of dead lanes are skipped; raising (not returning zeros) means a
+        # wrongly skipped live word fails loudly instead of changing the answer
+        raise RuntimeError("chain: word skipped (rolled back)")
     out = np.frombuffer(blob, dtype="<f2" if reply.get("wire") == "f16" else "<f4").astype("<f4")
     if out.size != rows * hidden:
         raise RuntimeError(f"chain: expected {rows * hidden} values, got {out.size}")
     for st in stages:
         st.forwards_ok = getattr(st, "forwards_ok", 0) + 1
-    return __import__("torch").from_numpy(out.reshape(rows, hidden).copy())
+    return __import__("torch").from_numpy(out.reshape(rows, hidden).copy()), float(reply.get("ms", 0.0))
+
+
+def _await_any(stages, rid, timeout: float):
+    """The reply for a chain word, from the last device (normal) or from any device
+    of the chain that skipped it (cancelled). Ids are per device, so a skipping
+    device answers with the LAST device's id and its own name: it lands in its own
+    reader, and is found here."""
+    import time as _t
+
+    last = stages[-1]
+    event = last._events.get(rid)
+    deadline = _t.time() + timeout
+    while True:
+        if event is not None and event.wait(0.002):
+            return last.await_reply(rid, timeout=0.1)
+        for st in stages[:-1]:
+            key = ("skip", last.name, rid)
+            if key in getattr(st, "_pending", {}):
+                last._events.pop(rid, None)
+                return st._pending.pop(key)
+        if last._closed or _t.time() > deadline:
+            last._events.pop(rid, None)
+            raise ConnectionError(f"{last.name}: no chain reply for {rid}")
+
+
+def chain_forward(stages, session: str, start: int, x):
+    """One step through consecutive devices without coming back in between: the
+    first device gets the route, each passes its output to the next over WebRTC, the
+    last answers the host (it was told the reply id)."""
+    import time as _t
+
+    sent = _chain_send(stages, session, start, x)
+    out, _ = _chain_receive(stages, *sent)
+    if WAN["ms"]:                                    # last device -> host
+        _t.sleep(WAN["ms"] / 1000.0)
+    return out
 
 
 class HostPipeline:

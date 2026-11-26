@@ -196,7 +196,11 @@ class _StageWorker:
                 if wait > 0:
                     time.sleep(wait)
             try:
-                rid = self.stage.submit(item.get("session", self.session), item["pos"], item["x"])
+                if hasattr(self.stage, "cancel"):       # a device chain: words carry their lane
+                    rid = self.stage.submit(item.get("session", self.session), item["pos"], item["x"],
+                                            epoch=item["epoch"])
+                else:
+                    rid = self.stage.submit(item.get("session", self.session), item["pos"], item["x"])
                 self.outstanding.put((rid, item))
             except Exception as exc:  # noqa: BLE001
                 self.slots.release()
@@ -312,7 +316,19 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
     from .coordinator import StreamText, session_id
 
     pipeline = coord.pipeline
-    stages = pipeline.stages
+    stages = list(pipeline.stages)
+    from .host import CHAIN, ChainGroup, _chainable
+
+    if CHAIN["on"] and not spare:
+        # 11-25: consecutive devices become one stage reached over the device chain
+        grouped, i = [], 0
+        while i < len(stages):
+            j = i
+            while j + 1 < len(stages) and _chainable(stages[j]) and _chainable(stages[j + 1]):
+                j += 1
+            grouped.append(ChainGroup(stages[i:j + 1]) if j > i else stages[i])
+            i = j + 1
+        stages = grouped
     session = session_id()
     dsession = session + "-d"
     tokens = list(ids)
@@ -324,7 +340,9 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
     workers: list[_StageWorker] = []
     nxt = results
     for st in reversed(stages):
-        w = _StageWorker(st, session, nxt, state, depth=depth, wan_ms=wan_ms)
+        # a chain group holds a word per device in flight
+        d = depth * len(st.stages) if hasattr(st, "stages") else depth
+        w = _StageWorker(st, session, nxt, state, depth=d, wan_ms=wan_ms)
         workers.insert(0, w)
         nxt = w.in_q
     head = workers[0]
@@ -382,6 +400,11 @@ def generate_stream(coord, drafter: Drafter | None, ids: list[int], max_tokens: 
         kill(lane)
         lane.id = next(lane_ids)
         state["live"].add(lane.id)
+        # 11-25: words already inside a device chain can't be dropped by the host;
+        # tell the chain's devices (ahead of their queues) to skip the dead ones
+        for st in stages:
+            if hasattr(st, "cancel"):
+                st.cancel(session, sorted(state["live"]))
 
     def commit(tok: int) -> bool:
         tokens.append(tok)

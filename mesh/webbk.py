@@ -3602,6 +3602,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
     let engine = null;
     let scoutEngine = null;     // Scout's pool (frames tagged pool: 'scout'); may be the device's own Scout
     let helperRole = false;     // 11-25 (#180): a helper seeds slices and checks math, never carries layers
+    const liveLanes = new Map(); // session -> lanes still wanted (time warp on the chain)
 
     // --- seeding (11-25, Decision #180) -----------------------------------------
     // Devices that carry no layers keep layer pieces in storage and hand them straight
@@ -3855,6 +3856,9 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
         if (jl < 20000) {
           const h = JSON.parse(dec.decode(new Uint8Array(event.data, 8, jl)));
           if (h.op === 'rtc') { lastHeard = performance.now(); onSignal(h); return; }
+          // 11-25 time warp on the chain: the lanes still wanted for a session; words
+          // from dead lanes are skipped, not computed (ahead of the queue on purpose)
+          if (h.op === 'cancel') { lastHeard = performance.now(); liveLanes.set(h.session, new Set(h.live)); return; }
         }
       } catch (e) { /* not a signal: the handler below reports bad frames */ }
       event.arrived = performance.now();       // per-hop timing: queue wait
@@ -4083,6 +4087,15 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
           }
           return;
         }
+        if (header.op === 'forward' && header.epoch !== undefined && header.reply_id) {
+          // skip only lanes KNOWN to be dead: older than the oldest live one. A newer
+          // lane than this device has heard of is live (its notice is still on the way)
+          const live = liveLanes.get(header.session);
+          if (live && live.size && header.epoch < Math.min(...live)) {   // rolled back: skip, tell the host
+            ws.send(encodeFrame({ op: 'forward', ok: true, id: header.reply_id, skipped: true, for: header.last }, new Uint8Array(0)));
+            return;
+          }
+        }
         if (header.op === 'forward') {
           const E = header.pool === 'scout' ? scoutEngine : engine;
           say('forward #' + header.id + ' n=' + header.n + ' at ' + header.start_pos,
@@ -4145,7 +4158,8 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
               const fwd = encodeFrame({ op: 'forward', session: header.session, start_pos: header.start_pos,
                                         n: header.n, hidden: header.hidden, wire: header.wire === 'f16' ? 'f16' : 'f32',
                                         route: header.route.slice(1), reply_id: header.reply_id,
-                                        wan_ms: header.wan_ms || 0, id: 0 }, payload);
+                                        wan_ms: header.wan_ms || 0, id: 0, last: header.last,
+                                        ...(header.epoch !== undefined ? { epoch: header.epoch } : {}) }, payload);
               if (!link || link.readyState !== 'open') {
                 ws.send(encodeFrame({ op: 'forward', ok: false, id: header.reply_id, error: 'no chain link to ' + next }, new Uint8Array(0)));
                 return;
@@ -4260,6 +4274,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
           return;
         }
         if (header.op === 'reset') {
+          if (header.session) liveLanes.delete(header.session);
           const E = header.pool === 'scout' ? scoutEngine : engine;
           if (E) E.reset(header.session);
           ws.send(encodeFrame({ op: 'reset', ok: true, id: header.id }, new Uint8Array(0)));
