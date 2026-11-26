@@ -8,7 +8,7 @@
 //   fleet.add(link, name)          // a device's link (RemoteStage frames)
 //   await fleet.generate(ids, n)   // -> { ids }
 
-import { RemoteStage, PageCoordinator, localStage } from './pagehost.mjs';
+import { RemoteStage, PageCoordinator, localStage, encodeFrame } from './pagehost.mjs';
 import { planLatency, carriesLayers, minLayers, rangesFromPlan } from './planner.mjs';
 
 // Upgrades (Butch 11-26: "we dont want the crew to keep re-planning and never launching but
@@ -36,7 +36,30 @@ export class PageFleet {
     this.planning = Promise.resolve();
     this.readyWaiters = [];
     this.local = null;                 // the host's own last layers, if any
+    // heartbeat: a device page hangs up after 45 s of silence (its way of noticing a dead
+    // host), and a device that stops answering is gone (like mesh/fleet.py's heartbeat)
+    this.beat = setInterval(() => {
+      for (const d of this.devices.values()) {
+        if (!d.alive || d.busyPing) continue;
+        // a device working on something (a load, an answer) answers in order: it is alive
+        // while its frames keep coming (loads send progress every few seconds)
+        if (d.stage.waits.size > 0) {
+          if (Date.now() - d.stage.lastHeard > 60000) { this._lost(d.name, 'silent for 60 s while busy'); continue; }
+          // still send one: the page counts silence by frames ARRIVING (it would hang up
+          // after 45 s), and answers this one after its current work (reply ignored)
+          try { d.link.send(encodeFrame({ op: 'ping', id: 0 })); } catch (e) {}
+          continue;
+        }
+        d.busyPing = true;
+        d.stage.call({ op: 'ping' }, undefined, 20000)
+          .catch((e) => this._lost(d.name, `heartbeat: ${e.message || e}`))
+          .finally(() => { d.busyPing = false; });
+      }
+    }, 10000);
+    if (this.beat.unref) this.beat.unref();
   }
+
+  close() { clearInterval(this.beat); clearTimeout(this.timer); }
 
   // -- devices -------------------------------------------------------------------
   async add(link, name) {

@@ -159,8 +159,10 @@ export class RemoteStage {
   constructor(link, name = 'device') {
     this.link = link; this.name = name; this.nextId = 1; this.waits = new Map();
     link.binaryType = 'arraybuffer';
+    this.lastHeard = Date.now();
     link.onmessage = (ev) => {
       if (typeof ev.data === 'string') return;
+      this.lastHeard = Date.now();
       const { header, blob } = decodeFrame(ev.data);
       if (header.op === 'progress') return;               // a long load: still alive
       const w = this.waits.get(header.id);

@@ -40,7 +40,7 @@ for (const name of ['dev-a', 'dev-b', 'dev-c']) {
   const [hostEnd, devEnd] = linkPair(5);
   page.workerMain({ shardUrl: '/shard', wsUrl: '', connect: () => devEnd, onStatus: () => {} });
   links[name] = hostEnd;
-  fleet.add(hostEnd, name);
+  await fleet.add(hostEnd, name);   // one at a time: the simulated pages share one localStorage
 }
 async function ask(label) {
   let fail = 0;
@@ -70,9 +70,9 @@ fails += await ask('after the drop (2 devices + host layers)');
 function join(name) {
   const [hostEnd, devEnd] = linkPair(5);
   page.workerMain({ shardUrl: '/shard', wsUrl: '', connect: () => devEnd, onStatus: () => {} });
-  links[name] = hostEnd; fleet.add(hostEnd, name);
+  links[name] = hostEnd; return fleet.add(hostEnd, name);
 }
-join('dev-fast');
+await join('dev-fast');
 for (let i = 0; i < 120 && !events.some((e) => e.event === 'upgraded'); i++) await fleet.generate(ids, 4).then(() => new Promise((r) => setTimeout(r, 200)));
 const up = events.find((e) => e.event === 'upgraded');
 console.log(up ? `fast device used: ${JSON.stringify(fleet.current.layers)}` : 'NO UPGRADE');
@@ -80,10 +80,11 @@ if (!up) fails++;
 fails += await ask('after the upgrade');
 // a barely better device joins: no change (no re-planning churn)
 const before = JSON.stringify(fleet.current.layers);
-join('dev-meh');
+await join('dev-meh');
 await new Promise((r) => setTimeout(r, 6000));
 const churn = JSON.stringify(fleet.current.layers) !== before || events.filter((e) => e.event === 'upgraded').length > 1;
 console.log(churn ? 'CHURN: re-planned for a small gain' : 'barely-better device: no re-plan (kept the chain)');
 if (churn) fails++;
 console.log(fails ? `${fails} FAILED` : 'PAGE FLEET: ALL PASS');
+fleet.close();
 process.exit(fails ? 1 : 0);
