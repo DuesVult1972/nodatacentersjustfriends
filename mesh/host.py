@@ -54,6 +54,36 @@ def code_version() -> str:
     return hashlib.sha1((SHADER + ENGINE_JS + APP_PAGE + salt).encode()).hexdigest()[:12]
 
 
+_hub_cache: dict = {}
+_hub_lock = threading.Lock()
+
+
+def hub_recipe(state, route: str) -> bytes | None:
+    """/hub/<model>.q4/<layer>.json for the crew model, or None (no public copy)."""
+    from urllib.parse import unquote
+
+    from . import hubrecipe
+
+    parts = route.split("/")
+    if len(parts) != 4 or not parts[3].endswith(".json"):
+        return None
+    model, layer = unquote(parts[2]), parts[3][:-5]
+    path = Path(state.model_path)
+    if state.bits != 4 or model != path.name + ".q4" or not layer.isdigit():
+        return None
+    key = (model, int(layer))
+    with _hub_lock:
+        if key not in _hub_cache:
+            try:
+                if "heads" not in _hub_cache:
+                    _hub_cache["heads"] = hubrecipe._headers(path)
+                r = hubrecipe.layer_recipe(path, int(layer), _hub_cache["heads"])
+                _hub_cache[key] = json.dumps(r, separators=(",", ":")).encode()
+            except (hubrecipe.Unsupported, KeyError, IndexError, OSError):
+                _hub_cache[key] = None
+        return _hub_cache[key]
+
+
 def make_handler(state: HostState):
     from . import friends
     from .webbk import ENGINE_JS, SHADER
@@ -204,6 +234,14 @@ document.getElementById('go').onclick=async()=>{
                 body = ("window.SHADER_SRC = " + json.dumps(SHADER) + ";\n"
                         + f"const CODE_VERSION = {json.dumps(code_version())};\n" + ENGINE_JS)
                 self._send(200, body.encode(), "text/javascript; charset=utf-8")
+                return
+            if route.startswith("/hub/"):
+                # 11-26: how a device builds a layer from Hugging Face's copy (mesh/hubrecipe.py)
+                body = hub_recipe(state, route)
+                if body is None:
+                    self._send(404, b'{"error":"no public copy for this layer"}', "application/json")
+                else:
+                    self._send(200, body, "application/json")
                 return
             if route == "/shard":
                 from urllib.parse import parse_qs, urlparse

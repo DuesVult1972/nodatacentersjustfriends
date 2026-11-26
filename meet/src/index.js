@@ -28,7 +28,7 @@ const DEFAULTS = {
 
 // the page's own code files are plain client code (no secrets, no compute) and load without
 // the invite: some iPhones' Safari does not send the cookie on module imports (11-22)
-const OPEN = ['/static/', '/favicon.ico', '/shader.js', '/scout/tokenizer.js', '/healthz'];
+const OPEN = ['/static/', '/hub/', '/favicon.ico', '/shader.js', '/scout/tokenizer.js', '/healthz'];
 
 // model files the page needs, passed through to FILES_ORIGIN (Butch's host today; any file
 // store later). Only these: the host's other routes (jobs, admin) are never reachable here.

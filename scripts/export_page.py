@@ -107,6 +107,11 @@ def main() -> None:
     for m in MODULES:
         shutil.copy(STATIC / m, OUT / "static" / m)
     shutil.copytree(STATIC / "fox", OUT / "static" / "fox")
+    # 11-26: recipes for building layers from Hugging Face's copy (mesh/hubrecipe.py)
+    from mesh import hubrecipe
+    for name in hubrecipe.HUB_REPOS:
+        if (ROOT / "models" / name).exists():
+            hubrecipe.write_recipes(ROOT / "models" / name, OUT / "hub")
     toml = ROOT / "meet" / "wrangler.toml"
     t = toml.read_text()
     t = re.sub(r'^CODE_VERSION = "[^"]*"', f'CODE_VERSION = "{code}"', t, flags=re.M)

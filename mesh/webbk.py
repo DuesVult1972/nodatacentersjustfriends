@@ -910,6 +910,56 @@ async function loadLayers(shardUrl, opts = {}) {
   return { manifest: merged };
 }
 
+// 11-26 (Butch: "yes build it, check first"): layers straight from Hugging Face. The
+// model's public int4 files are byte for byte our layout (weights copied, bf16 scales and
+// norms widened to f32), so a slice built from them has the host's SHA-256 exactly. A
+// recipe per layer (/hub/<model>/<layer>.json, from mesh/hubrecipe.py) says which byte
+// ranges to fetch and how to lay them out. The host's upload stops being the limit; any
+// trouble (no recipe, blocked, checksum) falls back to the host.
+const HUB_BASE = 'https://huggingface.co';
+export async function hubStream(manifest, opts = {}) {
+  if (opts.noHub) return null;
+  try { if (localStorage.getItem('qm_nohub')) return null; } catch (e) {}
+  const recipes = [];
+  for (let L = manifest.start; L < manifest.end; L++) {
+    const r = await fetch(`/hub/${encodeURIComponent(manifest.model)}/${L}.json`, opts.signal ? { signal: opts.signal } : undefined);
+    if (!r.ok) return null;
+    recipes.push(await r.json());
+  }
+  const sig = opts.signal;
+  let i = 0;
+  return new ReadableStream({
+    async pull(ctrl) {
+      if (i >= recipes.length) { ctrl.close(); return; }
+      const rec = recipes[i++];
+      const src = new Uint8Array(rec.download_bytes);
+      let pos = 0;
+      for (const [fi, a, b] of rec.ranges) {
+        const url = `${HUB_BASE}/${rec.repo}/resolve/${rec.rev}/${rec.files[fi]}`;
+        // no referrer: Hugging Face refuses downloads that name a workers.dev page (11-26)
+        const resp = await fetch(url, { headers: { Range: `bytes=${a}-${b - 1}` }, referrerPolicy: 'no-referrer', signal: sig });
+        if (resp.status !== 206) throw new Error('Hugging Face: HTTP ' + resp.status);
+        const rd = resp.body.getReader();
+        for (;;) {
+          const { done, value } = await rd.read();
+          if (done) break;
+          if (pos + value.byteLength > src.byteLength) throw new Error('Hugging Face sent more than asked');
+          src.set(value, pos); pos += value.byteLength;
+        }
+      }
+      if (pos !== rec.download_bytes) throw new Error('Hugging Face download short: ' + pos + ' of ' + rec.download_bytes);
+      for (const [op, off, n, rep] of rec.ops) {
+        if (op === 0) { ctrl.enqueue(src.slice(off, off + n)); continue; }
+        const dv = new DataView(src.buffer, off, n * 2);
+        const out = new Uint32Array(n * rep);
+        let j = 0;
+        for (let k = 0; k < n; k++) { const v = dv.getUint16(2 * k, true) << 16; for (let r = 0; r < rep; r++) out[j++] = v; }
+        ctrl.enqueue(new Uint8Array(out.buffer));
+      }
+    },
+  });
+}
+
 // Download (or take from this device's saved copy) one slice and check it
 // against the manifest's SHA-256. Shared by the GPU and CPU engines.
 // Incremental SHA-256 in plain JS. WebCrypto can only hash a whole buffer and
@@ -1089,10 +1139,16 @@ async function loadSlice(shardUrl, opts = {}) {
       if (got) { body = got.stream; source = 'seed:' + got.name; }
     } catch (e) { body = null; }
   }
+  if (!body) {
+    try {
+      const hub = await hubStream(manifest, opts);
+      if (hub) { body = hub; source = 'hub'; say('downloading layers from Hugging Face', 'muted'); }
+    } catch (e) { body = null; }
+  }
   const fromHost = async (why) => {
-    say(`a helper's copy failed (${why}); downloading from the host`, 'muted');
-    reportDiag(`seed copy failed (${source}): ${why}; from the host instead`);
-    return loadSlice(shardUrl, { ...opts, manifest, fromSeeds: null });
+    say(`the ${source === 'hub' ? 'Hugging Face' : "helper's"} copy failed (${why}); downloading from the host`, 'muted');
+    reportDiag(`${source} copy failed: ${why}; from the host instead`);
+    return loadSlice(shardUrl, { ...opts, manifest, fromSeeds: null, noHub: true });
   };
   if (!body) {
     const resp = await fetch(shardUrl, opts.signal ? { signal: opts.signal } : undefined);
@@ -1169,7 +1225,7 @@ async function loadSlice(shardUrl, opts = {}) {
     throw new Error('downloaded layers failed the checksum');
   }
   if (opts.onPiece) opts.onPiece(source, total);
-  reportDiag(`layers: downloaded ${(total / 1e6).toFixed(0)} MB + checksum in ${(performance.now() - tLoad).toFixed(0)} ms`);
+  reportDiag(`layers: downloaded ${(total / 1e6).toFixed(0)} MB from ${source} + checksum in ${(performance.now() - tLoad).toFixed(0)} ms`);
   const saved = saving ? await settled(saving, 20000) : false;
   if (saved) { markUsed(cacheKey); say('layers saved on this device for next time', 'ok'); }
   else if (saving) { reportDiag('layers not saved on this device (save failed or hung); continuing'); }
