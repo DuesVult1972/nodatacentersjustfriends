@@ -25,7 +25,11 @@ case "$1" in
     # is the host; this one waits as a standby instead of splitting the devices
     if [ -f "$RUN/tunnel.yml" ] && [ "${NODATACENTERSJUSTFRIENDS_FORCE:-0}" != 1 ]; then
       TUN=$(awk '/^tunnel:/{print $2; exit}' "$RUN/tunnel.yml")
-      LIVE=$(PYTHONPATH=. ./.venv/bin/python -c "from mesh.hostswitch import cloudflare_connected as c; print(c('$TUN'))" 2>/dev/null)
+      # a connector this machine just stopped can stay listed for a few seconds: look for 30 s
+      for i in 1 2 3 4 5 6; do
+        LIVE=$(PYTHONPATH=. ./.venv/bin/python -c "from mesh.hostswitch import cloudflare_connected as c; print(c('$TUN'))" 2>/dev/null)
+        [ "$LIVE" = "True" ] || break; sleep 5
+      done
       if [ "$LIVE" = "True" ]; then echo "Another machine is the host right now (the tunnel has a live connector)."; echo "Run: bash scripts/host.sh standby"; exit 1; fi
       [ "$LIVE" = "None" ] && echo "(couldn't check the tunnel for another host; starting anyway)"
     fi
