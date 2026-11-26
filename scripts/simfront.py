@@ -30,7 +30,7 @@ async def pipe(r, w):
 
 async def serve(cr, cw):
     try:
-        port = int(open(CONTROL).read().strip())
+        port = int(open(CONTROL).read().split()[0])   # 'port pid'
         hr, hw = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), 5)
     except (OSError, ValueError, asyncio.TimeoutError):
         cw.close()

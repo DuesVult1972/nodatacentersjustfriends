@@ -723,7 +723,7 @@ def start_b(d: Path) -> int:
             break
         except OSError:
             time.sleep(0.3)
-    (d / "front").write_text(str(PORT_B))
+    (d / "front").write_text(f"{PORT_B} {proc.pid}")
     return 0
 
 
@@ -735,12 +735,12 @@ class SwitchRun(Run):
             (self.dir / m / "run").mkdir(parents=True, exist_ok=True)
         (self.dir / "A" / "run" / "invite_token").write_text("nodatacentersjustfriends")
         (self.dir / "b.json").write_text(json.dumps({"workers": workers, "mac_max": mac_max, "env": b_env or {}}))
-        (self.dir / "front").write_text(str(PORT_A))
         self.front = subprocess.Popen([sys.executable, "scripts/simfront.py", str(PORT), str(self.dir / "front")],
                                       cwd=ROOT, stdout=open(self.dir / "front.log", "w"), stderr=subprocess.STDOUT)
         self.log_a = self.dir / "A" / f"host-{int(time.time())}.log"
         self.a = subprocess.Popen(_host_args(PORT_A, workers, mac_max), cwd=ROOT, env=_machine_env(self.dir / "A"),
                                   stdout=open(self.log_a, "w"), stderr=subprocess.STDOUT)
+        (self.dir / "front").write_text(f"{PORT_A} {self.a.pid}")
         self.host, self.log_path = self.a, self.log_a
         self.b = None
         self.standby = None
@@ -788,6 +788,8 @@ class SwitchRun(Run):
         self.host, self.log_path = self.a, self.log_a
 
     def stop(self) -> None:
+        if self.b is None and (self.dir / "b.pid").exists():      # started but never used
+            self.b = _Pid(int((self.dir / "b.pid").read_text().split()[0]))
         for p in (self.standby, self.a, self.b):
             if p is None:
                 continue
@@ -835,8 +837,12 @@ def s_planned_handoff(ref):
         r.check_answers(ref)
         served = sum(1 for e in r.events() if e.get("event") == "shard_served")
         assert served == 0, f"devices downloaded {served} pieces from the new host (should keep theirs)"
-        if limits_a is not None:
-            assert (r.dir / "B" / "limits.json").read_text() == limits_a, "learned limits did not move"
+        if limits_a is not None:            # everything A learned is on B (B keeps learning after)
+            a, b = json.loads(limits_a), json.loads((r.dir / "B" / "limits.json").read_text())
+            for dev, per in a.items():
+                for model, rec in per.items():
+                    if isinstance(rec, dict) and "best" in rec:
+                        assert b.get(dev, {}).get(model, {}).get("best") == rec["best"], f"limit for {dev} lost"
         print(f"    answers back {time.time() - t0:.0f} s after the handoff began; 0 pieces re-downloaded", flush=True)
     finally:
         r.stop()

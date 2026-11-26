@@ -84,7 +84,7 @@ def main(argv=None) -> int:
 
 
 def _standby(args) -> int:
-    import socket
+    import os
     import subprocess
 
     from . import hostswitch as hs
@@ -96,17 +96,20 @@ def _standby(args) -> int:
         connected = lambda: hs.cloudflare_connected(args.tunnel)          # noqa: E731
     elif args.front:
         def connected():
-            # the stand-in tunnel serves whatever port the file names; a live
-            # connector = that port still accepts connections (a frozen host does)
+            # the stand-in tunnel's file says "port pid": the connector lives as long as
+            # that host's launcher does (like cloudflared beside go_online.sh: a frozen
+            # host keeps its connector, a dead one takes it down)
             try:
-                port = int(open(args.front).read().strip())
-            except (OSError, ValueError):
+                pid = int(open(args.front).read().split()[1])
+            except (OSError, ValueError, IndexError):
                 return None
             try:
-                socket.create_connection(("127.0.0.1", port), timeout=2).close()
+                os.kill(pid, 0)
                 return True
-            except OSError:
+            except ProcessLookupError:
                 return False
+            except OSError:
+                return True
     else:
         raise SystemExit("standby needs --tunnel (real) or --front (simulator)")
     print(json.dumps({"event": "standby_watching", "url": args.url}), flush=True)
