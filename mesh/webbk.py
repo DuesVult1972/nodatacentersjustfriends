@@ -3574,7 +3574,7 @@ function toHalf(v) {
   return sign | ((e << 10) + ((m + 0x1000) >>> 13));
 }
 
-export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine }) {
+export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, connect }) {
   const say = onStatus || (() => {});
   const enc = new TextEncoder();
   const dec = new TextDecoder();
@@ -3600,7 +3600,9 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine })
   }
 
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl);
+    // 11-26 (#184): the link to the host is anything WebSocket-shaped: the Python host's
+    // WebSocket, or a WebRTC channel to a page host found through the meeting point
+    const ws = connect ? connect() : new WebSocket(wsUrl);
     ws.binaryType = 'arraybuffer';
     let engine = null;
     let scoutEngine = null;     // Scout's pool (frames tagged pool: 'scout'); may be the device's own Scout

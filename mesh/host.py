@@ -85,6 +85,10 @@ def make_handler(state: HostState):
                 return
             if friends.handle_get(self, state, route):
                 return
+            if route in ("/host/edges", "/host/edges/meta", "/host/tokenizer.json", "/pagehost.mjs"):
+                # 11-26 (#184): what a device needs to take the host role
+                self._host_files(route)
+                return
             if route == "/host/records":                  # 11-26: a standby host's copy
                 from .hostswitch import records_reply
                 records_reply(self, state)
@@ -283,6 +287,29 @@ document.getElementById('go').onclick=async()=>{
             finally:
                 public.ws_closed(self)
             self.close_connection = True
+
+        def _host_files(self, route: str) -> None:
+            from .hostedges import edges
+            if route == "/pagehost.mjs":
+                body = (Path(__file__).parent / "static" / "pagehost.mjs").read_bytes()
+                self._send(200, body, "text/javascript; charset=utf-8")
+                return
+            if route == "/host/tokenizer.json":
+                from .scout_local import tokenizer_bytes
+                self._send(200, tokenizer_bytes(state.model_path), "application/json")
+                return
+            meta, blob = edges(state.model_path)
+            if route == "/host/edges/meta":
+                self._send(200, json.dumps(meta).encode(), "application/json")
+                return
+            size = blob.stat().st_size
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            with open(blob, "rb") as f:
+                while chunk := f.read(1 << 20):
+                    self.wfile.write(chunk)
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib API
             if not public.gate(self, state, "POST"):
