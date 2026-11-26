@@ -113,8 +113,15 @@ class DeviceLimits:
             return 0                               # failed the math check: no layers for a day
         with self._lock:
             own = dict(self.data.get(dev, {}).get(model, {}))
-            kind = kind or self.data.get(dev, {}).get("_kind")
+            # 11-26: siblings only of the SAME model of device ("desktop|mac|Mac · Apple M3"),
+            # never a generic bucket: "desktop" lumped a 20 GB RTX PC with an 8 GB M3 and
+            # offered every desktop the 28 layers one of them once loaded
+            # (a sibling's CRASH may still lower a generic group: that direction is safe)
+            precise = self.data.get(dev, {}).get("_kind")
+            kind = kind or precise
             same = dict(self.data.get(f"kind:{kind}", {}).get(model, {})) if kind else {}
+            exact = precise if precise and "|" in precise else (kind if kind and "|" in kind else None)
+            same_ok = dict(self.data.get(f"kind:{exact}", {}).get(model, {})) if exact else {}
         mine = self._rule(own)
         if mine is not None:
             # a precise report proved everything below the crash, even past the
@@ -129,7 +136,7 @@ class DeviceLimits:
         # big slices. A crash at the new size sends it back to one below the layer
         # that killed it (rule above), for a day; then it climbs again.
         ok = own.get("ok_layers", 0)
-        sibling_ok = same.get("ok_layers", 0) if use_kind else 0
+        sibling_ok = same_ok.get("ok_layers", 0) if use_kind else 0
         best = max(ok, sibling_ok)
         if best >= layers and ok >= best and own.get("clean", 0) >= 2:
             return best + max(1, best // 8)

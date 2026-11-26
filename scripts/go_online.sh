@@ -39,7 +39,7 @@ BIND=127.0.0.1; TLS=""; ORIGIN=http
 EXTRA=""; [ -n "${NODATACENTERSJUSTFRIENDS_MAC_MAX_LAYERS:-}" ] && EXTRA="--mac-max-layers $NODATACENTERSJUSTFRIENDS_MAC_MAX_LAYERS"
 [ -f "$RUN/host.log" ] && mv -f "$RUN/host.log" "$RUN/host.prev.log"   # keep the last run for diagnosis
 NODATACENTERSJUSTFRIENDS_PUBLIC=1 NODATACENTERSJUSTFRIENDS_UPLOAD_MBPS="${NODATACENTERSJUSTFRIENDS_UPLOAD_MBPS:-16}" PYTHONPATH=. ./.venv/bin/python -u -m mesh.cli host \
-  --model "$CREW" --host $BIND --port 8800 --token "$TOKEN" --workers 1 --plan auto --light "$SCOUT" --bits 4 --mac-int8 \
+  --model "$CREW" --host $BIND --port 8800 --token "$TOKEN" --workers 1 --plan "${NODATACENTERSJUSTFRIENDS_PLAN:-auto}" --settle "${NODATACENTERSJUSTFRIENDS_SETTLE:-3}" --light "$SCOUT" --bits 4 --mac-int8 \
   $TLS $EXTRA > "$RUN/host.log" 2>&1 & H=$!
 CONF="$RUN/tunnel.yml"
 if [ -f "$CONF" ]; then
