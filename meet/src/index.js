@@ -75,7 +75,7 @@ export default {
     const good = !!tok && same(tok, norm(env.INVITE || ''));
     if (!open && !good) {
       if (req.headers.get('Upgrade') === 'websocket') return new Response('you need an invite', { status: 401 });
-      if (path === '/' || path === '/worker') return env.ASSETS.fetch(new Request(new URL('/invite.html', url), req));
+      if (path === '/' || path === '/worker') return env.ASSETS.fetch(new Request(new URL('/invite', url), req));
       return Response.json({ error: 'you need an invite link' }, { status: 401 });
     }
     if (path === '/meet') {
