@@ -3504,6 +3504,9 @@ export function startWorkerPage({ say, reload, onState, getLocalEngine }) {
       } catch (e) {}
       if (have.length) q.set('have', have.join(','));
       if (crashed) { q.set('crashed', crashed); crashed = ''; }
+      // 11-26: which code this page runs. A host on other code tells it to reload, and
+      // device-to-device links (seeding, the chain) only join pages on the same code.
+      if (typeof CODE_VERSION !== 'undefined') q.set('code', CODE_VERSION);
       const wsUrl = `${scheme}://${location.host}/ws?${q}`;
       say('connecting as ' + name + (have.length ? ' (saved: ' + have.join(', ') + ')' : ''), 'muted');
       workerMain({ shardUrl: '/shard', wsUrl, onStatus: say, getLocalEngine })

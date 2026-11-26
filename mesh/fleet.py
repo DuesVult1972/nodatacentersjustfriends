@@ -546,6 +546,18 @@ class Fleet:
         crashed = first("crashed")[:80]
         if crashed:
             self._note_crash(dev, crashed)
+        code = first("code")[:40]
+        from .host import code_version
+        if code and code != code_version():
+            # 11-26 (mixed versions): a page on other code (an old tab, or a host that just
+            # switched) never joins; it reloads and comes back on this host's code
+            log("worker_old_code", name=base, dev=dev, page=code, host=code_version())
+            try:
+                from .protocol import send_frame
+                send_frame(sock, {"op": "reload", "why": "the host runs other code"})
+            except Exception:  # noqa: BLE001 - it reloads by itself when the socket closes anyway
+                pass
+            return
         with self.cond:
             name = None
             for old_name, old in list(self.peers.items()):
@@ -564,6 +576,7 @@ class Fleet:
                     name, n = f"{base} #{n}", n + 1
             peer = self.Peer(name, Connection(sock, f"ws:{name}"), dev, have,
                              first("ua")[:60])
+            peer.code = code
             peer.on_lost = self._on_lost
             peer.on_signal = self._relay           # WebRTC offers/answers (seeding)
             self.peers[name] = peer
@@ -1163,6 +1176,8 @@ class Fleet:
         Only names the host knows; nothing else goes through."""
         target = self.peers.get(str(header.get("to", ""))[:40])
         if target is None or target is src or header.get("kind") not in ("offer", "answer"):
+            return
+        if getattr(src, "code", "") != getattr(target, "code", ""):     # mixed versions never link
             return
         sdp = str(header.get("sdp", ""))
         if len(sdp) > 20000:
