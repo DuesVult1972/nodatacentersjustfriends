@@ -1,0 +1,304 @@
+// The meeting point (Decision #184): the one always-reachable place devices find each
+// other. Runs on Cloudflare's edge: a Worker (page + invite gate) and ONE Durable Object
+// (single copy, single writer) that passes WebRTC offers between devices, keeps the host's
+// small records, and holds the HOST LEASE: exactly one device hosts at a time.
+//
+// It does no AI work and never sees prompts or answers. Device-to-device traffic goes over
+// WebRTC; the relay channel here is only the fallback for devices that can't link directly
+// (and for the Python host during the move to the page host).
+//
+// Wire (JSON text frames on /meet):
+//   device -> meet  caps{caps} · candidate{score} · renew{epoch} · release{epoch}
+//                   rtc{to,...} · records_get · records_put{epoch,data}
+//   meet -> device  welcome{dev,host,code,peers?} · host{dev,epoch} · renewed{epoch,ttl_ms}
+//                   not_host{epoch} · handover{to} · rtc{from,...} · records{data}
+//                   peer{dev,caps,code,state} (to the host only) · reload{why}
+// Binary frames are relayed: [u8 n][n bytes target dev][payload] -> target gets
+//   [u8 n][n bytes sender dev][payload].
+
+// timings (env overrides them for the simulator/tests)
+const DEFAULTS = {
+  TTL_MS: 15000,               // a lease not renewed for this long is free
+  GATHER_MS: 4000,             // first election: wait this long for candidates to speak up
+  MARGIN: 0.25,                // a challenger must beat the host by 25%...
+  HOLD_MS: 180000,             // ...for 3 minutes before the lease moves (no flapping)
+  DRAIN_MS: 120000,            // a host asked to hand over gets this long to release
+  TICK_MS: 2000,
+};
+
+const OPEN = ['/static/fox/', '/favicon.ico', '/shader.js', '/scout/tokenizer.js', '/static/marked.js', '/healthz'];
+
+function token(req, url) {
+  const q = url.searchParams.get('token');
+  if (q) return norm(q);
+  const h = req.headers.get('X-NDC-Token');
+  if (h) return norm(h);
+  const m = /(?:^|;\s*)ndc_token=([^;]+)/.exec(req.headers.get('Cookie') || '');
+  return m ? norm(decodeURIComponent(m[1])) : '';
+}
+const norm = (t) => String(t).trim().toLowerCase().replace(/[\s_]+/g, '-');
+
+function same(a, b) {               // constant-time compare
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    if (path === '/healthz') return new Response('ok');
+    const open = OPEN.some((p) => path.startsWith(p));
+    const tok = token(req, url);
+    const good = !!tok && same(tok, norm(env.INVITE || ''));
+    if (!open && !good) {
+      if (req.headers.get('Upgrade') === 'websocket') return new Response('you need an invite', { status: 401 });
+      if (path === '/' || path === '/worker') return env.ASSETS.fetch(new Request(new URL('/invite.html', url), req));
+      return Response.json({ error: 'you need an invite link' }, { status: 401 });
+    }
+    if (path === '/meet') {
+      if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
+      const id = env.MEET.idFromName('net');
+      return env.MEET.get(id).fetch(req);
+    }
+    const res = await env.ASSETS.fetch(req);
+    if (good && url.searchParams.get('token')) {      // remember the invite on this browser
+      const r = new Response(res.body, res);
+      r.headers.append('Set-Cookie', `ndc_token=${encodeURIComponent(tok)}; Path=/; Max-Age=31536000; Secure; SameSite=Lax`);
+      return r;
+    }
+    return res;
+  },
+};
+
+export class Meet {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.cfg = Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, Number(env[k] ?? v)]));
+    this.lease = null;          // {holder, epoch, expires, since, handover:{to, by}}
+    // kept in storage, not memory: the object may sleep between ticks (hibernation)
+    this.ready = ctx.blockConcurrencyWhile(async () => {
+      this.lease = (await ctx.storage.get('lease')) || null;
+      this.epoch = (await ctx.storage.get('epoch')) || 0;
+      this.firstCandidateAt = (await ctx.storage.get('firstCandidateAt')) || 0;
+      this.challenger = (await ctx.storage.get('challenger')) || null;
+    });
+  }
+
+  // -- connections -----------------------------------------------------------
+  async fetch(req) {
+    await this.ready;
+    const url = new URL(req.url);
+    const dev = (url.searchParams.get('dev') || '').slice(0, 40);
+    if (!/^[A-Za-z0-9_-]{4,40}$/.test(dev)) return new Response('bad device id', { status: 400 });
+    const code = (url.searchParams.get('code') || '').slice(0, 40);
+    const ownerKey = url.searchParams.get('owner') || '';
+    const owner = !!ownerKey && !!this.env.OWNER_KEY && same(ownerKey, this.env.OWNER_KEY);
+    for (const old of this.ctx.getWebSockets(dev)) {    // same device again: the new tab wins
+      try { old.close(4000, 'replaced by a newer connection'); } catch (e) {}
+    }
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server, [dev]);
+    server.serializeAttachment({ dev, code, owner, caps: null, score: 0, scoreAt: 0, joined: Date.now(),
+                                 name: (url.searchParams.get('name') || '').slice(0, 40) });
+    const deployed = this.env.CODE_VERSION || '';
+    if (deployed && code && code !== deployed) {
+      server.send(JSON.stringify({ op: 'reload', why: 'the site has newer code' }));
+    }
+    server.send(JSON.stringify({ op: 'welcome', dev, code: deployed, host: this.hostInfo() }));
+    this.toHost({ op: 'peer', dev, code, owner, state: 'joined', name: server.deserializeAttachment().name });
+    await this.tickSoon();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, msg) {
+    await this.ready;
+    const me = ws.deserializeAttachment();
+    if (typeof msg !== 'string') return this.relay(ws, me, msg);
+    let m;
+    try { m = JSON.parse(msg); } catch (e) { return; }
+    const now = Date.now();
+    switch (m.op) {
+      case 'caps':
+        me.caps = m.caps && typeof m.caps === 'object' ? m.caps : null;
+        ws.serializeAttachment(me);
+        this.toHost({ op: 'peer', dev: me.dev, code: me.code, owner: me.owner, caps: me.caps, state: 'caps', name: me.name });
+        return;
+      case 'candidate': {
+        const s = Math.max(0, Math.min(1e6, Number(m.score) || 0));
+        if (s > 0 && !me.score) me.scoreAt = now;
+        me.score = s;
+        ws.serializeAttachment(me);
+        if (s > 0 && !this.firstCandidateAt) {
+          this.firstCandidateAt = now;
+          await this.ctx.storage.put('firstCandidateAt', now);
+        }
+        return this.tickSoon();
+      }
+      case 'renew': {
+        const L = this.lease;
+        if (L && L.holder === me.dev && m.epoch === L.epoch) {
+          L.expires = now + this.cfg.TTL_MS;
+          await this.ctx.storage.put('lease', L);
+          ws.send(JSON.stringify({ op: 'renewed', epoch: L.epoch, ttl_ms: this.cfg.TTL_MS }));
+        } else {
+          ws.send(JSON.stringify({ op: 'not_host', epoch: L ? L.epoch : 0, host: this.hostInfo() }));
+        }
+        return;
+      }
+      case 'release': {
+        const L = this.lease;
+        if (L && L.holder === me.dev && m.epoch === L.epoch) {
+          me.score = 0;                       // it stepped down: not picked again right away
+          ws.serializeAttachment(me);
+          await this.grant(this.best(me.dev, L.handover && L.handover.to), 'handed over');
+        }
+        return;
+      }
+      case 'rtc': {
+        const to = String(m.to || '').slice(0, 40);
+        const sdp = typeof m.sdp === 'string' ? m.sdp : '';
+        if (!to || sdp.length > 20000) return;
+        const out = { ...m, op: 'rtc', from: me.dev };
+        delete out.to;
+        for (const t of this.ctx.getWebSockets(to)) t.send(JSON.stringify(out));
+        return;
+      }
+      case 'records_get':
+        ws.send(JSON.stringify({ op: 'records', data: (await this.ctx.storage.get('records')) || {} }));
+        return;
+      case 'records_put': {
+        const L = this.lease;                 // only the current host writes (fenced by epoch)
+        if (!L || L.holder !== me.dev || m.epoch !== L.epoch) {
+          ws.send(JSON.stringify({ op: 'not_host', epoch: L ? L.epoch : 0, host: this.hostInfo() }));
+          return;
+        }
+        const data = m.data && typeof m.data === 'object' ? m.data : {};
+        if (JSON.stringify(data).length > 1_500_000) return;
+        await this.ctx.storage.put('records', data);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  async webSocketClose(ws) {
+    await this.ready;
+    const me = ws.deserializeAttachment();
+    this.toHost({ op: 'peer', dev: me.dev, state: 'left' });
+    await this.tickSoon();
+  }
+
+  async webSocketError(ws) { return this.webSocketClose(ws); }
+
+  relay(ws, me, buf) {
+    const b = new Uint8Array(buf);
+    if (b.length < 2) return;
+    const n = b[0];
+    if (n === 0 || 1 + n > b.length) return;
+    const to = new TextDecoder().decode(b.subarray(1, 1 + n));
+    const from = new TextEncoder().encode(me.dev);
+    const out = new Uint8Array(1 + from.length + b.length - 1 - n);
+    out[0] = from.length;
+    out.set(from, 1);
+    out.set(b.subarray(1 + n), 1 + from.length);
+    for (const t of this.ctx.getWebSockets(to)) t.send(out);
+  }
+
+  // -- the lease ---------------------------------------------------------------
+  hostInfo() {
+    const L = this.lease;
+    return L && L.expires > Date.now() ? { dev: L.holder, epoch: L.epoch } : null;
+  }
+
+  peers() {
+    return this.ctx.getWebSockets().map((w) => w.deserializeAttachment());
+  }
+
+  effective(p) {
+    return p.score * (p.owner ? Number(this.env.OWNER_BONUS || 2) : 1);
+  }
+
+  best(exclude, prefer) {
+    const cands = this.peers().filter((p) => p.score > 0 && p.dev !== exclude);
+    if (prefer) {
+      const p = cands.find((c) => c.dev === prefer);
+      if (p) return p;
+    }
+    cands.sort((a, b) => this.effective(b) - this.effective(a) || a.joined - b.joined);
+    return cands[0] || null;
+  }
+
+  async grant(p, why) {
+    this.epoch += 1;
+    await this.ctx.storage.put('epoch', this.epoch);
+    const now = Date.now();
+    this.lease = p ? { holder: p.dev, epoch: this.epoch, expires: now + this.cfg.TTL_MS, since: now, why } : null;
+    await this.ctx.storage.put('lease', this.lease);
+    this.challenger = null;
+    await this.ctx.storage.put('challenger', null);
+    const msg = JSON.stringify({ op: 'host', dev: p ? p.dev : null, epoch: this.epoch, why });
+    for (const w of this.ctx.getWebSockets()) w.send(msg);
+    if (p) {                               // the new host gets the device list
+      for (const q of this.peers()) {
+        if (q.dev !== p.dev) this.toHost({ op: 'peer', dev: q.dev, code: q.code, owner: q.owner, caps: q.caps, state: 'joined', name: q.name });
+      }
+    }
+  }
+
+  toHost(m) {
+    const L = this.lease;
+    if (!L || L.expires <= Date.now()) return;
+    const s = JSON.stringify(m);
+    for (const w of this.ctx.getWebSockets(L.holder)) w.send(s);
+  }
+
+  async tickSoon() {
+    const at = await this.ctx.storage.getAlarm();
+    if (!at || at > Date.now() + this.cfg.TICK_MS) await this.ctx.storage.setAlarm(Date.now() + 200);
+  }
+
+  async alarm() {
+    await this.ready;
+    const now = Date.now();
+    const L = this.lease;
+    const holderHere = L && this.ctx.getWebSockets(L.holder).length > 0;
+    const live = L && L.expires > now && holderHere;
+    if (!live) {
+      const gathering = !L && this.firstCandidateAt && now - this.firstCandidateAt < this.cfg.GATHER_MS;
+      const pick = this.best(null);
+      if (pick && !gathering) await this.grant(pick, L ? (holderHere ? 'lease expired' : 'host left') : 'first host');
+      else if (L && !pick && (L.holder !== null)) await this.grant(null, 'no capable device');
+    } else {
+      // switching with conditions: a clearly better candidate for HOLD_MS -> ask the host
+      // to hand over (it drains and releases); past DRAIN_MS the lease moves anyway
+      const holder = this.peers().find((p) => p.dev === L.holder);
+      const top = this.best(L.holder);
+      const hs = holder ? this.effective(holder) : 0;
+      if (top && this.effective(top) > hs * (1 + this.cfg.MARGIN)) {
+        if (!this.challenger || this.challenger.dev !== top.dev) {
+          this.challenger = { dev: top.dev, since: now };
+          await this.ctx.storage.put('challenger', this.challenger);
+        }
+        if (now - this.challenger.since >= this.cfg.HOLD_MS) {
+          if (!L.handover) {
+            L.handover = { to: top.dev, by: now + this.cfg.DRAIN_MS };
+            await this.ctx.storage.put('lease', L);
+            this.toHost({ op: 'handover', to: top.dev, drain_ms: this.cfg.DRAIN_MS });
+          } else if (now >= L.handover.by) {
+            await this.grant(top, 'better host (handover timed out)');
+          }
+        }
+      } else if (this.challenger) {
+        this.challenger = null;
+        await this.ctx.storage.put('challenger', null);
+      }
+    }
+    if (this.ctx.getWebSockets().length) await this.ctx.storage.setAlarm(Date.now() + this.cfg.TICK_MS);
+  }
+}

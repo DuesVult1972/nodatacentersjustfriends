@@ -1,0 +1,22 @@
+# The meeting point (Decision #184). Local: npm run dev. Deploy only with Butch's go.
+name = "ndcjf-meet"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+
+[assets]
+directory = "./public"          # the page, written by scripts/export_page.py
+binding = "ASSETS"
+run_worker_first = true         # the invite gate sees every request
+
+[[durable_objects.bindings]]
+name = "MEET"
+class_name = "Meet"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Meet"]   # SQLite-backed: the kind the free plan allows
+
+[vars]
+CODE_VERSION = ""               # set by scripts/export_page.py
+OWNER_BONUS = "2"               # Butch's machines count double until launch
+# secrets (wrangler secret put): INVITE, OWNER_KEY

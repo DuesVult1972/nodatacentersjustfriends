@@ -1,0 +1,7 @@
+{
+  "name": "ndcjf-meet",
+  "private": true,
+  "description": "The meeting point (Decision #184): page, invite gate, WebRTC signaling, records, host lease. No AI work, never sees prompts.",
+  "scripts": { "dev": "wrangler dev --local --port 8787", "test": "node test/meet.test.mjs" },
+  "devDependencies": { "wrangler": "^4" }
+}
