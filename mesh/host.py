@@ -85,6 +85,19 @@ def make_handler(state: HostState):
                 return
             if friends.handle_get(self, state, route):
                 return
+            if route == "/host/model":                    # 11-26 (#184): the model's shape for a page host
+                from .qwen3 import load_config
+                cfg, _ = load_config(state.model_path)
+                bits = state.bits
+                per_weight = 1.0 if bits == 8 else 0.5 + 4 / 64
+                layer_bytes = int(_layer_params(cfg) * per_weight) + 4 * (
+                    cfg.heads * cfg.head_dim * 2 + cfg.hidden * 2 + cfg.kv_heads * cfg.head_dim * 2 + cfg.intermediate * 2)
+                body = {"model_id": Path(state.model_path).name + (".q4" if bits == 4 else ""),
+                        "shard_model": Path(state.model_path).name, "bits": bits, "layers": cfg.layers,
+                        "hidden": cfg.hidden, "heads": cfg.heads, "kv_heads": cfg.kv_heads,
+                        "head_dim": cfg.head_dim, "intermediate": cfg.intermediate, "layer_bytes": layer_bytes}
+                self._send(200, json.dumps(body).encode(), "application/json")
+                return
             if route in ("/host/edges", "/host/edges/meta", "/host/tokenizer.json", "/pagehost.mjs"):
                 # 11-26 (#184): what a device needs to take the host role
                 self._host_files(route)
@@ -748,7 +761,7 @@ def mac_layer_budget(cfg, dtype) -> int:
     # several answers at once (11-26: Deep Brief's 4 answers + Scout swung ~2-3 GB and
     # the watchdog stopped the host). On any host, whatever its memory.
     f32 = cfg.vocab * cfg.hidden * 4
-    reserve = 2 * 1024 ** 3
+    reserve = int(3.5 * 1024 ** 3)   # 11-26: 2 GB was not enough for Deep Brief (watchdog at 27%)
     import os as _os
     want = _os.environ.get("NODATACENTERSJUSTFRIENDS_HEAD_F32", "auto")
     afford = head is None or head - edges - f32 - per_layer - reserve > 0

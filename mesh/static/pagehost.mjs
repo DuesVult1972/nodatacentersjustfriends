@@ -172,6 +172,9 @@ export class RemoteStage {
   }
   call(header, blob, timeoutMs = 60000) {
     const id = this.nextId++;
+    if (this.link.readyState !== undefined && this.link.readyState !== 1) {
+      return Promise.reject(new Error(`${this.name}: link closed`));
+    }
     return new Promise((resolve, reject) => {
       const t = setTimeout(() => { this.waits.delete(id); reject(new Error(`${this.name} did not answer ${header.op} in ${timeoutMs / 1000}s`)); }, timeoutMs);
       this.waits.set(id, { resolve: (r) => { clearTimeout(t); resolve(r); }, reject: (e) => { clearTimeout(t); reject(e); } });
