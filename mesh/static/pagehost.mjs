@@ -11,14 +11,18 @@
 // Stages are anything with that interface: a local engine slice (localStage below) or a
 // remote device (next step: frames over a WebRTC link found through the meeting point).
 
-export async function loadEdges(base = '', fetchFn = fetch) {
+export async function loadEdges(base = '', fetchFn = fetch, device = null) {
   const meta = await (await fetchFn(base + '/host/edges/meta')).json();
   const buf = await (await fetchFn(base + '/host/edges')).arrayBuffer();
   const u16 = (off, n) => new Uint16Array(buf.slice(off, off + n));
   const embed = u16(...meta.embed);
   const head = meta.head ? u16(...meta.head) : embed;
   const norm = new Float32Array(buf.slice(meta.norm[0], meta.norm[0] + meta.norm[1]));
-  return makeEdges({ ...meta, embed, head, norm });
+  const parts = { ...meta, embed, head, norm };
+  if (device) {                        // the graphics chip when there is room, else plain JS
+    try { return await makeGpuEdges(device, parts); } catch (e) { /* falls back */ }
+  }
+  return makeEdges(parts);
 }
 
 export function makeEdges({ vocab, hidden: H, eps, embed, head, norm, eos, model }) {
@@ -71,7 +75,7 @@ export class PageCoordinator {
     ids.forEach((id, r) => X.set(this.edges.embed(id), r * H));
     try {
       let out = await this.run(session, 0, X, ids.length);
-      let next = this.edges.next(out.subarray((ids.length - 1) * H, ids.length * H));
+      let next = await this.edges.next(out.subarray((ids.length - 1) * H, ids.length * H));
       const got = [];
       let pos = ids.length;
       while (!this.edges.eos.has(next) && got.length < maxTokens && !(stop && stop())) {
@@ -80,7 +84,7 @@ export class PageCoordinator {
         if (got.length === maxTokens) break;
         out = await this.run(session, pos, this.edges.embed(next), 1);
         pos += 1;
-        next = this.edges.next(out);
+        next = await this.edges.next(out);
       }
       return { ids: got };
     } finally {
@@ -208,4 +212,125 @@ export function linkPair(delayMs = 0) {
   a.send = (d) => deliver(b, d); b.send = (d) => deliver(a, d);
   setTimeout(() => { for (const s of [a, b]) if (s.onopen) s.onopen({}); }, 0);
   return [a, b];
+}
+
+// -- the output layer on the graphics chip (WebGPU) ---------------------------------------
+// The 30B's output layer is 151,936 x 2,048 (622 MB in bfloat16): ~0.5-1 s a word in plain
+// JS, a few ms on a GPU. Same numbers as makeEdges (bf16 widened exactly, float32 sums,
+// lowest id on ties); the norm runs in JS (2,048 values), the big multiply + argmax on the GPU.
+const WGSL_HEAD = /* wgsl */`
+struct Dims { rows: u32, cols: u32, row0: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> W: array<u32>;          // rows x cols bf16, two per u32
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read_write> logits: array<f32>;
+@group(0) @binding(3) var<uniform> d: Dims;
+var<workgroup> part: array<f32, 64>;
+@compute @workgroup_size(64)
+fn matvec_bf16(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  let r = wid.x + wid.y * 65535u;
+  if (r >= d.rows) { return; }
+  let half = d.cols / 2u;
+  let base = r * half;
+  var s = 0.0;
+  for (var j = lid.x; j < half; j += 64u) {
+    let w = W[base + j];
+    s += bitcast<f32>(w << 16u) * x[2u * j] + bitcast<f32>(w & 0xffff0000u) * x[2u * j + 1u];
+  }
+  part[lid.x] = s;
+  workgroupBarrier();
+  for (var k = 32u; k > 0u; k >>= 1u) {
+    if (lid.x < k) { part[lid.x] += part[lid.x + k]; }
+    workgroupBarrier();
+  }
+  if (lid.x == 0u) { logits[d.row0 + r] = part[0]; }
+}
+struct ADims { n: u32, chunk: u32, pad0: u32, pad1: u32 };
+@group(0) @binding(0) var<storage, read> L: array<f32>;
+@group(0) @binding(1) var<storage, read_write> best: array<vec2<u32>>;   // (bits of value, index)
+@group(0) @binding(2) var<uniform> a: ADims;
+var<workgroup> bv: array<f32, 256>;
+var<workgroup> bi: array<u32, 256>;
+fn better(v: f32, i: u32, w: f32, j: u32) -> bool { return v > w || (v == w && i < j); }
+@compute @workgroup_size(256)
+fn argmax_part(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  let start = wid.x * a.chunk;
+  let end = min(start + a.chunk, a.n);
+  var v = -3.4e38; var idx = 0xffffffffu;
+  for (var i = start + lid.x; i < end; i += 256u) {
+    let x = L[i];
+    if (better(x, i, v, idx)) { v = x; idx = i; }
+  }
+  bv[lid.x] = v; bi[lid.x] = idx;
+  workgroupBarrier();
+  for (var k = 128u; k > 0u; k >>= 1u) {
+    if (lid.x < k && better(bv[lid.x + k], bi[lid.x + k], bv[lid.x], bi[lid.x])) {
+      bv[lid.x] = bv[lid.x + k]; bi[lid.x] = bi[lid.x + k];
+    }
+    workgroupBarrier();
+  }
+  if (lid.x == 0u) { best[wid.x] = vec2<u32>(bitcast<u32>(bv[0]), bi[0]); }
+}`;
+
+export async function makeGpuEdges(device, { vocab, hidden: H, eps, embed, head, norm, eos, model }) {
+  const cpu = makeEdges({ vocab, hidden: H, eps, embed, head, norm, eos, model });
+  const maxBind = device.limits.maxStorageBufferBindingSize;
+  const rowBytes = H * 2;
+  const perChunk = Math.max(1, Math.min(vocab, Math.floor(maxBind / rowBytes)));
+  const mod = device.createShaderModule({ code: WGSL_HEAD });
+  const mv = device.createComputePipeline({ layout: 'auto', compute: { module: mod, entryPoint: 'matvec_bf16' } });
+  const am = device.createComputePipeline({ layout: 'auto', compute: { module: mod, entryPoint: 'argmax_part' } });
+  const xBuf = device.createBuffer({ size: H * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const logits = device.createBuffer({ size: vocab * 4, usage: GPUBufferUsage.STORAGE });
+  const chunks = [];
+  device.pushErrorScope('out-of-memory');
+  for (let r0 = 0; r0 < vocab; r0 += perChunk) {
+    const rows = Math.min(perChunk, vocab - r0);
+    const w = device.createBuffer({ size: rows * rowBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(w, 0, head.buffer, head.byteOffset + r0 * rowBytes, rows * rowBytes);
+    const u = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(u, 0, new Uint32Array([rows, H, r0, 0]));
+    chunks.push({ rows, bg: device.createBindGroup({ layout: mv.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: w } }, { binding: 1, resource: { buffer: xBuf } },
+      { binding: 2, resource: { buffer: logits } }, { binding: 3, resource: { buffer: u } }] }) });
+  }
+  await device.queue.onSubmittedWorkDone();
+  if (await device.popErrorScope()) throw new Error('no room on the graphics chip for the output layer');
+  const CH = 2048, parts = Math.ceil(vocab / CH);
+  const bestBuf = device.createBuffer({ size: parts * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const read = device.createBuffer({ size: parts * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const au = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(au, 0, new Uint32Array([vocab, CH, 0, 0]));
+  const abg = device.createBindGroup({ layout: am.getBindGroupLayout(0), entries: [
+    { binding: 0, resource: { buffer: logits } }, { binding: 1, resource: { buffer: bestBuf } },
+    { binding: 2, resource: { buffer: au } }] });
+  return {
+    ...cpu,
+    gpu: true,
+    async next(h) {
+      let ss = 0;
+      for (let i = 0; i < H; i++) ss += h[i] * h[i];
+      const inv = 1 / Math.sqrt(ss / H + eps);
+      const n = new Float32Array(H);
+      for (let i = 0; i < H; i++) n[i] = h[i] * inv * norm[i];
+      device.queue.writeBuffer(xBuf, 0, n);
+      const enc = device.createCommandEncoder();
+      const p = enc.beginComputePass();
+      p.setPipeline(mv);
+      for (const c of chunks) { p.setBindGroup(0, c.bg); p.dispatchWorkgroups(Math.min(c.rows, 65535), Math.ceil(c.rows / 65535)); }
+      p.setPipeline(am); p.setBindGroup(0, abg); p.dispatchWorkgroups(parts);
+      p.end();
+      enc.copyBufferToBuffer(bestBuf, 0, read, 0, parts * 8);
+      device.queue.submit([enc.finish()]);
+      await read.mapAsync(GPUMapMode.READ);
+      const u = new Uint32Array(read.getMappedRange().slice(0));
+      read.unmap();
+      const f = new Float32Array(u.buffer);
+      let bv = -Infinity, bi = 0;
+      for (let k = 0; k < parts; k++) {
+        const v = f[2 * k], i = u[2 * k + 1];
+        if (v > bv || (v === bv && i < bi)) { bv = v; bi = i; }
+      }
+      return bi;
+    },
+  };
 }
