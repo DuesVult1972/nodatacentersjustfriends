@@ -179,7 +179,15 @@ class DeviceLimits:
             m = self.data.get(dev, {}).get(model, {}).get("measured")
         if not dev or not m or time.time() - m.get("t", 0) > max_age_s:
             return None
-        return {k: v for k, v in m.items() if k != "t"}
+        out = {k: v for k, v in m.items() if k != "t"}
+        # a person confirmed this device since it was tested: use their name for it
+        ident = out.get("ident") or {}
+        if ident.get("key"):
+            from .devices import _confirmed
+            named = _confirmed().get(ident["key"])
+            if named and named != ident.get("label"):
+                out["ident"] = {**ident, "label": named, "how": "a person confirmed this signature"}
+        return out
 
     def math_banned(self, dev: str, model: str) -> bool:
         with self._lock:
