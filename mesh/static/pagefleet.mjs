@@ -16,15 +16,15 @@ import { planLatency, carriesLayers, minLayers, rangesFromPlan } from './planner
 // working pool is used only when the pool would be clearly faster with it, it has stayed
 // online a while, and the last upgrade wasn't recent. The new device downloads its slice
 // while the current chain keeps answering; the swap happens between answers.
-export const UPGRADE = { gain: 0.15, holdMs: 120000, everyMs: 600000 };
+export const UPGRADE = { gain: 0.15, holdMs: 120000, everyMs: 600000, freeCost: 0.25 };
 export const STEP_UP_MAX_MB = 6144;   // keep in step with mesh/webbk.py and mesh/fleet.py
 
 export class PageFleet {
   constructor({ model, edges, makeLocal = null, hostMs = 5, hostMax = 0, budgets = null,
                 settleMs = 1500, workers = 1, say = () => {}, log = () => {}, upgrade = UPGRADE,
-                measureOverride = null, spikeMaxMb = null }) {
+                measureOverride = null, spikeMaxMb = null, reserveGraceMs = 20000 }) {
     Object.assign(this, { model, edges, makeLocal, hostMs, hostMax, budgets, settleMs, workers, say, log,
-                          upgrade, measureOverride, spikeMaxMb });
+                          upgrade: { ...UPGRADE, ...upgrade }, measureOverride, spikeMaxMb, reserveGraceMs });
     this.inFlight = 0;
     this.lastUpgrade = 0;
     this.current = null;               // { msPerToken, layers }
@@ -37,6 +37,7 @@ export class PageFleet {
     this.planning = Promise.resolve();
     this.readyWaiters = [];
     this.local = null;                 // the host's own last layers, if any
+    this.born = Date.now();
     // heartbeat: a device page hangs up after 45 s of silence (its way of noticing a dead
     // host), and a device that stops answering is gone (like mesh/fleet.py's heartbeat)
     this.beat = setInterval(() => {
@@ -63,9 +64,13 @@ export class PageFleet {
   close() { clearInterval(this.beat); clearTimeout(this.timer); }
 
   // -- devices -------------------------------------------------------------------
-  async add(link, name) {
+  // reserve (11-27, Butch: "ideally with more devices a device could solely be host and not
+  // need to feed layers"): the hosting page's own device. It is measured like any other but
+  // carries layers only when the other devices can't hold the model; once they can, the
+  // crew moves off it, so the host is left to coordinate.
+  async add(link, name, { reserve = false } = {}) {
     const stage = new RemoteStage(link, name);
-    const d = { name, link, stage, alive: true, measured: null, loaded: null };
+    const d = { name, link, stage, alive: true, measured: null, loaded: null, reserve };
     const old = this.devices.get(name);
     if (old) this._lost(name, 'reconnected');
     this.devices.set(name, d);
@@ -102,24 +107,41 @@ export class PageFleet {
     else this._schedule();
   }
 
+  // the plan: without reserve devices when the others hold the model, else with them
+  _planFor(live) {
+    const M = this.model;
+    const build = (list) => {
+      const devs = list.map((d) => ({ name: d.name, ms_per_layer: d.measured.ms_per_layer,
+                                      max_layers: Math.floor(d.measured.budget_mb * 1e6 / M.layer_bytes),
+                                      round_trip_ms: d.measured.round_trip_ms }));
+      const why = carriesLayers(devs, M.layers);
+      for (const d of devs) if (why[d.name]) d.max_layers = 0;
+      return { devs, plan: planLatency(devs, M.layers, this.hostMs, this.hostMax, 0, minLayers(M.layers)) };
+    };
+    const others = live.filter((d) => !d.reserve);
+    if (others.length && others.length < live.length) {
+      try { return { ...build(others), freesReserve: true }; } catch (e) {}
+    }
+    return build(live);
+  }
+
   // -- upgrades ----------------------------------------------------------------------
   _candidate() {
-    const M = this.model;
-    const live = [...this.devices.values()].filter((d) => d.alive && d.measured);
-    const devs = live.map((d) => ({ name: d.name, ms_per_layer: d.measured.ms_per_layer,
-                                    max_layers: Math.floor(d.measured.budget_mb * 1e6 / M.layer_bytes),
-                                    round_trip_ms: d.measured.round_trip_ms }));
-    const why = carriesLayers(devs, M.layers);
-    for (const d of devs) if (why[d.name]) d.max_layers = 0;
-    return { devs, plan: planLatency(devs, M.layers, this.hostMs, this.hostMax, 0, minLayers(M.layers)) };
+    return this._planFor([...this.devices.values()].filter((d) => d.alive && d.measured));
+  }
+
+  usesReserve() {
+    return this.stages.some((st) => [...this.devices.values()].some((d) => d.reserve && d.stage === st));
   }
 
   _watchUpgrade(d) {
     let cand;
     try { cand = this._candidate(); } catch (e) { return; }
     const now = this.current ? this.current.msPerToken : Infinity;
-    const gain = 1 - cand.plan.ms_per_token / now;
-    const uses = (cand.plan.layers[d.name] || 0) > 0;
+    let gain = 1 - cand.plan.ms_per_token / now;
+    let uses = (cand.plan.layers[d.name] || 0) > 0;
+    // freeing the host is worth a change on its own unless the new chain is much slower
+    if (cand.freesReserve && this.usesReserve() && uses && gain > -this.upgrade.freeCost) gain = Math.max(gain, this.upgrade.gain);
     this.log({ event: 'upgrade_check', name: d.name, now_ms: now, with_ms: cand.plan.ms_per_token,
                gain: Math.round(gain * 100) / 100, uses });
     if (!uses || gain < this.upgrade.gain) return;      // not worth a change
@@ -134,7 +156,9 @@ export class PageFleet {
     if (!this.coordinator || this.upgrading) return;
     let cand;
     try { cand = this._candidate(); } catch (e) { return; }
-    if (1 - cand.plan.ms_per_token / this.current.msPerToken < this.upgrade.gain) return;   // still a clear win?
+    const g = 1 - cand.plan.ms_per_token / this.current.msPerToken;
+    const frees = cand.freesReserve && this.usesReserve() && g > -this.upgrade.freeCost;
+    if (g < this.upgrade.gain && !frees) return;   // still a clear win (or frees the host)?
     const M = this.model;
     const { names, ranges } = rangesFromPlan(cand.plan, cand.devs.map((d) => d.name));
     this.upgrading = true;
@@ -214,12 +238,11 @@ export class PageFleet {
     const M = this.model;
     const live = [...this.devices.values()].filter((d) => d.alive && d.measured);
     if (live.length < this.workers) { this.status = `waiting for devices (${live.length} of ${this.workers})`; return; }
-    const devs = live.map((d) => ({ name: d.name, ms_per_layer: d.measured.ms_per_layer,
-                                    max_layers: Math.floor(d.measured.budget_mb * 1e6 / M.layer_bytes),
-                                    round_trip_ms: d.measured.round_trip_ms }));
-    const why = carriesLayers(devs, M.layers);
-    for (const d of devs) if (why[d.name]) d.max_layers = 0;
-    const plan = planLatency(devs, M.layers, this.hostMs, this.hostMax, this.hostMax > 0 ? 0 : 0, minLayers(M.layers));
+    // a host that just started: its own device is measured first; give the others a moment
+    // to link in before planning on it alone
+    const wait = this.reserveGraceMs - (Date.now() - this.born);
+    if (live.every((d) => d.reserve) && wait > 0) { this.status = 'waiting for devices'; clearTimeout(this.timer); this.timer = setTimeout(() => this._schedule(), wait); return; }
+    const { devs, plan } = this._planFor(live);
     const { names, ranges, hostStart } = rangesFromPlan(plan, devs.map((d) => d.name));
     this.log({ event: 'plan', layers: plan.layers, host_layers: plan.host_layers, ms_per_token: plan.ms_per_token });
     this.status = 'loading layers';

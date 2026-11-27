@@ -158,14 +158,14 @@ export class Contributor {
                                  say: this.say, log: this.log, ...this.fleetOpts });
     for (const [link, from] of this.pending || []) this.fleet.add(link, from);
     this.pending = [];
-    // 11-26: the hosting device carries layers too: its own device page on an in-page link,
-    // measured and planned like any other (else a big host like the RTX would carry none)
+    // 11-26: the hosting device can carry layers too: its own device page on an in-page link.
+    // 11-27: held in reserve - used only while the other devices can't hold the model
     if (this.selfServe !== false && this.page && this.page.workerMain) {
       const [hostEnd, devEnd] = linkPair(0);
       this.selfLink = hostEnd;
       this.page.workerMain({ shardUrl: '/shard', wsUrl: '', connect: () => devEnd, onStatus: () => {} })
         .catch((e) => this.log({ event: 'contribute_self_failed', error: String(e && e.message || e) }));
-      this.fleet.add(hostEnd, `${this.name || this.dev} (host)`);
+      this.fleet.add(hostEnd, `${this.name || this.dev} (host)`, { reserve: true });
     }
   }
 

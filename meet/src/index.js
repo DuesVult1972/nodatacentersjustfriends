@@ -302,7 +302,10 @@ export class Meet {
     }
     const L = this.lease;
     const holderHere = L && this.ctx.getWebSockets(L.holder).length > 0;
-    const live = L && L.expires > now && holderHere;
+    // 11-27: a host whose socket dropped keeps the lease until it runs out (at most TTL_MS):
+    // a deploy closes every socket, and the host is usually back within a couple of seconds.
+    // Moving the lease to whichever page reconnected first rebuilt the whole crew each time.
+    const live = L && L.expires > now;
     if (!live) {
       const gathering = !L && this.firstCandidateAt && now - this.firstCandidateAt < this.cfg.GATHER_MS;
       const pick = this.best(null);

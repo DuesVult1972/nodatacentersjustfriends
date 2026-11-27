@@ -39,29 +39,117 @@ const gathered = (pc, ms = 3000) => new Promise((r) => {
   pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); r(); } };
 });
 
+// 11-27: the meeting-point socket in a dedicated worker. Worker timers keep running while the
+// page's main thread is busy (a host loading layers stalled 10+ s and lost its lease every
+// 15 s) and aren't cut to once a minute in a hidden tab. The worker renews the lease itself
+// while the page says it is alive (a beat at least every 90 s); a page that is truly stuck
+// stops beating and loses the lease, as it should.
+export const SOCKET_WORKER = `
+let ws = null, timer = null, beat = Date.now(), want = null;
+const stop = () => { clearInterval(timer); timer = null; };
+onmessage = (e) => {
+  const m = e.data;
+  if (m.t === 'open') {
+    ws = new WebSocket(m.url);
+    ws.onopen = () => postMessage({ t: 'open' });
+    ws.onerror = () => postMessage({ t: 'error' });
+    ws.onclose = (ev) => { stop(); postMessage({ t: 'close', code: ev.code, reason: ev.reason }); };
+    ws.onmessage = (ev) => postMessage({ t: 'msg', data: ev.data });
+  } else if (m.t === 'send') { try { ws.send(m.data); } catch (err) {} }
+  else if (m.t === 'close') { stop(); try { ws.close(); } catch (err) {} }
+  else if (m.t === 'beat') beat = Date.now();
+  else if (m.t === 'renew') {
+    const w = m.want;
+    if (JSON.stringify(w) === JSON.stringify(want)) return;
+    want = w; stop();
+    if (w) timer = setInterval(() => {
+      if (Date.now() - beat > 90000) return;
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ op: 'renew', epoch: w.epoch }));
+    }, w.every);
+  }
+};`;
+
+function workerSocket(url) {
+  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL.createObjectURL !== 'function') return new WebSocket(url);
+  let w;
+  try { w = new Worker(URL.createObjectURL(new Blob([SOCKET_WORKER], { type: 'text/javascript' }))); }
+  catch (e) { return new WebSocket(url); }
+  const s = {
+    readyState: 0, onopen: null, onclose: null, onerror: null, onmessage: null,
+    send(d) { w.postMessage({ t: 'send', data: d }); },
+    close() { w.postMessage({ t: 'close' }); },
+    beat() { w.postMessage({ t: 'beat' }); },
+    renew(want) { w.postMessage({ t: 'renew', want }); },
+  };
+  w.onmessage = (e) => {
+    const m = e.data;
+    if (m.t === 'open') { s.readyState = 1; if (s.onopen) s.onopen({}); }
+    else if (m.t === 'msg') { if (s.onmessage) s.onmessage({ data: m.data }); }
+    else if (m.t === 'error') { if (s.onerror) s.onerror({}); }
+    else if (m.t === 'close') { s.readyState = 3; w.terminate(); if (s.onclose) s.onclose({ code: m.code, reason: m.reason }); }
+  };
+  w.postMessage({ t: 'open', url });
+  return s;
+}
+
 export class MeetClient {
-  constructor({ url, dev, code = '', name = '', score = 0, owner = '', ice = [], onHost, onLink, onChat, onPeer, say, WebSocketImpl }) {
-    Object.assign(this, { url, dev, code, name, ice, onHost, onLink, onChat, onPeer });
+  constructor({ url, dev, code = '', name = '', score = 0, owner = '', ice = [], onHost, onLink, onChat, onPeer, say, WebSocketImpl,
+                retryMs = 1000, retryMaxMs = 30000 }) {
+    Object.assign(this, { url, dev, code, name, ice, onHost, onLink, onChat, onPeer, retryMs, retryMaxMs });
     this.say = say || (() => {});
     this._score = score; this.owner = owner;
     this.host = null; this.epoch = 0; this.answers = new Map(); this.closed = false;
-    const q = new URLSearchParams({ dev, code, name });
-    if (owner) q.set('owner', owner);
-    const WS = WebSocketImpl || WebSocket;
-    this.ws = new WS(`${url}${url.includes('?') ? '&' : '?'}${q}`);
-    this.ready = new Promise((ok, bad) => { this.ws.onopen = ok; this.ws.onerror = bad; });
-    this.ws.onmessage = (e) => this._on(JSON.parse(e.data));
-    this.ws.onclose = () => { this.closed = true; clearInterval(this.renewTimer); };
-    this.ready.then(() => { if (this._score) this._send({ op: 'candidate', score: this._score }); });
-    // renew well inside the lease (a third of it; the meeting point says how long in 'renewed')
+    this.WS = WebSocketImpl || null;
+    this.tries = 0;
+    let first;
+    this.ready = new Promise((ok) => { first = ok; });
+    this._first = first;
     this.ttlMs = 15000;
+    this._connect();
+    // renew well inside the lease (a third of it; the meeting point says how long in 'renewed').
+    // 11-27: in a browser the socket lives in a small background worker that renews by itself,
+    // so the host page's own heavy work (loading layers) can't make its lease lapse; this
+    // timer only tells the worker the page is still alive and what to renew
     const renew = () => {
-      if (this.host === this.dev && this.ws.readyState === 1) this._send({ op: 'renew', epoch: this.epoch });
+      const want = this.host === this.dev ? { epoch: this.epoch, every: Math.max(500, Math.min(4000, this.ttlMs / 3)) } : null;
+      if (this.ws && this.ws.renew) { this.ws.beat(); this.ws.renew(want); return; }
+      if (want && this.ws && this.ws.readyState === 1) this._send({ op: 'renew', epoch: this.epoch });
     };
+    this._renew = renew;
     this.renewTimer = setInterval(renew, 1000);
     this._renewEvery = () => { clearInterval(this.renewTimer); this.renewTimer = setInterval(renew, Math.max(500, Math.min(4000, this.ttlMs / 3))); };
   }
-  set score(s) { this._score = s; if (this.ws.readyState === 1) this._send({ op: 'candidate', score: s }); }
+
+  // 11-27: the socket comes back by itself. A Worker deploy closes every page's socket; a page
+  // that never reconnected could not be told to reload (the 11-26 takeover test). Same device
+  // id again, so the meeting point sees the same page; one that is on old code is told to
+  // reload as it rejoins. Closed with 4000 = this device opened a newer tab: that one wins.
+  _connect() {
+    const q = new URLSearchParams({ dev: this.dev, code: this.code, name: this.name });
+    if (this.owner) q.set('owner', this.owner);
+    const full = `${this.url}${this.url.includes('?') ? '&' : '?'}${q}`;
+    const ws = this.WS ? new this.WS(full) : workerSocket(full);
+    this.ws = ws;
+    ws.onopen = () => {
+      if (ws !== this.ws) return;
+      this.tries = 0;
+      this._first();
+      if (this._score) this._send({ op: 'candidate', score: this._score });
+      if (this.onReconnect && this.everOpen) this.onReconnect();
+      this.everOpen = true;
+    };
+    ws.onerror = () => {};
+    ws.onmessage = (e) => { if (ws === this.ws) this._on(JSON.parse(e.data)); };
+    ws.onclose = (e) => {
+      if (ws !== this.ws || this.closed) return;
+      if (e && e.code === 4000) { this.closed = true; clearInterval(this.renewTimer); this.say('this device opened the site in another tab'); return; }
+      const wait = Math.min(this.retryMaxMs, this.retryMs * 2 ** Math.min(this.tries++, 6)) * (0.75 + Math.random() * 0.5);
+      this.say(`lost the meeting point; trying again in ${Math.round(wait / 1000)} s`);
+      clearTimeout(this.retryTimer);
+      this.retryTimer = setTimeout(() => { if (!this.closed) this._connect(); }, wait);
+    };
+  }
+  set score(s) { this._score = s; if (this.ws && this.ws.readyState === 1) this._send({ op: 'candidate', score: s }); }
   get score() { return this._score; }
   get isHost() { return this.host === this.dev; }
   _send(m) { try { this.ws.send(JSON.stringify(m)); } catch (e) {} }
@@ -71,12 +159,15 @@ export class MeetClient {
       const h = m.op === 'host' ? (m.dev ? { dev: m.dev, epoch: m.epoch } : null) : m.host;
       const was = this.host;
       this.host = h ? h.dev : null; this.epoch = h ? h.epoch : (m.epoch || this.epoch);
+      // the worker learns at once (a new host starts loading straight away and may not get
+      // back to its timer before the lease runs out)
+      if (this._renew) this._renew();
       if (was !== this.host || m.op === 'host') {
         this.say(this.host ? (this.isHost ? 'this device is the host now' : `host: ${this.host}`) : 'no host right now');
         if (this.onHost) this.onHost({ dev: this.host, epoch: this.epoch, me: this.isHost, why: m.why });
       }
     } else if (m.op === 'renewed') {
-      if (m.ttl_ms && m.ttl_ms !== this.ttlMs) { this.ttlMs = m.ttl_ms; this._renewEvery(); }
+      if (m.ttl_ms && m.ttl_ms !== this.ttlMs) { this.ttlMs = m.ttl_ms; this._renewEvery(); this._renew(); }
     } else if (m.op === 'rtc') {
       if (m.kind === 'answer') { const w = this.answers.get(m.sid); if (w) w(m.sdp); }
       else if (m.kind === 'offer') this._accept(m).catch((e) => this.say('link from ' + m.from + ' failed: ' + e.message));
@@ -84,8 +175,14 @@ export class MeetClient {
       if (this.onPeer) this.onPeer(m);
     } else if (m.op === 'reload') {
       // the site has newer code: this page reloads itself (no setup on anyone's machine)
+      // (at most once in 10 minutes per tab: a page served stale code must not loop)
+      if (this.onReload) return this.onReload(m);
+      let last = 0;
+      try { last = +sessionStorage.getItem('ndc_reloaded') || 0; } catch (e) {}
+      if (Date.now() - last < 600000) { this.say('newer code on the site (reloaded recently; staying)'); return; }
+      try { sessionStorage.setItem('ndc_reloaded', String(Date.now())); } catch (e) {}
       this.say('newer code on the site: reloading');
-      if (this.onReload) this.onReload(m); else if (globalThis.location && globalThis.location.reload) setTimeout(() => globalThis.location.reload(), 500);
+      if (globalThis.location && globalThis.location.reload) setTimeout(() => globalThis.location.reload(), 500);
     } else if (m.op === 'handover') {
       if (this.onHandover) this.onHandover(m); else this.release();
     }
@@ -135,7 +232,7 @@ export class MeetClient {
     this._send({ op: 'rtc', to: m.from, kind: 'answer', sid: m.sid, sdp: pc.localDescription.sdp });
   }
 
-  close() { this.closed = true; clearInterval(this.renewTimer); try { this.ws.close(); } catch (e) {} }
+  close() { this.closed = true; clearInterval(this.renewTimer); clearTimeout(this.retryTimer); try { this.ws.close(); } catch (e) {} }
 }
 
 // How capable this device is of hosting (Butch 11-26: "that device taking over as host if
