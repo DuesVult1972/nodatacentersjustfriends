@@ -44,9 +44,13 @@ export async function main({ code = '' } = {}) {
     return { model, edges, tok: makeTokenizer(tokData), chatPrompt,
              makeLocal: (a, b) => engine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }) };
   };
+  // Butch's own machines say so once (?owner=<key>, remembered): they count double when the
+  // meeting point picks a host (OWNER_BONUS), so hosting stays with Butch unless clearly beaten
+  let owner = new URLSearchParams(location.search).get('owner') || '';
+  try { if (owner) localStorage.setItem('ndc_owner', owner); else owner = localStorage.getItem('ndc_owner') || ''; } catch (e) {}
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const c = new Contributor({ meetUrl: `${proto}//${location.host}/meet`, dev: deviceId(), name: deviceName(),
-                              code, ice: ICE, page, hostKit, contribute: false, say,
+                              code, owner, ice: ICE, page, hostKit, contribute: false, say,
                               log: (e) => { if (window.NDC_LOG) window.NDC_LOG.push(e); } });
   window.NDC = c;                                   // for tests and support
   window.NDC_LOG = window.NDC_LOG || [];
