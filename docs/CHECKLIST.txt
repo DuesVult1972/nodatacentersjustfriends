@@ -1,23 +1,7 @@
 NO DATA CENTERS, JUST FRIENDS - MASTER CHECKLIST
-Status as of Nov 27, 2026 (evening)
-
-Mission: give anyone access to frontier-class AI through a self-organizing network of
-consumer devices, without dependence on centralized data centers.
-
-Score: 43 done, 30 partly there, 11 open.
-[DONE] works on real devices or in the deployed code   [PARTLY] what's missing is noted   [OPEN] not started
-
-BUILT TODAY (Nov 27)
-  - Many crews per model: the directory fills one crew, then starts the next (deployed)
-  - Fair share: 4 answers at once, contributors first, place in line shown (deployed)
-  - Contribution credit: the host counts each device's words; the page shows "helped write N words"
-  - Live network page (/network): every crew, its memory vs what the model needs, who's answering
-  - Notification when an answer finishes in a background tab
-  - "Lend all / half / a quarter" control on the page
-  - Plain privacy note on the page: linked devices see your internet address
-  - One directory per model (groundwork for running several models)
-  - README, architecture doc, roadmap, contributing guide for outside developers
-  (Everything after "Fair share" is built and tested but NOT live yet: needs your go to deploy.)
+Status as of Nov 27, 2026 (late). Score: 40 done, 34 partly, 10 open.
+[DONE] works  [PARTLY] what's missing is noted  [OPEN] not started
+Statuses now say "Python host only" where the new page host doesn't have it yet.
 
 1. CORE INFRASTRUCTURE
 ----------------------
@@ -77,7 +61,7 @@ BUILT TODAY (Nov 27)
   [PARTLY] Contributors first: contributors go first in line at their crew's host (11-27); credit is now counted, but doesn't buy faster crews yet
   [OPEN] Proportionate performance for slower contributors
   [OPEN] Combine one person's devices into one contribution
-  [DONE] Weaker devices get other useful work (seeding files, checking math)
+  [PARTLY] Weaker devices get other useful work: seeding files, checking math (Python host only; page host: PARITY.md)
   [DONE] Hardware with no net benefit carries nothing
   [PARTLY] Prevent contribution spoofing: devices can't credit themselves (only the lease holder's count is accepted); a dishonest host could still inflate counts
   [DONE] No one user monopolizes a crew (one running + one waiting each)
@@ -89,14 +73,14 @@ BUILT TODAY (Nov 27)
   [DONE] Recover from host failure (lease moves; graceful handover)
   [DONE] Redistribute interrupted work
   [PARTLY] Preserve conversation state: answers restart from the beginning on a new chain
-  [DONE] Detect unstable devices (probation after drops)
+  [PARTLY] Detect unstable devices: probation after drops (Python host only; page host: see PARITY.md)
   [DONE] Fluctuating bandwidth and availability (background tabs, reconnects, deploys)
   [PARTLY] No single point of failure: the meeting point is one service
 
 6. INTELLIGENCE
 ---------------
   [DONE] Original model quality (answers match the reference exactly)
-  [DONE] Scout: fast local assistant (Qwen3-1.7B)
+  [PARTLY] Scout: fast local assistant (Qwen3-1.7B) (Python host only)
   [PARTLY] Clarifying questions, follow-ups, parallel jobs (Python host's Deep Brief; not in the page host yet)
   [OPEN] New information during a running job
   [PARTLY] Persistent conversation context (per session)
@@ -118,9 +102,9 @@ BUILT TODAY (Nov 27)
 
 8. SECURITY AND PRIVACY
 -----------------------
-  [OPEN] Protect conversations from untrusted workers (devices see activations)
-  [PARTLY] Computational integrity (spot checks)
-  [PARTLY] Detect malicious participants (math-check bans)
+  [PARTLY] Protect conversations from untrusted workers: computers keep their words (first and last layer on the asker's device, 11-27); phones next; devices still see the numbers in the middle (PRIVACY.md)
+  [PARTLY] Computational integrity: spot checks (Python host only; page host has none yet: PARITY.md, next build)
+  [PARTLY] Detect malicious participants: math-check bans (Python host only: PARITY.md)
   [DONE] Sandboxed worker execution (browser sandbox)
   [DONE] Model weight integrity (SHA-256 per layer)
   [PARTLY] Protect contributor identities and locations: the page says plainly that linked devices see your internet address (11-27); hiding it needs a relay (TURN) server
@@ -138,40 +122,18 @@ BUILT TODAY (Nov 27)
   [DONE] Public roadmap (this file)
   [DONE] Easy onboarding for developers: CONTRIBUTING.md, every test runs on one computer (11-27)
 
-STILL OPEN, AND WHY IT WASN'T BUILT TODAY
-  Needs hardware, not code
-  - 235B / 70B / 1T models: the 235B needs about 124 GB across a crew; today's online devices
-    hold about 17 GB. The code sizes crews to the model already. It needs more devices online.
-  - Proving thousands of crews and users: needs real people. The simulator can't stand in.
-
-  Needs a decision from you first
-  - License: your call (Apache-2.0 = most contributors; AGPL = nobody can take it private).
-  - Faster crews for contributors, fair speed for slower ones, combining one person's devices:
-    all depend on how credit turns into access (reciprocity decision). Credit is counted
-    now, so the data will exist when you decide.
-  - No central meeting point / decentralized scheduling: the last central piece is the
-    Cloudflare meeting point. Options: several meeting points that share state, or hosts that
-    double as regional meeting points. A big design call.
-
-  Needs a second model to be useful
-  - Running different models at once, users choosing, deploying by demand, reclaiming idle
-    models: the directory is split per model now. Next is serving a second model's files and
-    recipe (e.g. a dense 8B or the 235B when there's memory), then a model picker. About a
-    day of work, but it can't be tested without devices that hold it.
-
-  Needs live device testing (your machines, with your go)
-  - Reusing conversation context across questions, and keeping an answer going when a device
-    drops (instead of restarting): both change what every device keeps in memory. A bug there
-    gives wrong answers, so it has to be measured on real devices, not just the simulator.
-  - Deep Brief, follow-ups, web research and files in the page host: ports from the Python host;
-    each needs the 30B crew live to check.
-
-  Research problems (no practical fix known yet)
-  - Hiding conversations from the devices that compute them: devices see the in-between numbers.
-    Known methods (encryption, secure enclaves) are 100-1000x slower or not available in browsers.
-  - Hiding contributors' internet addresses: needs a relay (TURN) server that all traffic goes
-    through. It works, but costs money per GB and adds latency. Worth it at public launch.
-
-  Withdrawn
-  - "Scout drafts, the crew checks" (speculative decoding): tried live Nov 25 (0.85x at home,
-    1.2-1.6x only on slow links), parked by you Nov 26 (Decision #183). Parallel work is the path.
+WHAT THE NEW PAGE HOST STILL LACKS (the old host has it) - see docs/PARITY.md
+------------------------------------------------------------------------
+  [OPEN] Math checks (spot-check device math, recheck near misses, bench liars): A stranger's device could return garbage or tamper with answers; nothing would catch it -> Port next (security)
+  [OPEN] Bans for devices caught cheating: Same -> With math checks
+  [OPEN] Probation (a device that dropped needs 10 min steady before carrying again): A flaky phone keeps breaking the chain -> Port
+  [OPEN] Helpers seed + check (weak devices keep layer pieces for others, check math) (#180/#181): Weak devices sit idle; every load comes from Hugging Face -> Port
+  [OPEN] Device tests remembered 12 h (no re-test on every rejoin): Rejoins are slower and riskier on phones -> Port
+  [PARTLY] Learned memory limits on the host side (strikes, shared lessons for identical devices): Phones get offered loads that crashed them before -> Port
+  [OPEN] Standby seats (spare devices ready to step in): A drop means a full re-plan instead of a swap -> Port
+  [PARTLY] Chain mode (device to device, half the internet trips): Speed with 3+ devices; the base for private words with no extra trip -> Building
+  [PARTLY] Output layer on the graphics chip at the host: Speed -> Done, needs a live check
+  [OPEN] Scout (small model: instant simple answers): Quick questions wait for the crew -> Port after the security items
+  [OPEN] Deep Brief, jobs board, follow-ups, web research, files: The big-task features -> Port (checklist §6)
+  [OPEN] Device signatures / identify: Better first guesses for unknown devices -> Later
+  [PARTLY] Internet emulation for tests (`wan_ms`): Honest speed numbers in tests -> Fine for now
