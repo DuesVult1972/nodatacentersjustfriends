@@ -257,6 +257,17 @@ export class Meet {
         for (const t of this.ctx.getWebSockets(to)) t.send(JSON.stringify(out));
         return;
       }
+      case 'ban': {                  // 11-27: the host caught a device's math wrong; every later host knows
+        const L = this.lease;
+        if (!L || L.holder !== me.dev || !/^[A-Za-z0-9_-]{4,40}$/.test(m.dev || '') || m.dev === me.dev) return;
+        const bans = (await this.ctx.storage.get('bans')) || {};
+        const now2 = Date.now();
+        for (const [d, until] of Object.entries(bans)) if (until < now2) delete bans[d];
+        bans[m.dev] = now2 + Math.min(7 * 864e5, Math.max(60000, +m.ms || 864e5));
+        await this.ctx.storage.put('bans', bans);
+        this.toHost({ op: 'bans', bans });
+        return;
+      }
       case 'status': {               // the host: is its crew answering, how busy (11-27, crews)
         const L = this.lease;
         if (L && L.holder === me.dev) {
@@ -360,7 +371,9 @@ export class Meet {
     await this.ctx.storage.put('challenger', null);
     const msg = JSON.stringify({ op: 'host', dev: p ? p.dev : null, epoch: this.epoch, why });
     for (const w of this.ctx.getWebSockets()) w.send(msg);
-    if (p) {                               // the new host gets the device list
+    if (p) {                               // the new host gets the device list (and who is banned)
+      const bans = (await this.ctx.storage.get('bans')) || {};
+      if (Object.keys(bans).length) this.toHost({ op: 'bans', bans });
       for (const q of this.peers()) {
         if (q.dev !== p.dev) this.toHost({ op: 'peer', dev: q.dev, code: q.code, owner: q.owner, caps: q.caps, state: 'joined', name: q.name });
       }

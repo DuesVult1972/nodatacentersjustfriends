@@ -198,10 +198,13 @@ export class MeetClient {
       if (this.onMove) this.onMove(m);
     } else if (m.op === 'handover') {
       if (this.onHandover) this.onHandover(m); else this.release();
+    } else if (m.op === 'bans') {
+      if (this.onBans) this.onBans(m.bans || {});
     }
   }
 
   release() { this._send({ op: 'release', epoch: this.epoch }); }
+  ban(dev, ms) { this._send({ op: 'ban', dev, ms }); }
   caps(c) { this._send({ op: 'caps', caps: c }); }
   status(s) { this._send({ op: 'status', ...s }); }
   setRole(role, mem, tier = this.tier) { this.role = role; this.mem = mem; this.tier = tier; this._send({ op: 'role', role, mem, tier }); }

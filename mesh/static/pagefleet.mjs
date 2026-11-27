@@ -19,13 +19,43 @@ import { planLatency, carriesLayers, minLayers, rangesFromPlan } from './planner
 export const UPGRADE = { gain: 0.15, holdMs: 120000, everyMs: 600000, freeCost: 0.25 };
 export const STEP_UP_MAX_MB = 6144;   // keep in step with mesh/webbk.py and mesh/fleet.py
 
+// Math checks (11-27, docs/PARITY.md; the Python host's mesh/mathcheck.py rules): while the crew
+// is idle, realistic rows go through each device's slice in a session that looks like any
+// other, and a different device (the host's own first: the host is trusted) computes the same
+// layers one at a time and compares. Near the line: a strike and a recheck with other rows;
+// far off, or three near misses: banned for a day, by every host (the meeting point keeps it).
+export const CHECK = { firstMs: 30000, everyMs: 900000, cos: 0.99, rel: 0.15, nearCos: 0.95, nearRel: 0.35,
+                       strikes: 3, recheckMs: 60000, banMs: 864e5, rows: 4, timeoutMs: 900000 };
+// 11-27: the model's hidden numbers have a few giants (the same few positions, every row);
+// cosine over everything is decided by them, so a device scrambling a third of the rest still
+// scored 0.999. The bulk (everything but the top 1% by size) is compared on its own too, and
+// the worse of the two decides.
+export function verdict(got, want) {
+  const m = (idx) => {
+    let dot = 0, ng = 0, nw = 0, nd = 0;
+    for (const i of idx) { const a = got[i], b = want[i]; dot += a * b; ng += a * a; nw += b * b; nd += (a - b) ** 2; }
+    return [dot / ((Math.sqrt(ng) || 1) * (Math.sqrt(nw) || 1)), Math.sqrt(nd) / (Math.sqrt(nw) || 1)];
+  };
+  const all = [...Array(want.length).keys()];
+  const cut = [...want].map(Math.abs).sort((a, b) => a - b)[Math.floor(want.length * 0.99)];
+  const bulk = all.filter((i) => Math.abs(want[i]) <= cut);
+  const [c1, r1] = m(all), [c2, r2] = m(bulk);
+  const cos = Math.min(c1, c2), rel = Math.max(r1, r2);
+  const fin = (x) => (Number.isFinite(x) ? +x.toFixed(5) : null);
+  return { cos: fin(cos), rel: fin(rel), cos_all: fin(c1), cos_bulk: fin(c2) };
+}
+
 export class PageFleet {
   constructor({ model, edges, makeLocal = null, hostMs = 5, hostMax = 0, budgets = null,
                 settleMs = 1500, workers = 1, say = () => {}, log = () => {}, upgrade = UPGRADE,
-                measureOverride = null, spikeMaxMb = null, reserveGraceMs = 20000, chain = true }) {
+                measureOverride = null, spikeMaxMb = null, reserveGraceMs = 20000, chain = true, check = {}, onBan = null }) {
     Object.assign(this, { model, edges, makeLocal, hostMs, hostMax, budgets, settleMs, workers, say, log,
                           upgrade: { ...UPGRADE, ...upgrade }, measureOverride, spikeMaxMb, reserveGraceMs, chain });
     this.chainOffUntil = 0;            // a chain that failed: the star way for a while
+    this.check = { ...CHECK, ...check };
+    this.onBan = onBan;                // tell the meeting point (every later host refuses the device too)
+    this.banned = new Map();           // dev -> until (ms)
+    this.strikes = new Map();          // dev -> near misses in a row
     this.inFlight = 0;
     this.lastUpgrade = 0;
     this.current = null;               // { msPerToken, layers }
@@ -64,7 +94,7 @@ export class PageFleet {
     if (this.beat.unref) this.beat.unref();
   }
 
-  close() { clearInterval(this.beat); clearTimeout(this.timer); }
+  close() { clearInterval(this.beat); clearTimeout(this.timer); clearTimeout(this.checkTimer); }
 
   // -- devices -------------------------------------------------------------------
   // reserve (11-27, Butch: "ideally with more devices a device could solely be host and not
@@ -72,6 +102,11 @@ export class PageFleet {
   // carries layers only when the other devices can't hold the model; once they can, the
   // crew moves off it, so the host is left to coordinate.
   async add(link, name, { reserve = false } = {}) {
+    if (this.isBanned(name)) {
+      this.log({ event: 'device_refused', name, why: 'failed a math check (banned for a day)' });
+      try { link.close(); } catch (e) {}
+      return;
+    }
     const stage = new RemoteStage(link, name, (h) => this._relaySignal(name, h));
     const d = { name, link, stage, alive: true, measured: null, loaded: null, reserve };
     const old = this.devices.get(name);
@@ -300,6 +335,114 @@ export class PageFleet {
     this.everReady = true;
     this.log({ event: 'chat_ready', stages: names.map((n, i) => [n, ranges[i]]), host: hostStart < M.layers ? [hostStart, M.layers] : null });
     for (const w of this.readyWaiters.splice(0)) w();
+    this._scheduleChecks(this.check.firstMs);
+  }
+
+  // -- math checks ---------------------------------------------------------------------
+  isBanned(dev) { const u = this.banned.get(dev); return !!u && u > Date.now(); }
+  setBans(bans) {
+    for (const [dev, until] of Object.entries(bans || {})) {
+      this.banned.set(dev, +until);
+      const d = this.devices.get(dev);
+      if (d && d.alive && this.isBanned(dev)) { try { d.link.close(); } catch (e) {} }
+    }
+  }
+  _scheduleChecks(ms) {
+    clearTimeout(this.checkTimer);
+    if (!this.check.everyMs) return;
+    this.checkTimer = setTimeout(() => {
+      this.runChecks().catch((e) => this.log({ event: 'math_check_skipped', why: String(e && e.message || e) }))
+        .finally(() => { if (this.coordinator) this._scheduleChecks(this.check.everyMs); });
+    }, ms);
+    if (this.checkTimer.unref) this.checkTimer.unref();
+  }
+
+  // rows like the real ones, through every device in order (each device's input is the
+  // previous device's real output), then each slice recomputed by another device
+  async runChecks(only = null) {
+    if (!this.coordinator || this.checking) return [];
+    if (this.inFlight > 0 && !only) { this._scheduleChecks(30000); return []; }
+    this.checking = true;
+    const results = [];
+    try {
+      const M = this.model, H = M.hidden, n = this.check.rows;
+      const pool = this.lastIds && this.lastIds.length >= n ? this.lastIds : [785, 6722, 315, 9625, 374, 12095, 13, 576];
+      const start = Math.floor(Math.random() * Math.max(1, pool.length - n));
+      let x = new Float32Array(n * H);
+      pool.slice(start, start + n).forEach((id, r) => x.set(this.edges.embed(id), r * H));
+      const serving = [...this.devices.values()].filter((d) => d.alive && d.loaded && this.stages.includes(d.stage))
+        .sort((a, b) => a.loaded[0] - b.loaded[0]);
+      const session = `ph${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const cases = [];
+      try {
+        for (const d of serving) {
+          const y = await d.stage.forward(session, 0, x, n);
+          cases.push({ d, x, y });
+          x = y;
+        }
+      } finally { for (const d of serving) { try { await d.stage.reset(session); } catch (e) {} } }
+      for (const c of cases) {
+        if (only && c.d.name !== only) continue;
+        const r = await this._checkOne(c.d, c.x, c.y, n, H);
+        if (r) results.push(r);
+      }
+    } finally { this.checking = false; }
+    return results;
+  }
+
+  _checkerFor(d) {
+    const ok = (o) => o !== d && o.alive && o.measured && o.measured.budget_mb > 0 && !this.isBanned(o.name);
+    const all = [...this.devices.values()].filter(ok);
+    const busy = (o) => this.stages.includes(o.stage);
+    return all.find((o) => o.reserve) || all.find((o) => !busy(o)) || all.find(busy) || null;
+  }
+
+  async _recompute(checker, d, x, n, H) {
+    const [a, b] = d.loaded;
+    const { blob } = await checker.stage.call({ op: 'check', model: this.model.model_id, start: a, end: b, n, hidden: H, wire: 'f32' },
+                                              new Uint8Array(x.buffer, x.byteOffset, x.byteLength), this.check.timeoutMs);
+    return new Float32Array(blob.slice().buffer);
+  }
+
+  async _checkOne(d, x, y, n, H) {
+    const checker = this._checkerFor(d);
+    if (!checker) { this.log({ event: 'math_check_skipped', name: d.name, why: 'no other device to check with' }); return null; }
+    let want = await this._recompute(checker, d, x, n, H);
+    let v = verdict(y, want), by = checker.name;
+    const pass = (q) => q.cos !== null && q.rel !== null && q.cos >= this.check.cos && q.rel <= this.check.rel;
+    // two devices disagree and neither is the host's own: the host's own device settles it
+    if (!pass(v) && !checker.reserve) {
+      const host = [...this.devices.values()].find((o) => o.reserve && o.alive && o !== d);
+      if (host) {
+        const third = await this._recompute(host, d, x, n, H);
+        if (pass(verdict(y, third))) {            // the device was right: the checker's math is off
+          this._judge(checker, verdict(want, third), 'its checks disagreed with the host');
+          v = verdict(y, third); by = host.name; want = third;
+        } else { v = verdict(y, third); by = host.name; }
+      }
+    }
+    this.log({ event: 'math_check', name: d.name, layers: d.loaded, by, ...v, ok: pass(v) });
+    this._judge(d, v, 'its math did not match');
+    return { name: d.name, by, ...v, ok: pass(v) };
+  }
+
+  _judge(d, v, why) {
+    const C = this.check;
+    if (v.cos !== null && v.rel !== null && v.cos >= C.cos && v.rel <= C.rel) { this.strikes.delete(d.name); return; }
+    const near = v.cos !== null && v.rel !== null && v.cos >= C.nearCos && v.rel <= C.nearRel;
+    const k = (this.strikes.get(d.name) || 0) + 1;
+    this.strikes.set(d.name, k);
+    if (near && k < C.strikes) {
+      this.log({ event: 'math_check_near', name: d.name, strikes: k, note: 'close to the line: checking again with other rows' });
+      setTimeout(() => this.runChecks(d.name).catch(() => {}), C.recheckMs);
+      return;
+    }
+    if (d.reserve) { this.log({ event: 'math_check_host_wrong', name: d.name, ...v }); return; }   // never ban the host's own device
+    this.banned.set(d.name, Date.now() + C.banMs);
+    this.strikes.delete(d.name);
+    this.log({ event: 'device_failed_math', name: d.name, ...v, note: `${why}: banned for a day` });
+    if (this.onBan) { try { this.onBan(d.name, C.banMs); } catch (e) {} }
+    try { d.link.close(); } catch (e) {}
   }
 
   ready(timeoutMs = 600000) {
@@ -319,6 +462,7 @@ export class PageFleet {
       // contribution credit (11-27): the host counts the words each device really helped
       // write (it ran the chain, so a device can't claim work it didn't do)
       const crew = this._crewNow();
+      this.lastIds = ids.slice(-32);                  // math checks use rows like real ones
       let n = 0;
       const onToken = opts.onToken;
       try {

@@ -220,6 +220,7 @@ export class Contributor {
                                  onChat: (link, from) => this._serveChat(link, from) });
     this.meet.onHandover = (m) => this._handover(m);
     this.meet.onMove = (m) => this.moveTo(m.crew, m.why);
+    this.meet.onBans = (bans) => { this.bans = bans; if (this.fleet) this.fleet.setBans(bans); };
     await this.meet.ready;
   }
 
@@ -312,7 +313,8 @@ export class Contributor {
     if (g !== this.gen || this.stopped) return;            // the lease moved while it loaded
     this.kit = kit;
     this.fleet = new PageFleet({ model: kit.model, edges: kit.edges, makeLocal: kit.makeLocal,
-                                 say: this.say, log: this.log, ...this.fleetOpts });
+                                 say: this.say, log: this.log, onBan: (dev, ms) => this.meet.ban(dev, ms), ...this.fleetOpts });
+    if (this.bans) this.fleet.setBans(this.bans);
     for (const [link, from] of this.pending || []) this.fleet.add(link, from);
     this.pending = [];
     // 11-26: the hosting device can carry layers too: its own device page on an in-page link.
