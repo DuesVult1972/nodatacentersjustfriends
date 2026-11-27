@@ -9,7 +9,7 @@ file is the honest list, and each line is a checklist item.
 
 | Rule / feature | Python host | Page host | Why it matters | Plan |
 |---|---|---|---|---|
-| **Math checks** (spot-check device math, recheck near misses, bench liars) | ✅ (weak measure: see below) | ✅ 11-27 (`mathcheck_test`: a liar caught, banned, refused) | A stranger's device could return wrong numbers | Done. Limit: checks are sent the plain way, so a device that cheats *only* inside the chain isn't caught yet → chain-shaped checks next |
+| **Math checks** (spot-check device math, recheck near misses, bench liars) | ✅ (weak measure: see below) | ✅ 11-27 (`mathcheck_test`: a liar caught, banned, refused) | A stranger's device could return wrong numbers | Done, including checks shaped like real chain traffic: a device that cheats only inside the chain is caught and found by leaving devices out one at a time (`mathcheck_test`) |
 | **Bans** for devices caught cheating | ✅ | ✅ 11-27 (kept by the meeting point: every later host refuses) | Same | Done |
 | **Probation** (a device that dropped needs 10 min steady before carrying again) | ✅ | ✅ 11-27 (`parity_test`) | A flaky phone keeps breaking the chain | Done |
 | **Helpers seed + check** (weak devices keep layer pieces for others, check math) (#180/#181) | ✅ | ✅ 11-27 (`parity_test`; helpers are preferred checkers) | Weak devices sit idle; every load comes from Hugging Face | Done |

@@ -190,6 +190,7 @@ export class PageFleet {
   // carries again only after PROBATION_MS steady, unless the crew can't run without it.
   // Mass drops (several within seconds: the host's side, a deploy) don't count.
   onProbation(d) {
+    if (this.suspect === d.name) return true;          // left out while hunting a chain cheater
     const t = this.dropped && this.dropped.get(d.name);
     return !!t && Date.now() - (d.since || 0) < this.probationMs;
   }
@@ -476,8 +477,59 @@ export class PageFleet {
         const r = await this._checkOne(c.d, c.x, c.y, n, H);
         if (r) results.push(r);
       }
+      // every device passed on its own: now the same kind of rows down the REAL chain (frames
+      // shaped exactly like an answer's), so a device that behaves on checks but cheats only
+      // inside the chain is caught too
+      if (!only && results.length && results.every((r) => r.ok)) {
+        const r = await this._chainCheck(cases[0].x, n, H);
+        if (r) results.push(r);
+      }
     } finally { this.checking = false; }
     return results;
+  }
+
+  async _chainCheck(x0, n, H) {
+    const chain = this.coordinator && this.coordinator.stages.find((st) => st instanceof ChainStage);
+    if (!chain) return null;
+    const members = chain.stages.map((st) => [...this.devices.values()].find((d) => d.stage === st)).filter(Boolean);
+    if (!members.length) return null;
+    const a = Math.min(...members.map((d) => d.loaded[0])), b = Math.max(...members.map((d) => d.loaded[1]));
+    const outside = [...this.devices.values()].filter((o) => o.alive && o.measured && o.measured.budget_mb > 0 && !members.includes(o) && !this.isBanned(o.name));
+    const checker = outside.find((o) => o.reserve) || outside[0];
+    if (!checker) { this.log({ event: 'chain_check_skipped', why: 'no device outside the chain to check with' }); return null; }
+    const session = `ph${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    let y;
+    try { y = await chain.forward(session, 0, x0, n); } finally { await chain.reset(session).catch(() => {}); }
+    const { blob } = await checker.stage.call({ op: 'check', model: this.model.model_id, start: a, end: b, n, hidden: H, wire: 'f32' },
+                                              new Uint8Array(x0.buffer, x0.byteOffset, x0.byteLength), this.check.timeoutMs);
+    const v = verdict(y, new Float32Array(blob.slice().buffer));
+    const ok = v.cos !== null && v.rel !== null && v.cos >= this.check.cos && v.rel <= this.check.rel;
+    this.log({ event: 'chain_check', devices: members.map((d) => d.name), layers: [a, b], by: checker.name, ...v, ok });
+    if (!ok) this._findChainCheater(members, x0, n, H);
+    return { name: 'chain', by: checker.name, ...v, ok };
+  }
+
+  // the chain is wrong but each device alone was right: leave one device out at a time
+  // (if the others can still hold the model) until the chain is right again
+  async _findChainCheater(members, x0, n, H) {
+    if (this.hunting) return;
+    this.hunting = true;
+    try {
+      for (const d of members) {
+        if (!d.alive || d.reserve) continue;
+        this.suspect = d.name;
+        this.coordinator = null; this._schedule();
+        try { await this.ready(180000); } catch (e) { break; }
+        if (this.stages.includes(d.stage)) continue;      // couldn't plan without it
+        const r = await this._chainCheck(x0, n, H).catch(() => null);
+        if (r && r.ok) {
+          this.suspect = null;
+          this._judge(d, { cos: 0, rel: 9 }, 'it cheated only inside the chain');
+          return;
+        }
+      }
+      this.log({ event: 'chain_check_unresolved', note: 'the chain disagrees but no single device explains it' });
+    } finally { this.suspect = null; this.hunting = false; }
   }
 
   _checkerFor(d) {

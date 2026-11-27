@@ -43,15 +43,16 @@ const fleet = new PageFleet({ model, edges, budgets, hostMax: 4, workers: 3, set
   makeLocal: (a, b) => page.createCpuEngine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }),
   log: (e) => { events.push(e); if (['plan', 'chat_ready', 'worker_lost', 'math_check', 'math_check_near', 'device_failed_math', 'device_refused', 'math_check_skipped'].includes(e.event)) console.log('  ' + JSON.stringify(e).slice(0, 220)); } });
 const { decodeFrame, encodeFrame } = await import(ROOT + 'mesh/static/pagehost.mjs');
-const links = {}, liar = { on: false, name: '' };
-for (const name of ['dev-a', 'dev-b', 'dev-c']) {
+const links = {}, liar = { on: false, name: '', chainOnly: false };
+for (const name of ['dev-a', 'dev-b', 'dev-c', 'dev-d']) {
   const [hostEnd, devEnd] = linkPair(5);
   {                                 // the liar (a device carrying layers, picked below): its replies come back scrambled
     const send = devEnd.send;
     devEnd.send = (d) => {
       if (liar.on && liar.name === name && d instanceof ArrayBuffer) {
         const { header, blob } = decodeFrame(d);
-        if (header.op === 'forward' && header.ok && blob.length) {
+        // a chain-only liar scrambles only the chain's final reply (no q_ms: not a direct request)
+        if (header.op === 'forward' && header.ok && blob.length && (!liar.chainOnly || header.q_ms === undefined)) {
           const u = new Uint16Array(blob.slice().buffer);
           for (let i = 0; i < u.length; i += 3) u[i] ^= 0x8000;          // flip the sign of every third number
           return send(encodeFrame(header, new Uint8Array(u.buffer)));
@@ -97,6 +98,22 @@ const [h2, d2] = linkPair(5);
 page.workerMain({ shardUrl: '/shard', wsUrl: '', connect: () => d2, onStatus: () => {} });
 await fleet.add(h2, liar.name);
 check(events.some((e) => e.event === 'device_refused' && e.name === liar.name), 'when it comes back it is refused');
+// a sneakier liar: honest on direct checks, cheats only on real chain traffic (the last device)
+liar.on = false;
+await fleet.ready();
+liar.name = [...fleet.devices.values()].filter((d) => d.loaded && fleet.stages.includes(d.stage)).sort((a, b) => b.loaded[0] - a.loaded[0])[0].name;
+liar.chainOnly = true; liar.on = true;
+console.log('      the chain-only liar:', liar.name);
+const before = bans.length;
+r = await fleet.runChecks();
+console.log('     ', JSON.stringify(r));
+check(r.filter((x) => x.name !== 'chain').every((x) => x.ok), 'it passes every direct check (honest there)');
+check(r.some((x) => x.name === 'chain' && !x.ok), 'but the check shaped like real chain traffic catches the chain');
+for (let i = 0; i < 720 && bans.length === before; i++) await new Promise((ok) => setTimeout(ok, 250));
+check(bans.includes(liar.name), `the hunt finds it (${bans.slice(before).join(', ') || 'nobody'}) and bans it`);
+await fleet.ready();
+liar.on = false;
+check((await ask()) === 0, 'the crew still answers exactly');
 console.log(fails ? `${fails} FAILED` : 'MATH CHECKS: ALL PASS');
 fleet.close();
 process.exit(fails ? 1 : 0);
