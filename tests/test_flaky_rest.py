@@ -1,4 +1,5 @@
-"""11-26: a device that drops while loading twice in 30 min rests (no layers) for 30 min."""
+"""11-26 (Butch): a device that dropped out carries layers again only after staying connected
+10 minutes; a new device carries at once."""
 import time
 import types
 import unittest
@@ -6,17 +7,25 @@ import unittest
 from mesh import fleet
 
 
-class FlakyTest(unittest.TestCase):
-    def test_rests_after_two_drops(self):
-        cls = [c for c in vars(fleet).values() if isinstance(c, type) and hasattr(c, "_note_flaky")][0]
-        f = types.SimpleNamespace(peers={"M3": types.SimpleNamespace(dev="m3", name="M3")})
-        peer = f.peers["M3"]
-        cls._note_flaky(f, ["M3"])
-        self.assertFalse(cls._resting(f, peer))
-        cls._note_flaky(f, ["M3"])
-        self.assertTrue(cls._resting(f, peer))
-        f._flaky["m3"] = [time.time() - 1900, time.time() - 1850]   # long ago: back in
-        self.assertFalse(cls._resting(f, peer))
+class ProbationTest(unittest.TestCase):
+    def setUp(self):
+        self.cls = [c for c in vars(fleet).values() if isinstance(c, type) and hasattr(c, "_note_drop")][0]
+        self.f = types.SimpleNamespace(peers={})
+
+    def test_new_device_carries(self):
+        self.assertFalse(self.cls._resting(self.f, types.SimpleNamespace(dev="new", name="N", joined=time.time())))
+
+    def test_dropped_device_waits_until_steady(self):
+        self.cls._note_drop(self.f, "m3", "M3")
+        back = types.SimpleNamespace(dev="m3", name="M3", joined=time.time())          # woke up and rejoined
+        self.assertTrue(self.cls._resting(self.f, back))
+        back.joined = time.time() - 11 * 60                                             # pretend it stayed 11 min
+        self.f._drops["m3"] = back.joined - 5
+        self.assertFalse(self.cls._resting(self.f, back))
+
+    def test_old_drops_forgotten(self):
+        self.f._drops = {"m3": time.time() - 3 * 3600}
+        self.assertFalse(self.cls._resting(self.f, types.SimpleNamespace(dev="m3", name="M3", joined=time.time())))
 
 
 if __name__ == "__main__":

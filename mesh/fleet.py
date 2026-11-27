@@ -59,7 +59,7 @@ CRASH_TTL = 24 * 3600   # a crash lowers the limit for a day, then it is retried
 LOAD_SETTLE_S = 60.0    # a device that dies this soon after loading failed that load
 CHECK_EVERY_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_CHECK_EVERY_S", "900"))  # repeat math check while idle
 BAD_MATH_TTL = 24 * 3600   # a device that failed the math check carries no layers for a day
-FLAKY_DROPS, FLAKY_WINDOW_S, FLAKY_REST_S = 2, 1800, 1800
+STEADY_S, DROP_MEMORY_S = 600, 7200   # a device that dropped: 10 min steady before layers (drops remembered 2 h)
 MEASURE_KEEP_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_MEASURE_KEEP_S", str(12 * 3600)))   # a device's last test stays good this long
 # 11-26 live: the RTX scored 0.9987 / 1.0 / 0.9989 / 0.983 / 0.993 on the same 47 layers;
 # one input that flips an expert choice moved it under 0.99 and benched the whole crew for
@@ -648,6 +648,9 @@ class Fleet:
             note="this device gets fewer layers from now on")
 
     def _on_lost(self, peer) -> None:
+        busy = getattr(peer, "loaded", None) or any(x is peer for x in self.seats)
+        if busy and "reconnected" not in (getattr(peer, "lost_why", "") or ""):
+            self._note_drop(peer.dev or peer.name, peer.name)
         # 11-25 (DEVICE_RULES rule 6): a page killed right after its load finished, or by
         # its first work, leaves no crash marker (the load completed), so the host kept
         # handing it the same slice and an answer failed every time it died ("tonight").
@@ -803,25 +806,29 @@ class Fleet:
         finally:
             peer.send_lock.release()
 
-    # 11-26: a device that drops while loading, again and again (a laptop going to sleep),
-    # kept being planned in and the crew never launched. Twice within FLAKY_WINDOW_S ->
-    # no layers for FLAKY_REST_S (it can still help: seeding, checks, Scout).
+    # 11-26 (Butch: "we should check to see if it has re-joined the crew but not keep trying
+    # to force layers on it"): a sleeping laptop wakes for a moment, reconnects, takes
+    # layers, and is gone again - and the crew re-plans every time. A device that dropped
+    # (while loading or serving) in the last DROP_MEMORY_S must stay connected STEADY_S
+    # before it carries layers again; meanwhile it can help (seeding, checks). New
+    # devices carry at once.
     def _note_flaky(self, names) -> None:
-        now = time.time()
-        self._flaky = getattr(self, "_flaky", {})
         for name in names:
             peer = self.peers.get(name)
-            dev = (peer.dev if peer else "") or name
-            hits = [t for t in self._flaky.get(dev, []) if now - t < FLAKY_WINDOW_S] + [now]
-            self._flaky[dev] = hits
-            if len(hits) == FLAKY_DROPS:
-                log("device_resting", name=name, dev=dev, minutes=FLAKY_REST_S // 60,
-                    note=f"dropped while loading {FLAKY_DROPS} times: no layers for a while, so the crew can launch")
+            self._note_drop((peer.dev if peer else "") or name, name)
+
+    def _note_drop(self, dev: str, name: str) -> None:
+        self._drops = getattr(self, "_drops", {})
+        self._drops[dev] = time.time()
+        log("device_on_probation", name=name, dev=dev, minutes=STEADY_S // 60,
+            note="dropped out: layers again only after it stays connected a while")
 
     def _resting(self, peer) -> bool:
-        hits = getattr(self, "_flaky", {}).get(peer.dev or peer.name, [])
-        recent = [t for t in hits if time.time() - t < FLAKY_WINDOW_S]
-        return len(recent) >= FLAKY_DROPS and time.time() - recent[-1] < FLAKY_REST_S
+        dropped = getattr(self, "_drops", {}).get(peer.dev or peer.name, 0)
+        if not dropped or time.time() - dropped > DROP_MEMORY_S:
+            return False
+        joined = getattr(peer, "joined", 0) or 0
+        return joined <= dropped + 1 or time.time() - joined < STEADY_S
 
     def _max_layers(self, peer, use_kind: bool = True, resting_counts: bool = True) -> int:
         if resting_counts and self._resting(peer):
