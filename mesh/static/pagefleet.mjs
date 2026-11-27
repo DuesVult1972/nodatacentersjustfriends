@@ -359,7 +359,7 @@ export class PageFleet {
   _chainFailed(co, e) {
     // only when two devices couldn't link to each other (a home router in the way); a device
     // that dropped is just a drop: re-plan, keep the chain
-    if (!co || !co.stages.some((st) => st instanceof ChainStage) || !/no chain link/.test(String(e && e.message || e))) return;
+    if (!co || !Array.isArray(co.stages) || !co.stages.some((st) => st instanceof ChainStage) || !/no chain link/.test(String(e && e.message || e))) return;
     this.chainOffUntil = Date.now() + 600000;
     this.log({ event: 'chain_off', why: String(e && e.message || e), minutes: 10 });
   }
