@@ -84,9 +84,14 @@ button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:12px 18p
 try {
   const saved = JSON.parse(localStorage.getItem("ndc_token") || '""');
   const q = new URLSearchParams(location.search);
+  const go = () => location.replace(location.pathname.replace(/invite([.]html)?$/, "") + "?token=" + encodeURIComponent(saved) + location.hash);
   if (saved && !q.get("token") && !sessionStorage.getItem("ndc_autojoin")) {
     sessionStorage.setItem("ndc_autojoin", "1");
-    location.replace(location.pathname.replace(/invite([.]html)?$/, "") + "?token=" + encodeURIComponent(saved) + location.hash);
+    go();
+  } else if (saved) {
+    // never a dead end for an invited browser: keep trying every 2 minutes (the host may
+    // be down, or the code may come back); a stranger with no saved code is left alone
+    setTimeout(go, 120000);
   }
 } catch (e) {}
 </script><main><img src="/static/fox/hero.webp" alt=""><h1>You need an invite</h1>
