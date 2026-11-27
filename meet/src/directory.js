@@ -56,7 +56,9 @@ export class Directory {
       const devices = (Array.isArray(r.devices) ? r.devices : []).slice(0, 2000)
         .map((d) => ({ dev: String(d.dev || '').slice(0, 40), role: d.role === 'device' ? 'device' : 'visitor', mem: Math.max(0, Math.min(1e6, +d.mem || 0)), tier: tierOf(d.tier) }));
       const c = { crew: r.crew, model: String(r.model || 'default').slice(0, 80), devices, at: now,
-                  host: r.host && typeof r.host === 'object' ? { dev: String(r.host.dev || ''), ready: !!r.host.ready, inFlight: +r.host.inFlight || 0 } : null,
+                  host: r.host && typeof r.host === 'object' ? { dev: String(r.host.dev || ''), ready: !!r.host.ready, inFlight: +r.host.inFlight || 0,
+                                                                   phase: String(r.host.phase || '').slice(0, 120) } : null,
+                  gear: r.host && Array.isArray(r.host.gear) ? r.host.gear.slice(0, 40) : [],
                   shortSince: old.shortSince || 0 };
       for (const d of devices) { const p = this.pending.get(d.dev); if (p && p.crew === r.crew) this.pending.delete(d.dev); }
       this.crews.set(r.crew, c);
@@ -92,7 +94,7 @@ export class Directory {
         list.push({ crew: c.crew, model: c.model, devices: c.devices.filter((d) => d.role === 'device').length,
                     visitors: c.devices.filter((d) => d.role === 'visitor').length, mem_mb: this.memOf(c),
                     need_mb: await this.needMb(c.model), tier: this.tierOfCrew(c) || null, host: c.host, short_since: c.shortSince || null,
-                    words_served: this.servedBy.get(c.crew) || 0 });
+                    words_served: this.servedBy.get(c.crew) || 0, gear: c.gear || [] });
       }
       list.sort((a, b) => crewNo(a.crew) - crewNo(b.crew));
       return Response.json({ crews: list, network_words: this.total, at: now });

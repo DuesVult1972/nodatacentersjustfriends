@@ -313,7 +313,14 @@ form.ask textarea { flex: 1; border: 0; background: transparent; resize: none; f
 .steps .ic { width: 26px; height: 26px; border-radius: 50%; border: var(--bw) solid var(--ink); background: var(--white);
   display: inline-flex; align-items: center; justify-content: center; font-size: 12px; flex: none; font-weight: 900; transition: background .3s; }
 .steps li.done { color: var(--ink); } .steps li.done .ic { background: var(--green); color: #fff; }
-.steps li.now { color: var(--ink); } .steps li.now .ic { background: var(--mustard); }
+.steps li.now { color: var(--ink); } .steps li.now .ic { background: var(--mustard); position: relative; }
+/* 11-27 (Butch: "progress loading rings on all the steps so people don't think it's stuck") */
+.steps li.now .ic::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; border: 3px solid transparent;
+  border-top-color: var(--green); border-right-color: var(--green); animation: ndc-spin 0.9s linear infinite; }
+@keyframes ndc-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .steps li.now .ic::after { animation-duration: 3s; } }
+.steps .took { color: var(--muted); font-weight: 600; font-size: 12px; margin-left: 6px; }
+.pulse { cursor: pointer; }
 .steps li.err { color: var(--bad); } .steps li.err .ic { background: var(--coral); }
 .bar { height: 14px; border: var(--bw) solid var(--ink); border-radius: 99px; overflow: hidden; margin-top: 6px; background: var(--white); }
 .bar i { display: block; height: 100%; width: 0; transition: width .4s;
@@ -1489,7 +1496,9 @@ function loadShader() {
   })();
   return SHADER;
 }
-function wstep(k, cls) { WK.phase = k; WK.cls = cls || 'now'; }
+function wstep(k, cls) { if (WK.phase !== k) WK.stepAt = Date.now(); WK.phase = k; WK.cls = cls || 'now'; }
+// 11-27: while a step runs, its ring spins and its time counts up, so it never looks stuck
+setInterval(() => { if (WK.started && !isOnline() && WK.cls !== 'err') { if (VIEW === 'welcome') paintWelcome(); if (VIEW === 'gear') paintGear(); } }, 1000);
 function say(s) {
   const plain = String(s).replace(/<[^>]+>/g, '');
   WK.lines.push(plain); if (WK.lines.length > 60) WK.lines.shift();
@@ -1690,7 +1699,9 @@ function stepsHTML() {
     online: 'Online and contributing' + (WK.pool === 'scout' ? ' · carrying Scout for others' : '') + (WK.work ? ' · ' + WK.work : '') };
   return ORDER.map((k, j) => {
     const cls = j < i || (k === 'online' && isOnline()) ? 'done' : j === i ? WK.cls : '';
-    return `<li data-k="${k}" class="${cls}"><span class="ic">${cls === 'done' ? '✓' : j + 1}</span><span style="flex:1">${esc(labels[k])}` +
+    const secs = cls === 'now' && WK.stepAt ? Math.round((Date.now() - WK.stepAt) / 1000) : 0;
+    const took = cls === 'now' ? (k === 'load' && WK.pct > 0 && WK.pct < 100 ? `${Math.round(WK.pct)}%` : '') + (secs >= 5 ? (k === 'load' && WK.pct > 0 && WK.pct < 100 ? ' · ' : '') + (secs < 120 ? secs + ' s' : Math.round(secs / 60) + ' min') : '') : '';
+    return `<li data-k="${k}" class="${cls}"><span class="ic">${cls === 'done' ? '✓' : j + 1}</span><span style="flex:1">${esc(labels[k])}${took ? `<span class="took">${took}</span>` : ''}` +
       (k === 'load' && WK.dl && WK.pct < 100 ? `<div class="bar"><i style="width:${WK.pct}%"></i></div>` : '') + '</span></li>';
   }).join('');
 }
@@ -1911,7 +1922,7 @@ APP_PAGE = (r"""<!doctype html>
   <button class="mark" id="home-btn" onclick="go('home')" aria-label="Home">No Data Centers,<br><b>Just Friends</b></button>
   <button class="why-btn" id="why-btn" onclick="toggleWhy()" aria-expanded="false" aria-controls="why-pop">why?</button>
   <div class="spacer"></div>
-  <span class="pulse" id="pulse" aria-live="polite"><i></i>…</span>
+  <span class="pulse" id="pulse" aria-live="polite" role="button" tabindex="0" title="See the devices in the crew" onclick="go('gear')" onkeydown="if(event.key==='Enter')go('gear')"><i></i>…</span>
   <button class="btn small" id="new-btn" onclick="go('chat/' + newChat().id)" aria-label="New chat">+ New</button>
   <nav class="tabs" aria-label="Sections">
     <button data-tab="home" onclick="go('home')" aria-selected="true">Home</button>

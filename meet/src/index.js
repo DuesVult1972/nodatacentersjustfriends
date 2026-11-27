@@ -316,7 +316,12 @@ export class Meet {
       case 'status': {               // the host: is its crew answering, how busy (11-27, crews)
         const L = this.lease;
         if (L && L.holder === me.dev) {
-          this.hostStatus = { ready: !!m.ready, inFlight: Math.max(0, +m.inFlight || 0), at: now };
+          const names = new Map(this.peers().map((p) => [p.dev, String(p.name || '').slice(0, 40)]));
+          const gear = Array.isArray(m.gear) ? m.gear.slice(0, 40).map((g) => ({
+            dev: String(g.dev || '').slice(0, 40), name: names.get(String(g.dev || '')) || 'a device', host: !!g.host,
+            layers: Array.isArray(g.layers) ? g.layers.slice(0, 2).map((x) => +x || 0) : null, state: g.state === 'serving' ? 'serving' : 'standby',
+            kind: g.kind ? String(g.kind).slice(0, 24) : null, ms_per_layer: +g.ms_per_layer || null, memory_mb: +g.memory_mb || null })) : null;
+          this.hostStatus = { ready: !!m.ready, inFlight: Math.max(0, +m.inFlight || 0), at: now, gear, phase: String(m.phase || '').slice(0, 120) };
           // the work each device did, counted by the host (contribution credit, 11-27)
           this.work = this.work || { devs: {}, served: 0 };
           if (m.work && typeof m.work === 'object') {
@@ -504,7 +509,8 @@ export class Meet {
     this.work = { devs: {}, served: 0 };
     const body = { crew: this.crew, model: this.model || 'default', work: work.devs, served: work.served,
                    devices: this.peers().map((p) => ({ dev: p.dev, role: p.role || (p.score > 0 ? 'device' : 'visitor'), mem: p.mem || 0, tier: p.tier || '' })),
-                   host: L && L.expires > now ? { dev: L.holder, ready: !!(hs && hs.ready), inFlight: hs ? hs.inFlight : 0 } : null };
+                   host: L && L.expires > now ? { dev: L.holder, ready: !!(hs && hs.ready), inFlight: hs ? hs.inFlight : 0,
+                                                  phase: hs ? hs.phase : '', gear: hs ? hs.gear : null } : null };
     let sent = false;
     try {
       const r = await this.env.DIR.get(this.env.DIR.idFromName(dirName(this.model)))

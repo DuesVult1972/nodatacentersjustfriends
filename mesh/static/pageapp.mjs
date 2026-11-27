@@ -219,15 +219,17 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const mine = crews.find((x) => x.crew === (c.crew || 'net')) || crews[0] || null;
     const ready = !!(mine && mine.host && mine.host.ready) || (c.role === 'host' && c.fleet && c.fleet.status === 'ready');
     const online = crews.reduce((a, x) => a + x.devices, 0);
-    const gear = c.fleet ? [...c.fleet.devices.values()].map((d) => ({ name: d.name, kind: d.measured && d.measured.kind, layers: d.loaded,
-      state: c.fleet.stages.includes(d.stage) ? 'serving' : 'standby', ms_per_layer: d.measured && d.measured.ms_per_layer, this: d.reserve, pool: 'crew' })) : [];
+    // every device in this page's crew, as the host reports it (11-27: the friends bubble opens these)
+    const gear = ((mine && mine.gear) || []).map((d) => ({ name: d.name + (d.host ? ' (hosting)' : ''), kind: d.kind, layers: d.layers && d.layers[1] > d.layers[0] ? d.layers : null,
+      state: d.state, ms_per_layer: d.ms_per_layer, memory_mb: d.memory_mb, this: d.dev === c.dev, pool: 'crew' }));
+    const phase = mine && mine.host && mine.host.phase;
     const facts = c.facts || {};
     return {
       demo: false, at: Date.now() / 1000, status: c.fleet ? c.fleet.status : '',
       counts: { online, contributing: online, active: ready && mine && mine.host ? Math.min(online, mine.host.inFlight ? online : 0) : 0 },
       regions: [{ name: 'Home', spot: '', online, available: online, active: 0, you: true }],
       gear, host_layers: 0,
-      crew: { available: ready, why: ready ? '' : (crews.length ? 'the crew is getting ready' : 'no crew right now: press Contribute to start one'), model: crewModel(), preview: true,
+      crew: { available: ready, why: ready ? '' : phase ? 'the crew is getting ready: ' + phase : (crews.length ? 'the crew is getting ready' : 'no crew right now: press Contribute to start one'), model: crewModel(), preview: true,
               recovering: c.fleet && String(c.fleet.status).startsWith('a device dropped') ? c.fleet.status : '' },
       scout: { available: false, why: 'Scout runs on computers with a graphics chip, on the device itself', model: '', state: 'off', where: 'off', pool: null },
       me: { eligible: true, why: '', host: c.role === 'host' },   // everyone can ask the crew; contributors go first in line

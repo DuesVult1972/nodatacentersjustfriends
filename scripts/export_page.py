@@ -254,7 +254,8 @@ async function tick() {
       el.querySelector('.bar i').style.width = pct + '%';
       el.querySelector('.m1').textContent = gb(c.mem_mb) + ' of ' + gb(c.need_mb) + ' the model needs (' + pct + '%)';
       el.querySelector('.m2').textContent = c.devices + ' device' + (c.devices === 1 ? '' : 's') + ' · ' + c.visitors + ' asking · '
-        + (c.host ? c.host.inFlight + ' answering now · ' : '') + fmt(c.words_served) + ' words written recently';
+        + (c.host ? c.host.inFlight + ' answering now · ' : '') + fmt(c.words_served) + ' words written recently'
+        + (!ready && c.host && c.host.phase ? ' · now: ' + c.host.phase : '');
       return el;
     }));
     if (!crews.length) box.textContent = 'No crews right now. Open the site and press Contribute to start one.';

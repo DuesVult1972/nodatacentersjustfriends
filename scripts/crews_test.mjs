@@ -62,6 +62,12 @@ try {
   check(s2.words < 9999 && s3.words === 0 && s1.network_words === 10, "a device that isn't the host can't credit itself");
   list = await crews();
   check(list.find((x) => x.crew === a.crew).words_served === 10, 'the network view sees words written per crew');
+  // 11-27: the host's device tiles and what the crew is doing reach everyone
+  a.m.status({ ready: false, inFlight: 0, phase: 'loading layers', gear: [{ dev: 'devone1', host: true, layers: [0, 12], state: 'serving', kind: 'desktop' }, { dev: 'devtwo2', layers: [12, 24], state: 'serving' }] });
+  await sleep(1500);
+  list = await crews();
+  const ca = list.find((x) => x.crew === a.crew);
+  check(ca.gear.length === 2 && ca.gear[0].name === 'devone1' && ca.host.phase === 'loading layers', 'every page sees the crew\'s devices and what it is doing');
   // a model the site doesn't serve falls back to the main model (never an empty directory);
   // two served models side by side: scripts/models_test.mjs
   const other = await (await fetch(`${BASE}/crews?${TOK}&model=other-model`)).json();

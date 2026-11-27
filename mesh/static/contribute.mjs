@@ -180,7 +180,12 @@ export class Contributor {
         const t = byDev[dev] || (byDev[dev] = { words: 0, layer_words: 0 });
         t.words = Math.max(t.words, w.words); t.layer_words += w.layer_words;
       }
-      this.meet.status({ ready: !!this.fleet.coordinator, inFlight: this.fleet.inFlight, work: byDev, served });
+      // 11-27: the crew's devices and what it is doing, for everyone's device tiles and status
+      const gear = [...this.fleet.devices.values()].slice(0, 40).map((d) => ({
+        dev: d.name.endsWith(' (host)') ? this.dev : d.name, host: !!d.reserve, layers: d.loaded || null,
+        state: this.fleet.stages.includes(d.stage) ? 'serving' : 'standby', kind: d.measured ? d.measured.kind : null,
+        ms_per_layer: d.measured ? d.measured.ms_per_layer : null, memory_mb: d.measured && d.measured.mem ? d.measured.mem.tested_mb : null }));
+      this.meet.status({ ready: !!this.fleet.coordinator, inFlight: this.fleet.inFlight, work: byDev, served, gear, phase: String(this.fleet.status || '').slice(0, 120) });
     }, 5000);
     // the score grows while the page stays online (a just-joined device ramps over 15 min);
     // a host that stepped down is at 0 at the meeting point until it says its score again
