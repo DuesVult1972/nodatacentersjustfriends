@@ -403,8 +403,11 @@ document.getElementById('go').onclick=async()=>{
                     peer = state.fleet.peers.get(name)
                     if not peer:
                         continue
+                    # 11-26 bug: the way back had no invite code, so returning pages hit the
+                    # invite screen (a dead end nobody can click through on a friend's machine)
+                    back = req["back"] + ("&" if "?" in req["back"] else "?") + "token=" + quote(str(state.token))
                     url = (f"{req['site']}/?token={quote(str(state.token))}&contribute=1"
-                           f"&return={quote(req['back'], safe='')}&until={until}")
+                           f"&return={quote(back, safe='')}&until={until}")
                     if state.fleet._tell(peer, {"op": "goto", "url": url}):
                         sent.append(name)
                 print(json.dumps({"event": "test_move", "sent": sent, "until": until}), flush=True)

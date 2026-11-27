@@ -76,7 +76,7 @@ export async function main({ code = '' } = {}) {
     c.contribute();
     role();
   }
-  // a timed visit (test moves from the old site): go back when the time is up
+  // a timed visit (test moves from the old site): go back when the time is up (at once if past)
   const back = q.get('return'), until = +q.get('until') || 0;
   if (back && until && /^https:\/\//.test(back)) {
     setTimeout(() => { location.href = back; }, Math.max(0, until - Date.now()));
