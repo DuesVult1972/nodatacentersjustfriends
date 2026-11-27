@@ -45,14 +45,29 @@ export function verdict(got, want) {
   return { cos: fin(cos), rel: fin(rel), cos_all: fin(c1), cos_bulk: fin(c2) };
 }
 
+const TESTS_KEY = 'ndc_tests', TEST_TTL_MS = 12 * 3600e3;
+function rememberedTest(dev) {
+  try { const t = JSON.parse(globalThis.localStorage.getItem(TESTS_KEY) || '{}')[dev]; return t && Date.now() - t.at < TEST_TTL_MS ? t : null; } catch (e) { return null; }
+}
+function rememberTest(dev, testedMb) {
+  try {
+    const all = JSON.parse(globalThis.localStorage.getItem(TESTS_KEY) || '{}');
+    for (const [k, v] of Object.entries(all)) if (Date.now() - v.at > TEST_TTL_MS) delete all[k];
+    const old = all[dev];
+    all[dev] = { tested_mb: old && Date.now() - old.at < TEST_TTL_MS ? Math.max(old.tested_mb, testedMb) : testedMb, at: Date.now() };
+    globalThis.localStorage.setItem(TESTS_KEY, JSON.stringify(all));
+  } catch (e) {}
+}
+
 export class PageFleet {
   constructor({ model, edges, makeLocal = null, hostMs = 5, hostMax = 0, budgets = null,
                 settleMs = 1500, workers = 1, say = () => {}, log = () => {}, upgrade = UPGRADE,
-                measureOverride = null, spikeMaxMb = null, reserveGraceMs = 20000, chain = true, check = {}, onBan = null }) {
+                measureOverride = null, spikeMaxMb = null, reserveGraceMs = 20000, chain = true, check = {}, onBan = null, probationMs = 600000 }) {
     Object.assign(this, { model, edges, makeLocal, hostMs, hostMax, budgets, settleMs, workers, say, log,
                           upgrade: { ...UPGRADE, ...upgrade }, measureOverride, spikeMaxMb, reserveGraceMs, chain });
     this.chainOffUntil = 0;            // a chain that failed: the star way for a while
     this.check = { ...CHECK, ...check };
+    this.probationMs = probationMs;
     this.onBan = onBan;                // tell the meeting point (every later host refuses the device too)
     this.banned = new Map();           // dev -> until (ms)
     this.strikes = new Map();          // dev -> near misses in a row
@@ -114,13 +129,17 @@ export class PageFleet {
     this.devices.set(name, d);
     link.addEventListener('close', () => this._lost(name, 'link closed'));
     const M = this.model;
+    // 11-27 (the Python host's rule): a device tested in the last 12 h is not pushed past what
+    // it already proved (the memory test is what kills phones)
+    const known = rememberedTest(name);
+    const spikeMax = known ? Math.min(this.spikeMaxMb || 16384, known.tested_mb) : this.spikeMaxMb;
     try {
       const layerMb = Math.floor(M.layer_bytes / 1e6) + 1;
       const { header: r } = await stage.call({
         op: 'probe', hidden: M.hidden, heads: M.heads, kv_heads: M.kv_heads, head_dim: M.head_dim,
         intermediate: M.intermediate, bits: M.bits, budgets: this.budgets,
         need_mb: Math.ceil(minLayers(M.layers) * M.layer_bytes / 1e6 / 0.8), layer_mb: layerMb,
-        spike_max_mb: this.spikeMaxMb,
+        spike_max_mb: spikeMax,
       }, undefined, 120000);
       const pings = [];
       for (let i = 0; i < 5; i++) {
@@ -128,6 +147,7 @@ export class PageFleet {
         await stage.call({ op: 'ping' }, undefined, 15000);
         pings.push(performance.now() - t);
       }
+      d.storageMb = +r.storage_mb || 0;
       d.measured = { ms_per_layer: +r.ms_per_layer, budget_mb: +(r.budget_mb ?? 400), kind: r.kind,
                      round_trip_ms: Math.round((Math.min(...pings) + 2) * 10) / 10, mem: r.mem || null };
       d.probeArgs = { op: 'probe', hidden: M.hidden, heads: M.heads, kv_heads: M.kv_heads, head_dim: M.head_dim,
@@ -135,29 +155,54 @@ export class PageFleet {
         need_mb: Math.ceil(minLayers(M.layers) * M.layer_bytes / 1e6 / 0.8), spike_max_mb: this.spikeMaxMb };
       if (this.measureOverride) Object.assign(d.measured, this.measureOverride(name, d.measured) || {});
       d.since = Date.now();
-      this.log({ event: 'device_measured', name, ...d.measured });
+      if (r.mem && r.mem.tested_mb > 0) rememberTest(name, r.mem.tested_mb);
+      this.log({ event: 'device_measured', name, ...d.measured, ...(known ? { remembered_mb: known.tested_mb } : {}) });
     } catch (e) {
       this.log({ event: 'probe_failed', name, error: String(e.message || e) });
       d.measured = { ms_per_layer: 1e6, budget_mb: 0, kind: 'no-gpu', round_trip_ms: 1e6 };
     }
     if (!d.alive) return;
-    if (this.coordinator) this._watchUpgrade(d);    // a working pool: only a clear win changes it
+    if (this.onProbation(d)) {
+      this.log({ event: 'probation', name, minutes: Math.round(this.probationMs / 60000), note: 'dropped while carrying layers: steady first' });
+      const t = setTimeout(() => { if (d.alive && this.coordinator) this._watchUpgrade(d); }, this.probationMs + 1000);
+      if (t.unref) t.unref();
+    }
+    if (this.coordinator) { this._watchUpgrade(d); this._seedHelpers(); }   // a working pool: only a clear win changes it
     else this._schedule();
   }
 
   // chain mode: devices open WebRTC links to each other; the host passes the two short
   // connection messages along (like the Python host), only between devices in the chain
   _relaySignal(from, h) {
-    if (!['offer', 'answer'].includes(h.kind) || h.purpose !== 'relay' && h.kind === 'offer') return;
+    if (!['offer', 'answer'].includes(h.kind)) return;
     const src = this.devices.get(from), dst = this.devices.get(h.to);
     if (!src || !dst || src === dst || !dst.alive) return;
+    // a device carrying layers never hands pieces out (its link is busy with answers): the
+    // only link to it is the chain; piece links go to helpers (11-27, like the Python host)
+    if (h.kind === 'offer' && h.purpose !== 'relay' && this.stages.includes(dst.stage)) return;
     const sdp = String(h.sdp || '');
     if (sdp.length > 20000) return;
     try { dst.link.send(encodeFrame({ op: 'rtc', kind: h.kind, sid: String(h.sid || '').slice(0, 40), sdp, from, ...(h.purpose === 'relay' ? { purpose: 'relay' } : {}) })); } catch (e) {}
   }
 
   // the plan: without reserve devices when the others hold the model, else with them
+  // probation (11-27, the Python host's rule): a device that dropped while carrying layers
+  // carries again only after PROBATION_MS steady, unless the crew can't run without it.
+  // Mass drops (several within seconds: the host's side, a deploy) don't count.
+  onProbation(d) {
+    const t = this.dropped && this.dropped.get(d.name);
+    return !!t && Date.now() - (d.since || 0) < this.probationMs;
+  }
+
   _planFor(live) {
+    const steady = live.filter((d) => !this.onProbation(d));
+    if (steady.length < live.length && steady.length) {
+      try { return this._planFor2(steady); } catch (e) { /* not enough without them: use them */ }
+    }
+    return this._planFor2(live);
+  }
+
+  _planFor2(live) {
     const M = this.model;
     const build = (list) => {
       const devs = list.map((d) => ({ name: d.name, ms_per_layer: d.measured.ms_per_layer,
@@ -243,10 +288,18 @@ export class PageFleet {
     const d = this.devices.get(name);
     if (!d || !d.alive) return;
     d.alive = false;
+    for (const set of (this.seeds || new Map()).values()) set.delete(name);
     for (const w of d.stage.waits.values()) w.reject(new Error(`${name}: ${why}`));
     d.stage.waits.clear();
     this.devices.delete(name);
     this.log({ event: 'worker_lost', name, why });
+    if (this.stages.includes(d.stage) && /link closed|did not answer/.test(why)) {
+      this.dropped = this.dropped || new Map();
+      const now = Date.now();
+      this.recentDrops = (this.recentDrops || []).filter((x) => now - x.t < 5000).concat({ name, t: now });
+      if (this.recentDrops.length >= 2) for (const x of this.recentDrops) this.dropped.delete(x.name);   // a mass drop
+      else this.dropped.set(name, now);
+    }
     if (this.stages.includes(d.stage)) {
       this.coordinator = null;
       this.status = `a device dropped (${name}); re-planning`;
@@ -309,9 +362,9 @@ export class PageFleet {
       if (!d || !d.alive) throw new Error(`${name} left while planning`);
       const [a, b] = ranges[i];
       if (!d.loaded || d.loaded[0] !== a || d.loaded[1] !== b) {
-        await d.stage.load(M.model_id, a, b);
+        const hello = await d.stage.load(M.model_id, a, b, 2048, { seeds: this._seedsFor(a, b, name) });
         d.loaded = [a, b];
-        this.log({ event: 'worker_hello', name, layers: [a, b] });
+        this.log({ event: 'worker_hello', name, layers: [a, b], source: hello && hello.source });
       }
       stages.push(d.stage);
     }
@@ -336,6 +389,43 @@ export class PageFleet {
     this.log({ event: 'chat_ready', stages: names.map((n, i) => [n, ranges[i]]), host: hostStart < M.layers ? [hostStart, M.layers] : null });
     for (const w of this.readyWaiters.splice(0)) w();
     this._scheduleChecks(this.check.firstMs);
+    this._seedHelpers();
+  }
+
+  // -- helpers keep pieces for others (Decision #180/#181, 11-27 in the page host) ----------
+  // Devices that carry no layers keep a few layer pieces in storage and hand them to devices
+  // that load, over direct links, so loads don't all come from Hugging Face. They also check
+  // the crew's math (the checker picks them before devices carrying layers).
+  _seedsFor(a, b, except) {
+    const out = {};
+    for (let L = a; L < b; L++) {
+      const names = [...((this.seeds && this.seeds.get(L)) || [])].filter((n) => n !== except);
+      if (names.length) out[L] = names;
+    }
+    return out;
+  }
+  async _seedHelpers() {
+    if (this.seeding || !this.coordinator) return;
+    this.seeding = true;
+    this.seeds = this.seeds || new Map();
+    try {
+      const M = this.model, layerMb = M.layer_bytes / 1e6;
+      const helpers = [...this.devices.values()].filter((d) => d.alive && d.measured && !d.reserve && !this.stages.includes(d.stage)
+        && !this.isBanned(d.name) && !d.seeded);
+      for (const h of helpers) {
+        // fewest-held layers first, as many as its storage takes (phones keep ~400 MB at most)
+        const room = Math.floor(Math.min(h.storageMb || 0, 4000) * 0.8 / layerMb);
+        if (room < 1) { h.seeded = true; continue; }
+        const held = (L) => ((this.seeds.get(L) || new Set()).size);
+        const want = [...Array(M.layers).keys()].sort((x, y) => held(x) - held(y) || x - y).slice(0, room);
+        h.seeded = true;
+        try {
+          const { header: r } = await h.stage.call({ op: 'seed', layers: want, seeds: this._seedsFor(0, M.layers, h.name) }, undefined, 3600e3);
+          for (const L of r.layers || []) { if (!this.seeds.has(L)) this.seeds.set(L, new Set()); this.seeds.get(L).add(h.name); }
+          this.log({ event: 'seeded', name: h.name, layers: r.layers || [] });
+        } catch (e) { h.seeded = false; this.log({ event: 'seed_failed', name: h.name, error: String(e && e.message || e) }); }
+      }
+    } finally { this.seeding = false; }
   }
 
   // -- math checks ---------------------------------------------------------------------
