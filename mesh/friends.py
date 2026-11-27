@@ -445,19 +445,19 @@ def handle_get(handler, state, route_path: str) -> bool:
         return True
     if route_path in ("/scout/local/info", "/scout/tokenizer.json", "/scout/tokenizer.js", "/shard/head"):
         return _scout_local_get(handler, state, route_path)
-    if route_path == "/p" or (route_path.startswith("/static/") and route_path.rsplit("/", 1)[-1] in PAGE_MODULES):
+    if route_path in ("/p", "/p/") or (route_path.startswith("/static/") and route_path.rsplit("/", 1)[-1] in PAGE_MODULES):
         # 11-26 (one address): the page-host page at nodatacentersjustfriends.com/p, the very
         # files the Worker serves (meet/public, written by scripts/export_page.py), so both
         # run the same code version and share this site's browser storage
-        f = PAGE_DIR / ("index.html" if route_path == "/p" else "static/" + route_path.rsplit("/", 1)[-1])
+        f = PAGE_DIR / ("index.html" if route_path in ("/p", "/p/") else "static/" + route_path.rsplit("/", 1)[-1])
         if not f.exists():
             _json(handler, 404, {"error": "page not exported (scripts/export_page.py)"})
             return True
         body = f.read_bytes()
         handler.send_response(200)
-        handler.send_header("Content-Type", "text/html; charset=utf-8" if route_path == "/p" else "text/javascript; charset=utf-8")
+        handler.send_header("Content-Type", "text/html; charset=utf-8" if route_path in ("/p", "/p/") else "text/javascript; charset=utf-8")
         handler.send_header("Content-Length", str(len(body)))
-        handler.send_header("Cache-Control", "no-store" if route_path == "/p" else "no-cache")
+        handler.send_header("Cache-Control", "no-store" if route_path in ("/p", "/p/") else "no-cache")
         handler.end_headers()
         handler.wfile.write(body)
         return True
