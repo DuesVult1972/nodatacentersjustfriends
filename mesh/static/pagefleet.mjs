@@ -17,6 +17,7 @@ import { planLatency, carriesLayers, minLayers, rangesFromPlan } from './planner
 // online a while, and the last upgrade wasn't recent. The new device downloads its slice
 // while the current chain keeps answering; the swap happens between answers.
 export const UPGRADE = { gain: 0.15, holdMs: 120000, everyMs: 600000 };
+export const STEP_UP_MAX_MB = 6144;   // keep in step with mesh/webbk.py and mesh/fleet.py
 
 export class PageFleet {
   constructor({ model, edges, makeLocal = null, hostMs = 5, hostMax = 0, budgets = null,
@@ -85,7 +86,10 @@ export class PageFleet {
         pings.push(performance.now() - t);
       }
       d.measured = { ms_per_layer: +r.ms_per_layer, budget_mb: +(r.budget_mb ?? 400), kind: r.kind,
-                     round_trip_ms: Math.round((Math.min(...pings) + 2) * 10) / 10 };
+                     round_trip_ms: Math.round((Math.min(...pings) + 2) * 10) / 10, mem: r.mem || null };
+      d.probeArgs = { op: 'probe', hidden: M.hidden, heads: M.heads, kv_heads: M.kv_heads, head_dim: M.head_dim,
+        intermediate: M.intermediate, bits: M.bits, budgets: this.budgets, layer_mb: layerMb,
+        need_mb: Math.ceil(minLayers(M.layers) * M.layer_bytes / 1e6 / 0.8), spike_max_mb: this.spikeMaxMb };
       if (this.measureOverride) Object.assign(d.measured, this.measureOverride(name, d.measured) || {});
       d.since = Date.now();
       this.log({ event: 'device_measured', name, ...d.measured });
@@ -179,9 +183,30 @@ export class PageFleet {
 
   _schedule() {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => { this.planning = this.planning.then(() => this.plan()).catch((e) => {
+    this.timer = setTimeout(() => { this.planning = this.planning.then(() => this.plan()).catch(async (e) => {
       this.status = `waiting: ${e.message}`; this.log({ event: 'plan_waiting', why: e.message });
+      if (/not enough memory/.test(String(e.message)) && await this._stepUp()) this._schedule();   // 11-26
     }); }, this.settleMs);
+  }
+
+  // 11-26: short of memory -> graphics-chip devices whose memory test stopped at the
+  // browser's guess (not a real limit) test higher, once an hour each (mesh/fleet.py _step_up)
+  async _stepUp() {
+    let raised = false;
+    this.stepped = this.stepped || new Map();
+    for (const d of this.devices.values()) {
+      const m = d.measured, mem = m && m.mem;
+      if (!d.alive || !m || m.kind !== 'desktop' || !mem || mem.stop !== 'ceiling' || !mem.tested_mb
+          || mem.tested_mb >= STEP_UP_MAX_MB || d.loaded || Date.now() - (this.stepped.get(d.name) || 0) < 3600e3) continue;
+      this.stepped.set(d.name, Date.now());
+      try {
+        const want = Math.min(STEP_UP_MAX_MB, Math.floor(mem.tested_mb * 1.6));
+        const { header: r } = await d.stage.call({ ...d.probeArgs, ceiling_mb: want }, undefined, 120000);
+        this.log({ event: 'device_stepped_up', name: d.name, was_mb: m.budget_mb, now_mb: r.budget_mb });
+        if (+r.budget_mb > m.budget_mb) { d.measured = { ...m, budget_mb: +r.budget_mb, mem: r.mem || mem }; raised = true; }
+      } catch (e) { this.log({ event: 'step_up_failed', name: d.name, error: String(e.message || e) }); }
+    }
+    return raised;
   }
 
   // -- planning --------------------------------------------------------------------

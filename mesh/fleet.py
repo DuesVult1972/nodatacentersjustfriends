@@ -60,6 +60,7 @@ LOAD_SETTLE_S = 60.0    # a device that dies this soon after loading failed that
 CHECK_EVERY_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_CHECK_EVERY_S", "900"))  # repeat math check while idle
 BAD_MATH_TTL = 24 * 3600   # a device that failed the math check carries no layers for a day
 MASS_DROP_S = 10.0
+STEP_UP_MAX_MB = 6144      # the most a step-up test asks for (keep in step with mesh/webbk.py)
 STEADY_S, DROP_MEMORY_S = 600, 7200   # a device that dropped: 10 min steady before layers (drops remembered 2 h)
 MEASURE_KEEP_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_MEASURE_KEEP_S", str(12 * 3600)))   # a device's last test stays good this long
 # 11-26 live: the RTX scored 0.9987 / 1.0 / 0.9989 / 0.983 / 0.993 on the same 47 layers;
@@ -682,10 +683,11 @@ class Fleet:
     def _key(self, peer) -> str:
         return peer.dev or peer.name
 
-    def _probe(self, peer) -> dict:
+    def _probe(self, peer, ceiling_mb: int | None = None) -> dict:
         cfg = self.cfg
         try:
             reply, _ = peer._call({"op": "probe", "token": self.token, "hidden": cfg.hidden,
+                                   "ceiling_mb": ceiling_mb,
                                    "heads": cfg.heads, "kv_heads": cfg.kv_heads,
                                    "head_dim": cfg.head_dim, "intermediate": cfg.intermediate,
                                    "desktop_budget_mb": self.desktop_budget_mb or None,
@@ -769,6 +771,36 @@ class Fleet:
                     peer.verdict_done = True
                     self._spike_verdict(peer)
         return failed
+
+    def _step_up(self) -> bool:
+        """The crew can't form: ask graphics-chip devices whose memory test stopped at the
+        browser's guess (not at a real limit) to test higher (STEP_UP_MAX_MB), once an hour
+        each. GPU memory running out is an error in the browser's GPU process, not a crashed
+        tab, so this never strands a page. True if any device can now hold more."""
+        now, raised = time.time(), False
+        self._stepped = getattr(self, "_stepped", {})
+        for peer in self._alive_peers():
+            m = self.measured.get(self._key(peer)) or {}
+            mem = m.get("mem") or {}
+            kind = m.get("kind") or ""
+            if (kind != "desktop" or mem.get("stop") != "ceiling" or not mem.get("tested_mb")
+                    or mem["tested_mb"] >= STEP_UP_MAX_MB or now - self._stepped.get(peer.dev, 0) < 3600
+                    or getattr(peer, "loaded", None) or any(x is peer for x in self.seats)):
+                continue
+            self._stepped[peer.dev] = now
+            want = min(STEP_UP_MAX_MB, int(mem["tested_mb"] * 1.6))
+            try:
+                new = self._probe(peer, ceiling_mb=want)
+            except Exception as exc:  # noqa: BLE001 - it dropped: the plan carries on without it
+                log("step_up_failed", name=peer.name, error=f"{type(exc).__name__}: {exc}"[:160])
+                continue
+            log("device_stepped_up", name=peer.name, dev=peer.dev, was_mb=m.get("budget_mb"),
+                now_mb=new.get("budget_mb"), tested_mb=(new.get("mem") or {}).get("tested_mb"))
+            if new.get("budget_mb", 0) > m.get("budget_mb", 0):
+                self.measured[self._key(peer)] = new
+                self.limits.remember(peer.dev, self.model_id, new)
+                raised = True
+        return raised
 
     def _need_mb(self) -> int:
         from .planner import min_layers
@@ -1542,6 +1574,8 @@ class Fleet:
             try:
                 self.build()
             except PlanWaiting as exc:
+                if self._step_up():        # 11-26: short -> devices test higher, plan again
+                    continue
                 self.building = False      # nothing to wait for: the crew can't form yet
                 with self.cond:
                     self.cond.notify_all()

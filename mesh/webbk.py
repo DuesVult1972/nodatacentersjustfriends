@@ -2529,6 +2529,7 @@ export async function timeLayerOn(device, d) {
     return total * 1.12;
 }
 
+const STEP_UP_MAX_MB = 6144;
 export async function probeDevice(d) {
   const t0 = performance.now();
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
@@ -2561,7 +2562,12 @@ export async function probeDevice(d) {
     // 2026-11-21: no fixed per-kind number any more. Test the memory for real,
     // up to what this device's identity says is sensible, and plan on 80% of
     // what the GPU accepted (the rest is KV cache, activations, the page).
-    const ceiling = Math.min(d.spike_max_mb || 16384, (ident && ident.prior_mb) || (ios ? 512 : 2048));   // 16 GB: big desktop cards (mesh/devices.py)
+    let ceiling = Math.min(d.spike_max_mb || 16384, (ident && ident.prior_mb) || (ios ? 512 : 2048));   // 16 GB: big desktop cards (mesh/devices.py)
+    // 11-26 step-up: the browser's memory figure is a guess (Chrome versions report 8 GB on a
+    // 16 GB Mac). When the crew is short, the host asks a device whose test stopped at that
+    // guess (not at a real limit) to test higher. GPU memory lives in the browser's GPU
+    // process: running out is an error there, not a crashed tab. Capped at STEP_UP_MAX_MB.
+    if (d.ceiling_mb && !ios) ceiling = Math.min(d.spike_max_mb || 16384, Math.max(ceiling, Math.min(d.ceiling_mb, STEP_UP_MAX_MB)));
     // 11-25 (Decision #180): the host says what a real share of this model needs.
     // A device whose ceiling is already below it can never carry layers, so the
     // spike only proves enough for one layer (helper jobs: checking, seeding)
@@ -2594,6 +2600,8 @@ export async function probeDevice(d) {
     // beyond what was tested: plan on 90% of the test there, 80% everywhere else
     const share = ident && ident.vram_gb && mem.tested_mb >= 8192 ? 0.9 : 0.8;
     const budgetMb = d.budget_mb || Math.max(0, Math.floor(mem.tested_mb * share) - reserve);
+    // 11-26: kept on this device so its own hosting score uses real numbers (contribute.mjs)
+    try { localStorage.setItem('qm_probe', JSON.stringify({ ms_per_layer: +msPerLayer.toFixed(2), tested_mb: mem.tested_mb, stop: mem.stop, budget_mb: budgetMb, t: Date.now() })); } catch (e) {}
     return { ms_per_layer: +msPerLayer.toFixed(2), budget_mb: budgetMb, mem, ident, sig_key: ident && ident.key, scout_local: scoutLocal,
              kind: ios ? 'ios' : 'desktop', probe_ms: Math.round(performance.now() - t0) };
   } finally {

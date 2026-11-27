@@ -51,7 +51,16 @@ export async function main({ code = '' } = {}) {
   let owner = new URLSearchParams(location.search).get('owner') || '';
   try { if (owner) localStorage.setItem('ndc_owner', owner); else owner = localStorage.getItem('ndc_owner') || ''; } catch (e) {}
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const c = new Contributor({ meetUrl: `${proto}//${location.host}/meet`, dev: deviceId(), name: deviceName(),
+  // 11-26 (one address): served by the Worker -> its own /meet; served by nodatacentersjustfriends.com
+  // (/p, same storage as the site: saved layers, invite, device id carry over) -> the Worker's
+  // meeting point, with the invite code this browser saved
+  let meetUrl = `${proto}//${location.host}/meet`;
+  if (window.NDC_MEET_URL || !/workers\.dev$|^localhost$|^127\./.test(location.hostname)) {
+    let t = new URLSearchParams(location.search).get('token') || '';
+    try { t = t || JSON.parse(localStorage.getItem('ndc_token') || '""'); } catch (e) {}
+    meetUrl = (window.NDC_MEET_URL || 'wss://ndcjf-meet.ndcjf-meet.workers.dev/meet') + '?token=' + encodeURIComponent(t);
+  }
+  const c = new Contributor({ meetUrl, dev: deviceId(), name: deviceName(),
                               code, owner, ice: ICE, page, hostKit, contribute: false, say,
                               log: (e) => { if (window.NDC_LOG) window.NDC_LOG.push(e); } });
   window.NDC = c;                                   // for tests and support

@@ -40,7 +40,22 @@ export async function browserMeasure() {
   } catch (e) {}
   let plugged = true;
   try { const b = nav.getBattery && await nav.getBattery(); if (b) plugged = b.charging || b.level > 0.95; } catch (e) {}
-  return { webgpu, memoryMb, mobile, plugged };
+  // 11-26: real numbers when this device has been tested (its device page keeps the last
+  // test): speed per layer and the memory it really held; round trip to the site measured now
+  const out = { webgpu, memoryMb, mobile, plugged };
+  try {
+    const t = JSON.parse(localStorage.getItem('qm_probe') || 'null');
+    if (t && Date.now() - t.t < 7 * 864e5) {
+      if (t.ms_per_layer > 0) out.msPerLayer = t.ms_per_layer;
+      if (t.tested_mb > 0) out.memoryMb = t.tested_mb;
+    }
+  } catch (e) {}
+  try {
+    const t0 = performance.now();
+    await fetch('/healthz', { cache: 'no-store' });
+    out.rttMs = Math.round(performance.now() - t0);
+  } catch (e) {}
+  return out;
 }
 
 export class Contributor {
@@ -64,12 +79,13 @@ export class Contributor {
   score() {
     if (!this.facts || !this.contributing) return 0;
     const onlineMin = (Date.now() - this.started) / 60000;
-    return hostScore({ ...this.facts, rttMs: this.rttMs, onlineMin });
+    return hostScore({ rttMs: this.rttMs, ...this.facts, onlineMin });
   }
 
   async start() {
     this.started = Date.now();
     this.facts = await this.measure();
+    this.refacts = setInterval(async () => { try { this.facts = await this.measure(); } catch (e) {} }, 10 * 60000);
     this.meet = new MeetClient({ url: this.meetUrl, dev: this.dev, name: this.name, owner: this.owner,
                                  code: this.code, ice: this.ice, score: this.score(), say: this.say,
                                  WebSocketImpl: this.WebSocketImpl,
@@ -262,7 +278,7 @@ export class Contributor {
 
   stop() {
     this.stopped = true; this.gen++;
-    clearInterval(this.rescore);
+    clearInterval(this.rescore); clearInterval(this.refacts);
     this._dropLink(); this._stopHosting();
     if (this.meet) this.meet.close();
   }

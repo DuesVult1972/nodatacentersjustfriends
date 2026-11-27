@@ -31,15 +31,17 @@ PUBLIC = os.environ.get("NODATACENTERSJUSTFRIENDS_PUBLIC") == "1"
 COOKIE = "ndc_token"
 UPLOAD_MBPS = float(os.environ.get("NODATACENTERSJUSTFRIENDS_UPLOAD_MBPS", "12"))
 
-ALLOW_GET = {"/host/records", "/host/model", "/host/edges", "/host/edges/meta", "/host/tokenizer.json", "/pagehost.mjs", "/", "/worker", "/probe", "/friends/status", "/shader.js", "/shard", "/shard/head",
+ALLOW_GET = {"/p", "/host/records", "/host/model", "/host/edges", "/host/edges/meta", "/host/tokenizer.json", "/pagehost.mjs", "/", "/worker", "/probe", "/friends/status", "/shader.js", "/shard", "/shard/head",
              "/scout/local/info", "/scout/tokenizer.json", "/scout/tokenizer.js", "/ws", "/diag/report", "/favicon.ico", "/static/marked.js"}
-ALLOW_GET_PREFIX = ("/static/fox/", "/jobs/", "/hub/")
+ALLOW_GET_PREFIX = ("/static/fox/", "/jobs/", "/hub/", "/static/contribute", "/static/meetclient.mjs",
+                    "/static/pagefleet.mjs", "/static/pagehost.mjs", "/static/planner.mjs", "/static/scout_tok.js")
 ALLOW_POST = {"/jobs", "/scout/plan", "/device/identify", "/probe/report"}
 ALLOW_POST_SUFFIX = ("/cancel",)          # /jobs/<id>/cancel
 # the "need an invite" page shows the fox; the page's own code files are plain client code (no
 # secrets, no compute) and load without the code, because some iPhones' Safari does not send the
 # invite cookie on module imports ("Importing a module script failed", 11-22). Layers, /ws, jobs stay gated.
-OPEN_WITHOUT_TOKEN = {"/static/fox/", "/hub/", "/shader.js", "/scout/tokenizer.js", "/favicon.ico", "/static/marked.js"}
+OPEN_WITHOUT_TOKEN = {"/static/fox/", "/hub/", "/static/contribute", "/static/meetclient.mjs", "/static/pagefleet.mjs",
+                      "/static/pagehost.mjs", "/static/planner.mjs", "/static/scout_tok.js", "/shader.js", "/scout/tokenizer.js", "/favicon.ico", "/static/marked.js"}
 LIMITS = {"post_jobs": (20, 60), "post": (60, 60), "get": (900, 60), "badtoken": (10, 600),
           "badtoken_all": (300, 600)}   # wrong codes from the whole internet, per 10 min
 MAX_JOBS_PER_ADDR = 3
