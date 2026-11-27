@@ -3734,14 +3734,31 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
       if (h.kind === 'answer') { const w = rtcAnswers.get(h.sid); if (w) w(h.sdp); }
       else if (h.kind === 'offer' && rtcOk) serveSeed(h).catch((e) => reportDiag('link from ' + h.from + ' failed: ' + e.message));
     }
+    // 11-27: every link to another device belongs to THIS connection to the host; when that
+    // ends (a relink, a new host) they all close, so neighbours relink to the new instance
+    // instead of sending work into a page whose answers go nowhere
+    const peerConns = new Set();
+    ws.addEventListener('close', () => { for (const pc of peerConns) { try { pc.close(); } catch (e) {} } peerConns.clear(); });
     async function serveSeed(h) {                       // the seed's side
       const pc = new RTCPeerConnection({ iceServers: ice });
+      peerConns.add(pc);
       pc.ondatachannel = (ev) => {
         const dc = ev.channel; dc.binaryType = 'arraybuffer';
         if (h.purpose === 'relay' || dc.label === 'relay') {
           // 11-25 chain: the previous device's output arrives here and is handled
           // exactly like a frame from the host (same queue, same order)
-          dc.onmessage = (m) => { if (typeof m.data !== 'string') onFrame({ data: m.data }); };
+          // 11-27: a link from another device carries ONLY the chain's work (forward frames);
+          // anything else (load, seed, check, reset...) comes from the host or not at all
+          dc.onmessage = (m) => {
+            if (typeof m.data === 'string') return;
+            try {
+              const b = m.data instanceof ArrayBuffer ? m.data : m.data.buffer;
+              const v = new DataView(b), jl = v.getUint32(0);
+              const head = JSON.parse(new TextDecoder().decode(new Uint8Array(b, 8, jl)));
+              if (head.op !== 'forward' || head.id) { reportDiag('dropped a "' + head.op + '" frame from device ' + h.from + ' (only the chain\'s work is allowed)'); return; }
+            } catch (e) { return; }
+            onFrame({ data: m.data });
+          };
           dc.onclose = () => { try { pc.close(); } catch (e) {} };
           return;
         }
@@ -3844,6 +3861,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
     async function openRelay(name) {
       if (!rtcOk) return null;
       const pc = new RTCPeerConnection({ iceServers: ice });
+      peerConns.add(pc);
       const dc = pc.createDataChannel('relay', { ordered: true });
       dc.binaryType = 'arraybuffer';
       const sid = Math.random().toString(36).slice(2);

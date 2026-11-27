@@ -103,7 +103,8 @@ try {
   startMeet();
   for (let i = 0; i < 160; i++) { try { if ((await realFetch(`http://127.0.0.1:${PORT}/healthz`)).ok) break; } catch (e) {} await sleep(250); }
   console.log('     meeting point back');
-  await sleep(15000);
+  // pages retry on a backoff (up to 30 s after a long outage): wait for them
+  for (let i = 0; i < 180 && !(people.laptop.meet.host === 'laptop' && people.phone.meet.host === 'laptop'); i++) await sleep(250);
   check(people.laptop.meet.host === 'laptop' && people.phone.meet.host === 'laptop', 'when it comes back, the same host holds the lease again');
   check(plans() === plansBefore, `the crew was never rebuilt (plans before ${plansBefore}, after ${plans()})`);
   check((await askVisitor()) === want, 'after: same answers');
