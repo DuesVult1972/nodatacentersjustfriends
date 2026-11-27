@@ -137,7 +137,21 @@ export class Contributor {
     if (this.fleet) return;
     this.role = 'host';
     this.say('this device hosts the crew now');
-    const kit = await this.hostKit();
+    let kit;
+    try {
+      kit = await this.hostKit();
+    } catch (e) {
+      // 11-26: a host that can't load its kit must not sit on the lease (two pages did, on
+      // /p, when the site refused their requests): step down and let another device host
+      this.log({ event: 'contribute_host_failed', error: String(e && e.message || e) });
+      this.say('could not start hosting (' + String(e && e.message || e).slice(0, 80) + '); stepping down');
+      if (g === this.gen && !this.stopped) {
+        this.role = 'joining';
+        this.meet.release();
+        setTimeout(() => { if (!this.stopped) this.meet.score = this.score(); }, 120000);
+      }
+      return;
+    }
     if (g !== this.gen || this.stopped) return;            // the lease moved while it loaded
     this.kit = kit;
     this.fleet = new PageFleet({ model: kit.model, edges: kit.edges, makeLocal: kit.makeLocal,

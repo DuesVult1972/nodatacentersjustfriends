@@ -458,6 +458,10 @@ def handle_get(handler, state, route_path: str) -> bool:
         handler.send_header("Content-Type", "text/html; charset=utf-8" if route_path in ("/p", "/p/") else "text/javascript; charset=utf-8")
         handler.send_header("Content-Length", str(len(body)))
         handler.send_header("Cache-Control", "no-store" if route_path in ("/p", "/p/") else "no-cache")
+        if route_path in ("/p", "/p/"):
+            from . import public
+            if public.PUBLIC and not public.is_local(handler):
+                handler.send_header("Set-Cookie", public.cookie_header(state))   # like "/" (11-26)
         handler.end_headers()
         handler.wfile.write(body)
         return True

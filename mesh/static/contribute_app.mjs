@@ -31,15 +31,32 @@ function deviceName() {
 
 export async function main({ code = '' } = {}) {
   // remember the invite on this browser (the invite page uses it to step back in by itself)
-  try { const t = new URLSearchParams(location.search).get('token'); if (t) localStorage.setItem('ndc_token', JSON.stringify(t)); } catch (e) {}
+  let invite = '';
+  try { invite = new URLSearchParams(location.search).get('token') || JSON.parse(localStorage.getItem('ndc_token') || '""'); } catch (e) {}
+  try { if (invite) localStorage.setItem('ndc_token', JSON.stringify(invite)); } catch (e) {}
+  // 11-26: every request to this page's own site carries the invite (the model description,
+  // tokenizer and layer manifests were refused on /p: no cookie there), like the main app
+  if (invite && !window.__ndcFetch) {
+    const orig = window.fetch.bind(window);
+    window.__ndcFetch = true;
+    window.fetch = (u, o = {}) => {
+      try {
+        const url = new URL(typeof u === 'string' ? u : u.url, location.href);
+        if (url.origin === location.origin) {
+          const h = new Headers(o.headers || (typeof u !== 'string' && u.headers) || {});
+          if (!h.has('X-NDC-Token')) h.set('X-NDC-Token', invite);
+          return orig(u, { ...o, headers: h });
+        }
+      } catch (e) {}
+      return orig(u, o);
+    };
+  }
   const page = await import('/shader.js');          // the device code (same as for the Python host)
   const say = (t) => { $('status').textContent = t; };
   const hostKit = async () => {
     say('this device hosts: loading the model’s edges');
-    const [model, tokData] = await Promise.all([
-      fetch('/host/model').then((r) => r.json()),
-      fetch('/host/tokenizer.json').then((r) => r.json()),
-    ]);
+    const need = (r) => { if (!r.ok) throw new Error(`${r.url.split('?')[0]}: HTTP ${r.status}`); return r.json(); };
+    const [model, tokData] = await Promise.all([fetch('/host/model').then(need), fetch('/host/tokenizer.json').then(need)]);
     const edges = await loadEdges('', fetch, null, { model: model.model_id,
       onProgress: (g, t) => say(`this device hosts: model edges ${Math.round(100 * g / t)}% (from Hugging Face)`) });
     const engine = page.hasWebGPU() ? page.createEngine : page.createCpuEngine;
