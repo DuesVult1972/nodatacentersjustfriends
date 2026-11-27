@@ -627,7 +627,7 @@ export class Contributor {
       };
       const ids = tok.encode(chatPrompt(messages));
       const X = new Float32Array(ids.length * H);
-      ids.forEach((id, r) => X.set(edges.embed(id), r * H));
+      for (let r = 0; r < ids.length; r++) X.set(await edges.embed(ids[r]), r * H);   // a phone may fetch a rare word's row
       // one frame if it fits a data channel message (~256 KB); longer prompts go in pieces
       const per = Math.max(1, Math.floor(200000 / (H * 4)));
       let out = null;
@@ -644,7 +644,7 @@ export class Contributor {
         n++; words = n;
         const w = dec(next); text += w; if (onText) onText(w, text);
         if (n === maxTokens) break;
-        out = await step(pos, edges.embed(next), 1);
+        out = await step(pos, await edges.embed(next), 1);
         pos += 1;
         next = await edges.next(out);
       }

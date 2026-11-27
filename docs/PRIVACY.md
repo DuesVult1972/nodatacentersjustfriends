@@ -37,6 +37,21 @@ see.
   by about 35%. That helps, but it isn't protection, and it changes the model's answers.
 - **Secure enclaves** (TEEs). Not available to web pages.
 
+## Built (11-27)
+- **Computers keep their words:** the asker's own device runs the first and last layer and talks
+  straight to the chain's first and last device; the host never sees text or the numbers
+  (`DIRECT=1 words_local_test`: host handled 0 steps, no extra trip).
+- **Phones keep their words (opt-in):** a 4-bit copy of the output layer (~155 MB for the 30B)
+  finds the likely words; the exact rows of the 20,000 most common words pick the winner with
+  the same arithmetic as the full layer. A rare finalist that could win is fetched from Hugging
+  Face with 15 decoys. Built by streaming Hugging Face's copy once (~700 MB), ~330 MB kept.
+  Tested: same word as the full layer 43 of 43 (`PHONE=1 DIRECT=1 words_local_test`), 2 rare
+  fetches. **Honest limits:** the winner being among the 4-bit copy's 32 finalists is measured
+  (2,265 of 2,265), not proven; the output step costs ~0.2 s a word on this Mac in plain JS, so
+  older iPhones need measuring (and probably WebAssembly); Hugging Face sees a few word ids hidden
+  among decoys.
+- **Friends-only crews**, the postcard wording, a VPN line for addresses.
+
 ## What we can do now (recommended, in order)
 
 1. **Friends-only crews (private mode).** You make a crew code and give it to people you

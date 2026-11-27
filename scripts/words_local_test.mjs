@@ -58,6 +58,8 @@ globalThis.NDC_DEBUG = !!process.env.NDC_DEBUG;
 const DELAY = +(process.env.DELAY_MS ?? 25);
 // DIRECT=1: the host carries no layers (as on the site), so the asker talks to the chain itself
 const DIRECT = !!process.env.DIRECT;
+// PHONE=1: the private asker is a phone: a 4-bit copy of the output layer + exact common rows
+const PHONE = !!process.env.PHONE;
 const killMeet = () => { try { process.kill(-meet.pid, 'SIGKILL'); } catch (e) {} };
 setTimeout(() => { console.log('FAIL: over 8 minutes'); killMeet(); process.exit(1); }, 480000).unref();
 let fails = 0;
@@ -79,7 +81,25 @@ try {
   const edges = await loadEdges('', fetch);
   const hostKit = async () => ({ model, edges, tok, chatPrompt: tokMod.chatPrompt,
     makeLocal: (a, b) => page.createCpuEngine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }) });
-  const askKit = async () => ({ tok, chatPrompt: tokMod.chatPrompt, edges: await loadEdges('', fetch) });   // the asker's own copy
+  let phoneStats = null, mism = 0, steps = 0, rowFetches = 0, rowsFetched = 0, buildMs = 0, nextMs = 0;
+  const askKit = async () => {
+    const full = await loadEdges('', fetch);
+    if (!PHONE) return { tok, chatPrompt: tokMod.chatPrompt, edges: full };   // the asker's own copy
+    const { buildPhoneHead, makePhoneEdges } = await import(ROOT + 'mesh/static/pagehost.mjs');
+    const meta = await (await realFetch(ORIGIN + '/host/edges/meta', { headers: { 'X-NDC-Token': 'nodatacentersjustfriends' } })).json();
+    const buf = await (await realFetch(ORIGIN + '/host/edges', { headers: { 'X-NDC-Token': 'nodatacentersjustfriends' } })).arrayBuffer();
+    const headU16 = new Uint16Array(buf, meta.embed[0], meta.embed[1] / 2);        // tied: the head is the embedding
+    const t0 = Date.now();
+    const head = buildPhoneHead(headU16, meta.vocab, meta.hidden);
+    buildMs = Date.now() - t0;
+    const pe = makePhoneEdges({ head, norm: new Float32Array(buf.slice(meta.norm[0], meta.norm[0] + meta.norm[1])), eps: meta.eps, eos: meta.eos, model: meta.model,
+      readRows: async (ids) => { rowFetches++; rowsFetched += ids.length; return new Map(ids.map((id) => [id, headU16.slice(id * meta.hidden, (id + 1) * meta.hidden)])); } });
+    phoneStats = pe.stats;
+    const nx = pe.next.bind(pe);
+    pe.next = async (h) => { const t = Date.now(); const a = await nx(h); nextMs += Date.now() - t; steps++; if (a !== full.next(h)) mism++; return a; };
+    console.log(`      phone copy: ${((head.q.length + head.scale.length * 4 + head.keep.length * 2) / 1e6).toFixed(0)} MB (built in ${(buildMs / 1000).toFixed(1)} s) instead of ${(meta.embed[1] / 1e6).toFixed(0)} MB`);
+    return { tok, chatPrompt: tokMod.chatPrompt, edges: pe };
+  };
   const events = [];
   const FACTS = { laptop: { webgpu: true, memoryMb: 8192, msPerLayer: 20, plugged: true }, phone: { webgpu: false, mobile: true } };
   const join = (name, kind, contribute = true, extra = {}) => {
@@ -131,6 +151,10 @@ try {
   check(same === 6, 'both ways give the exact reference answers (3 questions each)');
   const textAsks = events.filter((e) => e.event === 'chat_ask' && e.who === 'laptop').length - asksBefore;
   check(textAsks === 3, `the host got text only from the plain asker (${textAsks} text questions, all from "plain")`);
+  if (PHONE) {
+    check(steps > 0 && mism === 0, `phone copy picked the same word as the full output layer every time (${steps} words, ${mism} different)`);
+    console.log(`      rare finalists fetched: ${phoneStats.rare} (in ${rowFetches} fetches of ${rowsFetched} rows with decoys); phone output step ${(nextMs / Math.max(1, steps)).toFixed(0)} ms a word here`);
+  }
   if (DIRECT) check(hostSteps === 0, `the private asker talked to the chain directly: the host handled ${hostSteps} of its steps`);
   else console.log(`      (host carries layers here: private steps went through the host: ${hostSteps})`);
   const wpsPlain = words.plain / secs.plain, wpsPrivate = words.private / secs.private;

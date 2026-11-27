@@ -3,7 +3,7 @@
 // Nothing to install. The meeting point and this page come from the Cloudflare Worker; model
 // files come through it from wherever they are kept.
 import { Contributor, privateCrewOf, newCrewCode, scoutRoute } from './contribute.mjs';
-import { loadEdges } from './pagehost.mjs';
+import { loadEdges, savedPhoneKit, makePhoneEdges } from './pagehost.mjs';
 import { makeTokenizer, chatPrompt } from './scout_tok.js';
 
 const $ = (id) => document.getElementById(id);
@@ -104,16 +104,37 @@ export async function main({ code = '' } = {}) {
   // can't hold that: they send text to the crew's host (the page says so).
   const ua = navigator.userAgent;
   const mobile = /iPhone|iPad|Android|Mobile/i.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua));
-  const askKit = mobile ? null : async (which) => {
+  // 11-27 (phones keep their words too, opt-in: ~700 MB downloaded once, ~330 MB kept): a
+  // 4-bit copy of the output layer finds the likely words, the exact rows pick the winner
+  let phoneWords = false;
+  try { phoneWords = localStorage.getItem('ndc_phone_words') === '1'; } catch (e) {}
+  const phoneKit = async (which) => {
+    const mf = (u, o) => fetch(which && which !== 'default' ? u + (u.includes('?') ? '&' : '?') + 'model=' + encodeURIComponent(which) : u, o);
+    const model = await (await mf('/host/model')).json();
+    const tok = makeTokenizer(await (await mf('/host/tokenizer.json')).json());
+    const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => say(`keeping your words on this phone: ${Math.round(100 * g / t)}% (once)`) });
+    say('');
+    return { tok, chatPrompt, edges: makePhoneEdges(kit) };
+  };
+  const askKit = mobile ? (phoneWords ? phoneKit : null) : async (which) => {
     say('loading the model’s first and last layer, so your words stay on this device');
     const kit = await hostKit(which, { gpu: true });
     say('');
     return kit;
   };
   window.NDC_WORDS_LOCAL = !mobile;
-  if ($('wordsnote')) $('wordsnote').textContent = mobile
-    ? 'On this phone your question goes to the crew\'s host as text (a phone can\'t hold the model\'s first and last layer). For anything private, ask from a computer or a friends-only crew.'
-    : 'On this computer your words stay here: it turns them into numbers and back itself, so the crew\'s host never sees your text.';
+  if ($('wordsnote')) {
+    $('wordsnote').textContent = !mobile
+      ? 'On this computer your words stay here: it turns them into numbers and back itself, so the crew\'s host never sees your text.'
+      : phoneWords ? 'Your words stay on this phone: it keeps a small copy of the model\'s first and last step (~330 MB).'
+      : 'On this phone your question goes to the crew\'s host as text, unless you keep your words here (one download of about 700 MB, then ~330 MB kept):';
+    if (mobile) {
+      const b = document.createElement('button'); b.type = 'button';
+      b.textContent = phoneWords ? 'Stop keeping words on this phone' : 'Keep my words on this phone';
+      b.onclick = () => { try { localStorage.setItem('ndc_phone_words', phoneWords ? '0' : '1'); } catch (e) {} location.reload(); };
+      $('wordsnote').after(b);
+    }
+  }
   const c = new Contributor({ meetUrl, crewUrl, model: modelPick, privateCrew, askKit, dev: deviceId(), name: deviceName(),
                               code, owner, ice: ICE, page, hostKit, contribute: false, say,
                               log: (e) => { if (window.NDC_LOG) window.NDC_LOG.push(e); } });

@@ -100,6 +100,230 @@ export function makeEdges({ vocab, hidden: H, eps, embed, head, norm, eos, model
   };
 }
 
+// -- the phone's first and last step (11-27, docs/PRIVACY.md) ----------------------------
+// A phone can't hold the 1.2 GB output layer, so it keeps a 4-bit copy (groups of 64, ~1/4 the
+// size) to find the likely next words, plus the exact rows of the most common words. The
+// winner is always picked with the exact rows, using the same arithmetic as makeEdges, so the
+// word is the same one the full layer picks. A finalist outside the common words is fetched
+// exactly, mixed in with decoy rows, so whoever serves the rows can't tell which was wanted.
+// Measured on the 0.6B: the true word was in the 4-bit copy's top 8 every time (2,265 of 2,265).
+export const PHONE = { group: 64, common: 20000, finalists: 32, decoys: 15, errFloor: 2 };
+// built row by row, so a phone can squeeze the layer as it streams in (never holding all of it)
+export class PhoneHeadBuilder {
+  constructor(vocab, H, common = PHONE.common) {
+    this.vocab = vocab; this.H = H; this.common = Math.min(common, vocab);
+    this.q = new Uint8Array(vocab * H / 2); this.scale = new Float32Array(vocab * H / PHONE.group);
+    this.keep = new Uint16Array(this.common * H);
+  }
+  feed(u16, rowStart) {                       // whole rows, starting at row rowStart
+    const { H, q, scale, keep, common } = this, G = PHONE.group, groups = H / G;
+    const rows = u16.length / H;
+    const bits = new Uint32Array(1), f = new Float32Array(bits.buffer);
+    for (let r = 0; r < rows; r++) {
+      const v = rowStart + r, src = r * H, base = v * H;
+      if (v < common) keep.set(u16.subarray(src, src + H), base);
+      for (let g = 0; g < groups; g++) {
+        let mx = 0;
+        for (let i = 0; i < G; i++) { bits[0] = u16[src + g * G + i] << 16; const a = Math.abs(f[0]); if (a > mx) mx = a; }
+        const sc = mx / 7 || 1;
+        scale[v * groups + g] = sc;
+        for (let i = 0; i < G; i += 2) {
+          bits[0] = u16[src + g * G + i] << 16; const a = Math.max(-8, Math.min(7, Math.round(f[0] / sc))) + 8;
+          bits[0] = u16[src + g * G + i + 1] << 16; const b = Math.max(-8, Math.min(7, Math.round(f[0] / sc))) + 8;
+          q[(base + g * G + i) >> 1] = a | (b << 4);
+        }
+      }
+    }
+  }
+  finish() { return { q: this.q, scale: this.scale, keep: this.keep, vocab: this.vocab, H: this.H, common: this.common }; }
+}
+export function buildPhoneHead(headU16, vocab, H, common = PHONE.common) {
+  const b = new PhoneHeadBuilder(vocab, H, common);
+  b.feed(headU16, 0);
+  return b.finish();
+}
+
+// The phone's kit straight from Hugging Face's copy (the same recipe the host's edges use):
+// the output layer streamed and squeezed in 8 MB pieces, the common rows of the input table,
+// the final norm; saved on the phone so it downloads once. Rare rows come later, by range.
+// saved on the phone (one download): the squeezed layer, the common rows, the norm
+const PHONE_CACHE = 'ndcjf-phone-v1';
+export async function savedPhoneKit(model, { base = '', fetchFn = fetch, onProgress = null } = {}) {
+  const key = (n) => `/phone/${encodeURIComponent(model)}/${n}`;
+  let cache = null;
+  try { cache = await caches.open(PHONE_CACHE); } catch (e) {}
+  if (cache) {
+    try {
+      const m = await cache.match(key('meta'));
+      if (m) {
+        const meta = await m.json();
+        const buf = async (n) => { const r = await cache.match(key(n)); if (!r) throw new Error('missing ' + n); return r.arrayBuffer(); };
+        const rows = await hubRows(model, { base, fetchFn });
+        return { head: { q: new Uint8Array(await buf('q')), scale: new Float32Array(await buf('scale')), keep: new Uint16Array(await buf('keep')),
+                         vocab: meta.vocab, H: meta.H, common: meta.common },
+                 embedKeep: meta.tied ? null : new Uint16Array(await buf('embed')), norm: new Float32Array(await buf('norm')),
+                 eps: meta.eps, eos: meta.eos, model: meta.model, readRows: rows.readRows, readEmbedRows: rows.readEmbedRows };
+      }
+    } catch (e) { /* rebuild */ }
+  }
+  const kit = await hubPhoneKit(model, { base, fetchFn, onProgress });
+  if (cache) {
+    try {
+      const put = (n, b) => cache.put(key(n), new Response(b));
+      await put('q', kit.head.q); await put('scale', kit.head.scale); await put('keep', kit.head.keep); await put('norm', kit.norm);
+      if (kit.embedKeep) await put('embed', kit.embedKeep);
+      await cache.put(key('meta'), new Response(JSON.stringify({ vocab: kit.head.vocab, H: kit.head.H, common: kit.head.common,
+        tied: !kit.embedKeep, eps: kit.eps, eos: kit.eos, model: kit.model })));
+    } catch (e) { /* storage full: it works, just downloads again next time */ }
+  }
+  return kit;
+}
+
+// exact rows from Hugging Face by byte range (rare words: the caller mixes in decoys)
+export async function hubRows(model, { base = '', fetchFn = fetch } = {}) {
+  const rec = await (await fetchFn(`${base}/hub/${encodeURIComponent(model)}/edges.json`)).json();
+  const M = rec.meta, rowBytes = M.hidden * 2;
+  const segs = []; let at = 0;
+  for (const [fi, s, e, op] of rec.parts) { const len = op === 1 ? (e - s) * 2 : e - s; segs.push({ fi, s, e, op, a0: at, a1: at + len }); at += len; }
+  const url = (fi) => `https://huggingface.co/${rec.repo}/resolve/${rec.rev}/${rec.files[fi]}`;
+  const rowsOf = async (tensorOff, ids) => {
+    const out = new Map();
+    await Promise.all(ids.map(async (id) => {
+      const a = tensorOff + id * rowBytes, g = segs.find((x) => x.op === 0 && a >= x.a0 && a + rowBytes <= x.a1);
+      const r = await fetch(url(g.fi), { headers: { Range: `bytes=${g.s + a - g.a0}-${g.s + a - g.a0 + rowBytes - 1}` }, referrerPolicy: 'no-referrer' });
+      if (r.status !== 206) throw new Error('Hugging Face: HTTP ' + r.status);
+      out.set(id, new Uint16Array(await r.arrayBuffer()));
+    }));
+    return out;
+  };
+  return { meta: M, readRows: (ids) => rowsOf(M.head[0], ids), readEmbedRows: M.tied ? null : (ids) => rowsOf(M.embed[0], ids) };
+}
+
+export async function hubPhoneKit(model, { base = '', fetchFn = fetch, onProgress = null } = {}) {
+  const rec = await (await fetchFn(`${base}/hub/${encodeURIComponent(model)}/edges.json`)).json();
+  const M = rec.meta, H = M.hidden, V = M.vocab, rowBytes = H * 2;
+  const segs = []; let at = 0;
+  for (const [fi, s, e, op] of rec.parts) { const len = op === 1 ? (e - s) * 2 : e - s; segs.push({ fi, s, e, op, a0: at, a1: at + len }); at += len; }
+  const url = (fi) => `https://huggingface.co/${rec.repo}/resolve/${rec.rev}/${rec.files[fi]}`;
+  const locate = (aoff, len) => { const g = segs.find((x) => x.op === 0 && aoff >= x.a0 && aoff + len <= x.a1); if (!g) throw new Error('row outside the recipe'); return [url(g.fi), g.s + (aoff - g.a0)]; };
+  const range = async (u, start, len) => {
+    const r = await fetch(u, { headers: { Range: `bytes=${start}-${start + len - 1}` }, referrerPolicy: 'no-referrer' });
+    if (r.status !== 206) throw new Error('Hugging Face: HTTP ' + r.status);
+    const b = new Uint8Array(await r.arrayBuffer());
+    if (b.length !== len) throw new Error('Hugging Face sent a short piece');
+    return b;
+  };
+  const rowsOf = async (tensorOff, ids) => {
+    const out = new Map();
+    await Promise.all(ids.map(async (id) => { const [u, off] = locate(tensorOff + id * rowBytes, rowBytes); out.set(id, new Uint16Array((await range(u, off, rowBytes)).buffer)); }));
+    return out;
+  };
+  const builder = new PhoneHeadBuilder(V, H);
+  const per = 4096, total = V * rowBytes + (M.tied ? 0 : builder.common * rowBytes);
+  let done = 0;
+  for (let r = 0; r < V; r += per) {
+    const k = Math.min(per, V - r);
+    const [u, off] = locate(M.head[0] + r * rowBytes, k * rowBytes);
+    builder.feed(new Uint16Array((await range(u, off, k * rowBytes)).buffer), r);
+    done += k * rowBytes; if (onProgress) onProgress(done, total);
+  }
+  let embedKeep = null;
+  if (!M.tied) {
+    embedKeep = new Uint16Array(builder.common * H);
+    for (let r = 0; r < builder.common; r += per) {
+      const k = Math.min(per, builder.common - r);
+      const [u, off] = locate(M.embed[0] + r * rowBytes, k * rowBytes);
+      embedKeep.set(new Uint16Array((await range(u, off, k * rowBytes)).buffer), r * H);
+      done += k * rowBytes; if (onProgress) onProgress(done, total);
+    }
+  }
+  const ng = segs.find((x) => x.a0 === M.norm[0]);
+  const nb = await range(url(ng.fi), ng.s, ng.e - ng.s);
+  const dv = new DataView(nb.buffer), norm = new Float32Array(H), nbits = new Uint32Array(norm.buffer);
+  for (let i = 0; i < H; i++) nbits[i] = dv.getUint16(2 * i, true) << 16;
+  return { head: builder.finish(), embedKeep, norm, eps: M.eps, eos: M.eos, model: M.model,
+           readRows: (ids) => rowsOf(M.head[0], ids), readEmbedRows: M.tied ? null : (ids) => rowsOf(M.embed[0], ids) };
+}
+
+// readRows(ids) -> Map(id -> Uint16Array(H)) of exact bf16 rows (the caller adds the decoys)
+export function makePhoneEdges({ head, embedKeep = null, norm, eps, eos, model, readRows, readEmbedRows = null }) {
+  const { q, scale, keep, vocab, H, common } = head;
+  const G = PHONE.group, groups = H / G;
+  const bits = new Uint32Array(H), row = new Float32Array(bits.buffer);
+  const widenFrom = (u16, off) => { for (let i = 0; i < H; i++) bits[i] = u16[off + i] << 16; return row; };
+  const fetched = new Map();                  // rare rows already fetched this session
+  const withDecoys = async (ids, reader) => {
+    const want = new Set(ids);
+    for (const id of ids) for (let k = 0; k < PHONE.decoys; k++) want.add(common + Math.floor(Math.random() * (vocab - common)));
+    const got = await reader([...want].sort(() => Math.random() - 0.5));
+    for (const id of ids) fetched.set(id, got.get(id));
+    return got;
+  };
+  const exactRow = async (id, embedSide) => {
+    if (embedSide && embedKeep) {
+      if (id < common) return widenFrom(embedKeep, id * H);
+      const got = await withDecoys([id], readEmbedRows);
+      return widenFrom(got.get(id), 0);
+    }
+    if (id < common) return widenFrom(keep, id * H);
+    if (!fetched.has(id)) await withDecoys([id], readRows);
+    return widenFrom(fetched.get(id), 0);
+  };
+  return {
+    vocab, hidden: H, model, eos: new Set(eos || []), phone: true,
+    stats: { rare: 0, words: 0 },
+    async embed(id) { return new Float32Array(await exactRow(id, !!embedKeep)); },
+    async next(h) {
+      let ss = 0;
+      for (let i = 0; i < H; i++) ss += h[i] * h[i];
+      const inv = 1 / Math.sqrt(ss / H + eps);
+      const n = new Float32Array(H);
+      for (let i = 0; i < H; i++) n[i] = h[i] * inv * norm[i];
+      // 4-bit pass: the likely words
+      const K = PHONE.finalists, topV = new Float64Array(K).fill(-Infinity), topI = new Int32Array(K);
+      let floor = -Infinity, fi = 0;
+      for (let v = 0; v < vocab; v++) {
+        let s = 0;
+        const qb = (v * H) >> 1, sb = v * groups;
+        for (let g = 0; g < groups; g++) {
+          let t = 0;
+          const o = qb + ((g * G) >> 1), ni = g * G;
+          for (let i = 0; i < G / 2; i++) { const byte = q[o + i]; t += ((byte & 15) - 8) * n[ni + 2 * i] + ((byte >> 4) - 8) * n[ni + 2 * i + 1]; }
+          s += t * scale[sb + g];
+        }
+        if (s > floor) {
+          topV[fi] = s; topI[fi] = v;
+          floor = Infinity; for (let k = 0; k < K; k++) if (topV[k] < floor) { floor = topV[k]; fi = k; }
+        }
+      }
+      // exact pass: common finalists first (rows on hand); a rare finalist is fetched only if
+      // its 4-bit score is close enough to the best exact one to beat it (the gap allowed is
+      // 3x the biggest 4-bit error seen so far on this device, at least ERR_FLOOR)
+      const approx = new Map(); for (let k = 0; k < K; k++) approx.set(topI[k], topV[k]);
+      const exact = new Map();
+      const score = (w) => { let sum = 0; for (let i = 0; i < H; i++) sum += n[i] * w[i]; return sum; };
+      let bestC = -Infinity;
+      for (const [id, a] of approx) {
+        if (id >= common && !fetched.has(id)) continue;
+        const e = score(id < common ? widenFrom(keep, id * H) : widenFrom(fetched.get(id), 0));
+        exact.set(id, e); if (e > bestC) bestC = e;
+        this.stats.maxErr = Math.max(this.stats.maxErr || 0, Math.abs(e - a));
+      }
+      const gap = Math.max(PHONE.errFloor, 3 * (this.stats.maxErr || 0));
+      const rare = [...approx].filter(([id, a]) => !exact.has(id) && a >= bestC - gap).map(([id]) => id);
+      if (rare.length) {
+        await withDecoys(rare, readRows); this.stats.rare += rare.length;
+        for (const id of rare) exact.set(id, score(widenFrom(fetched.get(id), 0)));
+      }
+      this.stats.words += 1;
+      // the winner, in id order (lowest id wins a tie, like makeEdges)
+      let best = -Infinity, arg = -1;
+      for (const id of [...exact.keys()].sort((a, b) => a - b)) if (exact.get(id) > best) { best = exact.get(id); arg = id; }
+      return arg;
+    },
+  };
+}
+
 let nextSession = 0;
 
 export class PageCoordinator {
