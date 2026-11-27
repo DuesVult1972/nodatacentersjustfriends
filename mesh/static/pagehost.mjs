@@ -172,7 +172,7 @@ export function decodeFrame(buf) {
   return { header: JSON.parse(td.decode(new Uint8Array(buf, 8, jl))), blob: new Uint8Array(buf, 8 + jl, bl) };
 }
 // float16 on the wire, like the Python host (half the bytes per hop)
-function toF16(f32) {
+export function toF16(f32) {
   const out = new Uint16Array(f32.length), fb = new Float32Array(1), ib = new Uint32Array(fb.buffer);
   for (let i = 0; i < f32.length; i++) {
     fb[0] = f32[i]; const x = ib[0];
@@ -191,7 +191,7 @@ function toF16(f32) {
   }
   return out;
 }
-function fromF16(u16) {
+export function fromF16(u16) {
   const out = new Float32Array(u16.length);
   for (let i = 0; i < u16.length; i++) {
     const h = u16[i], s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, m = h & 1023;
@@ -215,7 +215,7 @@ export class RemoteStage {
       if (header.op === 'progress') return;               // a long load: still alive
       if (header.op === 'rtc') { if (this.onOther) this.onOther(header, blob); return; }   // a link to another device
       const w = this.waits.get(header.id);
-      if (!w) return;
+      if (!w) { if (header.op === 'forward' && header.ok === false && this.onOther) this.onOther(header, blob); return; }   // an asker's step failed
       this.waits.delete(header.id);
       if (header.ok === false) w.reject(new Error(`${name}: ${header.error || 'failed'}`));
       else w.resolve({ header, blob: blob.slice() });

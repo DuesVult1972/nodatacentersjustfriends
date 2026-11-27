@@ -122,7 +122,7 @@ export class PageFleet {
       try { link.close(); } catch (e) {}
       return;
     }
-    const stage = new RemoteStage(link, name, (h) => this._relaySignal(name, h));
+    const stage = new RemoteStage(link, name, (h) => (h.op === 'rtc' ? this._relaySignal(name, h) : this.onAskerError && this.onAskerError(h)));
     const d = { name, link, stage, alive: true, measured: null, loaded: null, reserve };
     const old = this.devices.get(name);
     if (old) this._lost(name, 'reconnected');
@@ -176,6 +176,8 @@ export class PageFleet {
   _relaySignal(from, h) {
     if (!['offer', 'answer'].includes(h.kind)) return;
     const src = this.devices.get(from), dst = this.devices.get(h.to);
+    // a device answering or calling an asker (words stay on the asker's device, no extra trip)
+    if (src && !dst && /^a:/.test(h.to || '') && this.onAskerSignal) return this.onAskerSignal(h.to, { op: 'rtc', kind: h.kind, sid: String(h.sid || '').slice(0, 40), sdp: String(h.sdp || '').slice(0, 20000), from });
     if (!src || !dst || src === dst || !dst.alive) return;
     // a device carrying layers never hands pieces out (its link is busy with answers): the
     // only link to it is the chain; piece links go to helpers (11-27, like the Python host)
@@ -648,6 +650,22 @@ export class PageFleet {
     if (!co || !Array.isArray(co.stages) || !co.stages.some((st) => st instanceof ChainStage) || !/no chain link/.test(String(e && e.message || e))) return;
     this.chainOffUntil = Date.now() + 600000;
     this.log({ event: 'chain_off', why: String(e && e.message || e), minutes: 10 });
+  }
+
+  // the chain an asker can talk to directly: only when every layer between the edges is on
+  // devices (the host carries none); else the asker's numbers go through the host as before
+  directChain(sess) {
+    const co = this.coordinator;
+    if (!co || co.stages.length !== 1 || !(co.stages[0] instanceof ChainStage)) return null;
+    sess.co = co; sess.crew = this._crewNow();
+    const names = co.stages[0].stages.map((st) => st.name);
+    return { first: names[0], route: names.slice(1), last: names[names.length - 1], hidden: this.model.hidden };
+  }
+  relayFromAsker(asker, m, sess) {
+    const chain = sess && sess.co && sess.co.stages[0] instanceof ChainStage ? sess.co.stages[0].stages.map((st) => st.name) : [];
+    const d = this.devices.get(m.to);
+    if (!d || !d.alive || !chain.includes(m.to) || !['offer', 'answer'].includes(m.kind)) return;
+    try { d.link.send(encodeFrame({ op: 'rtc', kind: m.kind, sid: String(m.sid || '').slice(0, 40), sdp: String(m.sdp || '').slice(0, 20000), from: asker, purpose: 'relay' })); } catch (e) {}
   }
 
   async endHidden(sess) {

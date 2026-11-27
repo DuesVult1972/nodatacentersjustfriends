@@ -54,7 +54,10 @@ const MEET = `ws://127.0.0.1:${PORT}/meet?token=nodatacentersjustfriends`;
 const CREW = `http://127.0.0.1:${PORT}/crew?token=nodatacentersjustfriends`;   // 11-27: through the directory
 
 
+globalThis.NDC_DEBUG = !!process.env.NDC_DEBUG;
 const DELAY = +(process.env.DELAY_MS ?? 25);
+// DIRECT=1: the host carries no layers (as on the site), so the asker talks to the chain itself
+const DIRECT = !!process.env.DIRECT;
 const killMeet = () => { try { process.kill(-meet.pid, 'SIGKILL'); } catch (e) {} };
 setTimeout(() => { console.log('FAIL: over 8 minutes'); killMeet(); process.exit(1); }, 480000).unref();
 let fails = 0;
@@ -71,7 +74,7 @@ try {
   const tokMod = await import(ROOT + 'mesh/static/scout_tok.js');
   const tok = tokMod.makeTokenizer(await (await realFetch(ORIGIN + '/host/tokenizer.json')).json());
   const model = await (await realFetch(ORIGIN + '/host/model')).json();
-  const mb = Math.floor(12 * model.layer_bytes / 1e6) + 1;
+  const mb = Math.floor((DIRECT ? 14 : 12) * model.layer_bytes / 1e6) + 1;
   const budgets = Object.fromEntries(['desktop', 'desktop-cpu', 'desktop-webgl', 'ios', 'ios-cpu', 'ios-webgl'].map((k) => [k, mb]));
   const edges = await loadEdges('', fetch);
   const hostKit = async () => ({ model, edges, tok, chatPrompt: tokMod.chatPrompt,
@@ -82,7 +85,7 @@ try {
   const join = (name, kind, contribute = true, extra = {}) => {
     const c = new Contributor({ meetUrl: MEET, crewUrl: CREW, dev: name, name, page, hostKit, contribute, measure: async () => FACTS[kind],
       rescoreMs: 1000, relinkMs: 500, ...extra,
-      fleetOpts: { budgets, hostMax: 4, workers: 3, settleMs: 800, spikeMaxMb: 400, upgrade: { gain: 0.15, holdMs: 1e9, everyMs: 1e9 } },
+      fleetOpts: { budgets, hostMax: DIRECT ? 0 : 4, workers: DIRECT ? 2 : 3, settleMs: 800, spikeMaxMb: 400, upgrade: { gain: 0.15, holdMs: 1e9, everyMs: 1e9 } },
       log: (e) => { e.who = name; e.t = Date.now(); events.push(e); } });
     // delays on every link this page opens (to the host) and accepts (as host)
     const wrap = () => {
@@ -100,7 +103,8 @@ try {
   const measured = (n) => events.filter((e) => e.event === 'device_measured').length >= n;
   await join('laptop', 'laptop'); await sleep(1500);
   await join('phone-a', 'phone'); for (let i = 0; i < 400 && !measured(1); i++) await sleep(250);
-  await join('phone-b', 'phone'); for (let i = 0; i < 400 && !measured(2); i++) await sleep(250);
+  if (!DIRECT) { await join('phone-b', 'phone'); for (let i = 0; i < 400 && !measured(2); i++) await sleep(250); }
+  else { await join('phone-b', 'phone'); for (let i = 0; i < 400 && !measured(2); i++) await sleep(250); }
   for (let i = 0; i < 720 && !(people.laptop.fleet && people.laptop.fleet.status === 'ready'); i++) await sleep(250);
   const chain = events.filter((e) => e.event === 'chat_ready').pop();
   console.log('      chain:', JSON.stringify(chain && chain.stages), 'host layers', JSON.stringify(chain && chain.host));
@@ -110,6 +114,9 @@ try {
   const ask = async (who, prompt) => { const t = Date.now(); let n = 0;
     const text = (await people[who].chat([{ role: 'user', content: prompt }], { maxTokens: 24, onText: () => { n++; } })).trim();
     return { text, n, s: (Date.now() - t) / 1000 }; };
+  let hostSteps = 0;                       // private numbers that went through the host
+  const fh = people.laptop.fleet.forwardHidden.bind(people.laptop.fleet);
+  people.laptop.fleet.forwardHidden = (...a) => { hostSteps++; return fh(...a); };
   // warm both paths (links open, the asker's own layers loaded)
   await ask('plain', 'hi'); await ask('private', 'hi');
   const asksBefore = events.filter((e) => e.event === 'chat_ask' && e.who === 'laptop').length;
@@ -124,6 +131,8 @@ try {
   check(same === 6, 'both ways give the exact reference answers (3 questions each)');
   const textAsks = events.filter((e) => e.event === 'chat_ask' && e.who === 'laptop').length - asksBefore;
   check(textAsks === 3, `the host got text only from the plain asker (${textAsks} text questions, all from "plain")`);
+  if (DIRECT) check(hostSteps === 0, `the private asker talked to the chain directly: the host handled ${hostSteps} of its steps`);
+  else console.log(`      (host carries layers here: private steps went through the host: ${hostSteps})`);
   const wpsPlain = words.plain / secs.plain, wpsPrivate = words.private / secs.private;
   console.log(`      speed with ${2 * DELAY} ms round trips: plain ${wpsPlain.toFixed(2)} words/s, words-stay-local ${wpsPrivate.toFixed(2)} words/s (${(100 * (wpsPrivate / wpsPlain - 1)).toFixed(0)}%)`);
   // chain mode is the only way (11-27): it must really have run, never fallen back

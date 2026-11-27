@@ -4355,6 +4355,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
               const fwd = encodeFrame({ op: 'forward', session: header.session, start_pos: header.start_pos,
                                         n: header.n, hidden: header.hidden, wire: header.wire === 'f16' ? 'f16' : 'f32',
                                         route: header.route.slice(1), reply_id: header.reply_id,
+                                        ...(header.reply_to ? { reply_to: header.reply_to } : {}),
                                         wan_ms: header.wan_ms || 0, id: 0, last: header.last,
                                         ...(header.epoch !== undefined ? { epoch: header.epoch } : {}) }, payload);
               if (!link || link.readyState !== 'open') {
@@ -4367,8 +4368,17 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
               return;
             }
             if (header.reply_id) {                // last device in the chain: answer the host
-              ws.send(encodeFrame({ op: 'forward', ok: true, id: header.reply_id, ms: +ms.toFixed(2),
-                                    position: E.position, wire: header.wire === 'f16' ? 'f16' : 'f32' }, payload));
+              const fin = encodeFrame({ op: 'forward', ok: true, id: header.reply_id, ms: +ms.toFixed(2),
+                                        position: E.position, wire: header.wire === 'f16' ? 'f16' : 'f32' }, payload);
+              // 11-27 (words stay on the asker's device, no extra trip): the asker gets the
+              // chain's output straight from here; the host never sees it
+              if (header.reply_to) {
+                const link = await relayTo(header.reply_to);
+                if (link && link.readyState === 'open') { link.send(fin); return; }
+                ws.send(encodeFrame({ op: 'forward', ok: false, id: header.reply_id, error: 'no link to the asker' }, new Uint8Array(0)));
+                return;
+              }
+              ws.send(fin);
               return;
             }
             if (ws.readyState !== 1) {

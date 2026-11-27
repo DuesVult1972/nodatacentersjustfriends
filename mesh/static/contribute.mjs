@@ -21,13 +21,19 @@
 
 import { MeetClient, hostScore, crewSlug } from './meetclient.mjs';
 import { PageFleet } from './pagefleet.mjs';
-import { linkPair, encodeFrame, decodeFrame } from './pagehost.mjs';
+import { linkPair, encodeFrame, decodeFrame, toF16, fromF16 } from './pagehost.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // a device whose last test ran a layer at or under this many ms is in the fast pool (11-27:
 // RTX 1.7 ms and Mac mini M4 6.7 ms per layer of the 30B)
 export const FAST_MS_PER_LAYER = 4;
+
+const gatheredIce = (pc, ms = 3000) => new Promise((r) => {
+  if (pc.iceGatheringState === 'complete') return r();
+  const t = setTimeout(r, ms);
+  pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); r(); } });
+});
 
 // friends-only crews (11-27, docs/PRIVACY.md): the crew's name is a hash of a code the friends
 // share, so nobody without the code can find it or join it
@@ -316,6 +322,15 @@ export class Contributor {
     this.fleet = new PageFleet({ model: kit.model, edges: kit.edges, makeLocal: kit.makeLocal,
                                  say: this.say, log: this.log, onBan: (dev, ms) => this.meet.ban(dev, ms), ...this.fleetOpts });
     if (this.bans) this.fleet.setBans(this.bans);
+    // words stay on the asker's device, no extra trip: devices call askers back through here
+    this.askerLinks = this.askerLinks || new Map();          // 'a:<dev>' -> send(json)
+    this.directSessions = this.directSessions || new Map();  // session -> send(json)
+    this.fleet.onAskerSignal = (to, msg) => { const f = this.askerLinks.get(to); if (f) f(msg); };
+    this.fleet.onAskerError = (h) => {
+      const sid = String(h.id || '').split(':')[0];
+      const f = this.directSessions.get(sid);
+      if (f) f({ op: 'step_error', id: h.id, error: h.error || 'a device failed' });
+    };
     for (const [link, from] of this.pending || []) this.fleet.add(link, from);
     this.pending = [];
     // 11-26: the hosting device can carry layers too: its own device page on an in-page link.
@@ -400,7 +415,7 @@ export class Contributor {
     // words stay on the asker's device (11-27): private sessions run only the middle of the model
     const sessions = new Map();          // session -> { id, co, crew, done, at }
     const endSession = (sid) => { const ss = sessions.get(sid); if (ss) { sessions.delete(sid); ss.done(); } };
-    link.addEventListener('close', () => { this.chatLinks.delete(link); for (const sid of [...sessions.keys()]) endSession(sid); });
+    link.addEventListener('close', () => { this.chatLinks.delete(link); if (this.askerLinks && this.askerLinks.get('a:' + from) === send) this.askerLinks.delete('a:' + from); for (const sid of [...sessions.keys()]) { this.directSessions && this.directSessions.delete(sid); endSession(sid); } });
     const idle = setInterval(() => { for (const [sid, ss] of sessions) if (Date.now() - ss.at > 120000) endSession(sid); }, 15000);
     link.addEventListener('close', () => clearInterval(idle));
     const sendFrame = (h, f32) => { try { link.send(encodeFrame(h, f32 ? new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength) : undefined)); } catch (e) {} };
@@ -426,7 +441,17 @@ export class Contributor {
         if (new Uint8Array(buf)[0] !== 0x7b) return onFrame(buf);          // a binary frame, not '{'
       }
       let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return; }
-      if (m.op === 'end') return endSession(m.session);
+      if (m.op === 'end') {
+        const ss = sessions.get(m.session);
+        if (ss && ss.co && this.fleet && m.words > 0) this.fleet._credit(ss.crew || [], Math.min(+m.words || 0, 4000));   // direct: the asker counts its words
+        this.directSessions && this.directSessions.delete(m.session);
+        return endSession(m.session);
+      }
+      if (m.op === 'rtc') {                // an asker linking to the chain's first or last device
+        const ss = [...sessions.values()].find((x) => x.co);
+        if (ss && this.fleet) this.fleet.relayFromAsker('a:' + from, m, ss);
+        return;
+      }
       if (m.op === 'begin' && /^[a-z0-9]{6,40}$/.test(m.session || '') && !sessions.has(m.session)) {
         const helps = !!(this.fleet && this.fleet.devices.has(from));
         const ss = { id: m.session, at: Date.now(), co: null, crew: null, done: () => {} };
@@ -438,7 +463,12 @@ export class Contributor {
             ss.done = () => { fleet.inFlight -= 1; done(); };
             ss.at = Date.now();
             sessions.set(m.session, ss);
-            send({ op: 'go', id: m.id });
+            const chain = m.direct ? fleet.directChain(ss) : null;
+            if (chain) {
+              this.askerLinks.set('a:' + from, send);
+              this.directSessions.set(m.session, send);
+            }
+            send({ op: 'go', id: m.id, ...(chain ? { chain } : {}) });
           }).then(() => this.fleet && this.fleet.endHidden(ss)), (pos) => send({ op: 'queued', id: m.id, position: pos }));
         } catch (e) { send({ op: 'error', id: m.id, error: String(e && e.message || e) }); }
         return;
@@ -497,7 +527,7 @@ export class Contributor {
       }
       let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return; }
       if (m.id !== beginId) return prev && prev(ev);
-      if (m.op === 'go') goOk();
+      if (m.op === 'go') goOk(m);
       else if (m.op === 'queued') { if (onQueued) onQueued(m.position); }
       else if (m.op === 'error') goBad(new Error(m.error));
     };
@@ -508,33 +538,103 @@ export class Contributor {
       waits.set(id, { ok, bad });
       link.send(encodeFrame({ op: 'fwd', id, session, pos, n }, new Uint8Array(X.buffer, X.byteOffset, X.byteLength)));
     });
+    // direct mode: links to the chain's first and last device, set up through the host
+    const me = 'a:' + this.dev;
+    const pcs = [];
+    let firstLink = null, chain = null, words = 0;
+    const answers = new Map();           // sid -> resolve(answer sdp)
+    const directWaits = new Map();       // reply id -> { ok, bad }
+    const onDirectFrame = (data) => {
+      const buf = data instanceof ArrayBuffer ? data : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+      const { header: h, blob } = decodeFrame(buf);
+      const w = directWaits.get(h.id);
+      if (!w) return;
+      directWaits.delete(h.id);
+      if (h.ok === false) w.bad(Object.assign(new Error(h.error || 'the crew failed'), { restart: true }));
+      else w.ok(fromF16(new Uint16Array(blob.slice().buffer)));
+    };
+    const rtc = (m) => link.send(JSON.stringify({ op: 'rtc', ...m }));
+    const acceptOffer = async (m) => {      // the last device calls back with the chain's output
+      const pc = new RTCPeerConnection({ iceServers: this.ice || [] });
+      pcs.push(pc);
+      pc.ondatachannel = (ev) => { const dc = ev.channel; dc.binaryType = 'arraybuffer'; dc.onmessage = (e) => { if (typeof e.data !== 'string') onDirectFrame(e.data); }; };
+      await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
+      await pc.setLocalDescription(await pc.createAnswer());
+      await gatheredIce(pc);
+      rtc({ to: m.from, kind: 'answer', sid: m.sid, sdp: pc.localDescription.sdp });
+    };
+    const openTo = async (dev) => {          // this page calls the first device
+      const pc = new RTCPeerConnection({ iceServers: this.ice || [] });
+      pcs.push(pc);
+      const dc = pc.createDataChannel('relay', { ordered: true });
+      dc.binaryType = 'arraybuffer';
+      const sid = Math.random().toString(36).slice(2);
+      await pc.setLocalDescription(await pc.createOffer());
+      await gatheredIce(pc);
+      const sdp = await new Promise((ok, bad) => { answers.set(sid, ok); rtc({ to: dev, kind: 'offer', sid, sdp: pc.localDescription.sdp, purpose: 'relay' }); setTimeout(() => bad(new Error('the first device did not answer')), 15000); });
+      await pc.setRemoteDescription({ type: 'answer', sdp });
+      await new Promise((ok, bad) => { if (dc.readyState === 'open') return ok(); dc.onopen = () => ok(); setTimeout(() => bad(new Error('no link to the first device')), 15000); });
+      return dc;
+    };
+    const prevJson = link.onmessage;
+    const wrapJson = link.onmessage = (ev) => {
+      const raw = ev.data;
+      if (typeof raw === 'string' || (raw && new Uint8Array(raw instanceof ArrayBuffer ? raw : raw.buffer)[0] === 0x7b)) {
+        let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return prevJson && prevJson(ev); }
+        if (m.op === 'rtc' && m.kind === 'answer' && answers.has(m.sid)) { const f = answers.get(m.sid); answers.delete(m.sid); return f(m.sdp); }
+        if (m.op === 'rtc' && m.kind === 'offer' && chain && m.from === chain.last) { acceptOffer(m).catch(() => {}); return; }
+        if (m.op === 'step_error' && directWaits.has(m.id)) { const w = directWaits.get(m.id); directWaits.delete(m.id); return w.bad(Object.assign(new Error(m.error), { restart: true })); }
+      }
+      return prevJson && prevJson(ev);
+    };
+    let stepNo = 0;
+    const fwdDirect = (pos, X, n) => new Promise((ok, bad) => {
+      const rid = session + ':' + (++stepNo);
+      const t = setTimeout(() => { directWaits.delete(rid); bad(Object.assign(new Error('the crew did not answer in 30 s'), { restart: true })); }, 30000);
+      directWaits.set(rid, { ok: (v) => { clearTimeout(t); ok(v); }, bad: (e) => { clearTimeout(t); bad(e); } });
+      firstLink.send(encodeFrame({ op: 'forward', session, start_pos: pos, n, hidden: H, wire: 'f16', id: 0, route: chain.route,
+                                   reply_id: rid, reply_to: me, last: chain.last }, new Uint8Array(toF16(X).buffer)));
+    });
     try {
-      link.send(JSON.stringify({ op: 'begin', id: beginId, session }));
-      await go;
+      link.send(JSON.stringify({ op: 'begin', id: beginId, session, direct: typeof RTCPeerConnection !== 'undefined' }));
+      const g = await go;
+      if (g && g.chain) {
+        chain = g.chain;
+        try { firstLink = await openTo(chain.first); } catch (e) { firstLink = null; chain = null; }
+      }
+      const step = async (pos, X, n) => {
+        if (!firstLink) return fwd(pos, X, n);
+        const out = await fwdDirect(pos, X, n);
+        return out.subarray((n - 1) * H, n * H);
+      };
       const ids = tok.encode(chatPrompt(messages));
       const X = new Float32Array(ids.length * H);
       ids.forEach((id, r) => X.set(edges.embed(id), r * H));
       // one frame if it fits a data channel message (~256 KB); longer prompts go in pieces
       const per = Math.max(1, Math.floor(200000 / (H * 4)));
       let out = null;
-      for (let r = 0; r < ids.length; r += per) {
-        const k = Math.min(per, ids.length - r);
-        out = await fwd(r, X.subarray(r * H, (r + k) * H), k);
+      const perDirect = Math.max(1, Math.floor(200000 / (H * 2)));     // f16 frames to the first device
+      const rowsPer = firstLink ? perDirect : per;
+      for (let r = 0; r < ids.length; r += rowsPer) {
+        const k = Math.min(rowsPer, ids.length - r);
+        out = await step(r, X.subarray(r * H, (r + k) * H), k);
       }
       let next = await edges.next(out);
       const dec = tok.decoder();
       let text = '', n = 0, pos = ids.length;
       while (!edges.eos.has(next) && n < maxTokens) {
-        n++;
+        n++; words = n;
         const w = dec(next); text += w; if (onText) onText(w, text);
         if (n === maxTokens) break;
-        out = await fwd(pos, edges.embed(next), 1);
+        out = await step(pos, edges.embed(next), 1);
         pos += 1;
         next = await edges.next(out);
       }
       return text;
     } finally {
-      try { link.send(JSON.stringify({ op: 'end', session })); } catch (e) {}
+      try { link.send(JSON.stringify({ op: 'end', session, words })); } catch (e) {}
+      for (const pc of pcs) { try { pc.close(); } catch (e) {} }
+      if (link.onmessage === wrapJson) link.onmessage = prevJson;
       link.onmessage = prev;
       try { link.removeEventListener && link.removeEventListener('close', onClose); } catch (e) {}
     }
