@@ -288,6 +288,18 @@ export class Meet {
   async alarm() {
     await this.ready;
     const now = Date.now();
+    // 11-26: a deploy must reach pages that are already connected (they only got 'reload'
+    // when they joined, so a running page kept old code): tell each one once
+    const deployed = this.env.CODE_VERSION || '';
+    if (deployed) {
+      for (const ws of this.ctx.getWebSockets()) {
+        const a = ws.deserializeAttachment() || {};
+        if (a.code && a.code !== deployed && a.toldReload !== deployed) {
+          try { ws.send(JSON.stringify({ op: 'reload', why: 'the site has newer code' })); } catch (e) {}
+          ws.serializeAttachment({ ...a, toldReload: deployed });
+        }
+      }
+    }
     const L = this.lease;
     const holderHere = L && this.ctx.getWebSockets(L.holder).length > 0;
     const live = L && L.expires > now && holderHere;
