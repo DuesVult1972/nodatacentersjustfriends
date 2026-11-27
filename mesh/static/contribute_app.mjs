@@ -64,7 +64,7 @@ export async function main({ code = '' } = {}) {
       return await a.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: a.limits.maxStorageBufferBindingSize, maxBufferSize: a.limits.maxBufferSize } });
     } catch (e) { return null; }
   };
-  const hostKit = async (which = modelPick, { gpu = false } = {}) => {
+  const hostKit = async (which = modelPick, { gpu = true } = {}) => {   // 11-27: the output layer on the graphics chip (was plain JS: ~0.5-1 s a word on the 30B)
     say('this device hosts: loading the model’s edges');
     const need = (r) => { if (!r.ok) throw new Error(`${r.url.split('?')[0]}: HTTP ${r.status}`); return r.json(); };
     // another model's files: ?model= on the host's own routes (the Worker sends them to its origin)

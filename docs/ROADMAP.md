@@ -59,7 +59,7 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - 🟡 Contributors first: contributors go first in line at their crew's host (11-27); credit is now counted, but doesn't buy faster crews yet
 - ⬜ Proportionate performance for slower contributors
 - ⬜ Combine one person's devices into one contribution
-- ✅ Weaker devices get other useful work (seeding files, checking math)
+- 🟡 Weaker devices get other useful work: seeding files, checking math (Python host only; page host: PARITY.md)
 - ✅ Hardware with no net benefit carries nothing
 - 🟡 Prevent contribution spoofing: devices can't credit themselves (only the lease holder's count is accepted); a dishonest host could still inflate counts
 - ✅ No one user monopolizes a crew (one running + one waiting each)
@@ -70,13 +70,13 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - ✅ Recover from host failure (lease moves; graceful handover)
 - ✅ Redistribute interrupted work
 - 🟡 Preserve conversation state: answers restart from the beginning on a new chain
-- ✅ Detect unstable devices (probation after drops)
+- 🟡 Detect unstable devices: probation after drops (Python host only; page host: see PARITY.md)
 - ✅ Fluctuating bandwidth and availability (background tabs, reconnects, deploys)
 - 🟡 No single point of failure: the meeting point is one service
 
 ## 6. Intelligence
 - ✅ Original model quality (answers match the reference exactly)
-- ✅ Scout: fast local assistant (Qwen3-1.7B)
+- 🟡 Scout: fast local assistant (Qwen3-1.7B) (Python host only)
 - 🟡 Clarifying questions, follow-ups, parallel jobs (Python host's Deep Brief; not in the page host yet)
 - ⬜ New information during a running job
 - 🟡 Persistent conversation context (per session)
@@ -96,9 +96,9 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - 🟡 Scout personality and branding (fox art, name)
 
 ## 8. Security and privacy
-- ⬜ Protect conversations from untrusted workers (devices see activations)
-- 🟡 Computational integrity (spot checks)
-- 🟡 Detect malicious participants (math-check bans)
+- 🟡 Protect conversations from untrusted workers: computers keep their words (first and last layer on the asker's device, 11-27); phones next; devices still see the numbers in the middle ([PRIVACY.md](PRIVACY.md))
+- 🟡 Computational integrity: spot checks (Python host only; page host has none yet: PARITY.md, next build)
+- 🟡 Detect malicious participants: math-check bans (Python host only: PARITY.md)
 - ✅ Sandboxed worker execution (browser sandbox)
 - ✅ Model weight integrity (SHA-256 per layer)
 - 🟡 Protect contributor identities and locations: the page says plainly that linked devices see your internet address (11-27); hiding it needs a relay (TURN) server
@@ -114,6 +114,10 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - ✅ Transparent limitations (this file)
 - ✅ Public roadmap (this file)
 - ✅ Easy onboarding for developers: [CONTRIBUTING.md](../CONTRIBUTING.md), every test runs on one computer (11-27)
+
+## The page host must catch up
+Everything the Python host does that the page host doesn't is listed in [PARITY.md](PARITY.md).
+The page host replaces the Python host only when that list is empty.
 
 ## Decisions to settle before outside developers join
 1. **Scaling:** crews + directory (built 11-27). Next: one directory per model/region, and moving devices from idle crews to busy ones.

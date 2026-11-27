@@ -200,10 +200,12 @@ function fromF16(u16) {
   return out;
 }
 
+let frameIds = 1;      // unique across every device link: a chain's reply can come back on any of them
+
 export class RemoteStage {
   // link: WebSocket-shaped (send(ArrayBuffer), onmessage, readyState): a WebRTC channel
-  constructor(link, name = 'device') {
-    this.link = link; this.name = name; this.nextId = 1; this.waits = new Map();
+  constructor(link, name = 'device', onOther = null) {
+    this.link = link; this.name = name; this.waits = new Map(); this.onOther = onOther;
     link.binaryType = 'arraybuffer';
     this.lastHeard = Date.now();
     link.onmessage = (ev) => {
@@ -211,6 +213,7 @@ export class RemoteStage {
       this.lastHeard = Date.now();
       const { header, blob } = decodeFrame(ev.data);
       if (header.op === 'progress') return;               // a long load: still alive
+      if (header.op === 'rtc') { if (this.onOther) this.onOther(header, blob); return; }   // a link to another device
       const w = this.waits.get(header.id);
       if (!w) return;
       this.waits.delete(header.id);
@@ -219,7 +222,7 @@ export class RemoteStage {
     };
   }
   call(header, blob, timeoutMs = 60000) {
-    const id = this.nextId++;
+    const id = frameIds++;
     if (this.link.readyState !== undefined && this.link.readyState !== 1) {
       return Promise.reject(new Error(`${this.name}: link closed`));
     }
@@ -243,6 +246,41 @@ export class RemoteStage {
     return fromF16(new Uint16Array(blob.buffer, blob.byteOffset, blob.byteLength / 2));
   }
   async reset(session) { await this.call({ op: 'reset', session }, undefined, 15000); }
+}
+
+// -- chain mode (11-25 on the Python host, 11-27 here): a word goes host -> device 1 ->
+// device 2 -> ... -> host over WebRTC links between the devices, instead of host -> device ->
+// host for every device: half the internet legs. Prompt chunks (more rows than a WebRTC
+// message holds) go the star way. The reply comes from the last device, or an error from
+// whichever device failed, so the wait sits on every member's link.
+export const CHAIN_MAX_ROWS = 16;
+export class ChainStage {
+  constructor(stages) {
+    this.stages = stages;
+    this.name = 'chain:' + stages.map((st) => st.name).join('+');
+  }
+  async forward(session, pos, X, n) {
+    if (n > CHAIN_MAX_ROWS) {
+      for (const st of this.stages) X = await st.forward(session, pos, X, n);
+      return X;
+    }
+    const H = X.length / n;
+    const first = this.stages[0];
+    const rid = frameIds++;
+    const reply = new Promise((resolve, reject) => {
+      const t = setTimeout(() => { done(); reject(new Error(`${this.name}: no reply in 30s`)); }, 30000);
+      const done = () => { clearTimeout(t); for (const st of this.stages) st.waits.delete(rid); };
+      const w = { resolve: (r) => { done(); resolve(r); }, reject: (e) => { done(); reject(e); } };
+      for (const st of this.stages) st.waits.set(rid, w);
+    });
+    if (first.link.readyState !== undefined && first.link.readyState !== 1) throw new Error(`${first.name}: link closed`);
+    first.link.send(encodeFrame({ op: 'forward', session, start_pos: pos, n, hidden: H, wire: 'f16', id: 0,
+                                  route: this.stages.slice(1).map((st) => st.name), reply_id: rid,
+                                  last: this.stages[this.stages.length - 1].name }, new Uint8Array(toF16(X).buffer)));
+    const { blob } = await reply;
+    return fromF16(new Uint16Array(blob.buffer, blob.byteOffset, blob.byteLength / 2));
+  }
+  async reset(session) { for (const st of this.stages) { try { await st.reset(session); } catch (e) {} } }
 }
 
 // Two WebSocket-shaped ends wired together (tests, and a device hosting itself)
