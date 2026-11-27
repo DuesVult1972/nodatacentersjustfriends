@@ -45,6 +45,7 @@ PAGE = """<!doctype html>
   button { font:inherit; border:0; border-radius:10px; padding:12px 18px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
   #contribute { width:100%; margin-top:12px; font-size:18px; }
   form { display:flex; gap:8px; }
+  input[type=checkbox] { flex:none; width:auto; padding:0; margin:0 4px 0 0; }
   input { flex:1; font:inherit; padding:12px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--ink); }
   .turn { border-top:1px solid var(--line); padding-top:10px; margin-top:10px; }
   .you { font-weight:600; margin:0 0 4px; }
@@ -65,6 +66,10 @@ PAGE = """<!doctype html>
     <p id="status"></p>
     <button id="contribute" hidden>Contribute this device</button>
     <p id="mine" class="small" hidden></p>
+    <div class="row small" hidden>
+      <label for="model">Model</label><select id="model" aria-label="Which model to ask and help"></select>
+      <label><input type="checkbox" id="needed" checked> help where needed</label>
+    </div>
     <div class="row small">
       <label for="lend">Lend</label>
       <select id="lend" aria-label="How much of this device to lend">

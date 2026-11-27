@@ -53,11 +53,16 @@ export async function main({ code = '' } = {}) {
   }
   const page = await import('/shader.js');          // the device code (same as for the Python host)
   const say = (t) => { $('status').textContent = t; };
-  const hostKit = async () => {
+  // 11-27 (several models): this page asks and helps one model, picked on the page
+  let modelPick = 'default';
+  try { modelPick = new URLSearchParams(location.search).get('model') || localStorage.getItem('ndc_model') || 'default'; } catch (e) {}
+  const hostKit = async (which = modelPick) => {
     say('this device hosts: loading the model’s edges');
     const need = (r) => { if (!r.ok) throw new Error(`${r.url.split('?')[0]}: HTTP ${r.status}`); return r.json(); };
-    const [model, tokData] = await Promise.all([fetch('/host/model').then(need), fetch('/host/tokenizer.json').then(need)]);
-    const edges = await loadEdges('', fetch, null, { model: model.model_id,
+    // another model's files: ?model= on the host's own routes (the Worker sends them to its origin)
+    const mfetch = (u, o) => fetch(which && which !== 'default' ? u + (u.includes('?') ? '&' : '?') + 'model=' + encodeURIComponent(which) : u, o);
+    const [model, tokData] = await Promise.all([mfetch('/host/model').then(need), mfetch('/host/tokenizer.json').then(need)]);
+    const edges = await loadEdges('', mfetch, null, { model: model.model_id,
       onProgress: (g, t) => say(`this device hosts: model edges ${Math.round(100 * g / t)}% (from Hugging Face)`) });
     const engine = page.hasWebGPU() ? page.createEngine : page.createCpuEngine;
     return { model, edges, tok: makeTokenizer(tokData), chatPrompt,
@@ -79,7 +84,7 @@ export async function main({ code = '' } = {}) {
   }
   // 11-27 (crews): the directory sits beside the meeting point
   const crewUrl = meetUrl.replace(/^ws/, 'http').replace(/\/meet(\?|$)/, '/crew$1');
-  const c = new Contributor({ meetUrl, crewUrl, dev: deviceId(), name: deviceName(),
+  const c = new Contributor({ meetUrl, crewUrl, model: modelPick, dev: deviceId(), name: deviceName(),
                               code, owner, ice: ICE, page, hostKit, contribute: false, say,
                               log: (e) => { if (window.NDC_LOG) window.NDC_LOG.push(e); } });
   window.NDC = c;                                   // for tests and support
@@ -122,9 +127,50 @@ export async function main({ code = '' } = {}) {
       else say('saved');
     };
   }
+  // 11-27 (several models): the picker lists every model with what it needs; picking one
+  // rejoins this page with it. "Help where needed": a contributing device whose model nobody
+  // has asked for a while moves to a model whose askers are waiting (deploy by demand; an idle
+  // model gives its devices back)
+  const modelsUrl = crewUrl.replace(/\/crew(\?|$)/, '/models$1');
+  const pick = $('model'), needed = $('needed');
+  let lastAsked = 0;
+  const loadModels = async () => {
+    try {
+      const j = await (await fetch(modelsUrl, { cache: 'no-store' })).json();
+      const list = j.models || [];
+      if (pick) {
+        pick.replaceChildren(...list.map((m) => {
+          const o = document.createElement('option');
+          o.value = m.model;
+          o.textContent = m.label + (m.ready ? '' : ' (no crew yet)') + (m.needs_devices ? ' · needs devices' : '');
+          return o;
+        }));
+        pick.value = list.some((m) => m.model === modelPick) ? modelPick : 'default';
+        pick.parentElement.hidden = list.length < 2;
+      }
+      return list;
+    } catch (e) { return []; }
+  };
+  const switchModel = (m, why) => {
+    try { localStorage.setItem('ndc_model', m); } catch (e) {}
+    say(why); setTimeout(() => { const u = new URL(location.href); u.searchParams.delete('model'); location.replace(u); }, 800);
+  };
+  if (pick) pick.onchange = () => switchModel(pick.value, 'switching model…');
+  try { if (needed) needed.checked = localStorage.getItem('ndc_where_needed') !== '0'; } catch (e) {}
+  if (needed) needed.onchange = () => { try { localStorage.setItem('ndc_where_needed', needed.checked ? '1' : '0'); } catch (e) {} };
+  loadModels();
+  let idleSince = Date.now();
+  setInterval(async () => {
+    const list = await loadModels();
+    const mine = list.find((m) => m.model === modelPick);
+    if (!mine || mine.askers > 0 || Date.now() - lastAsked < 15 * 60000) { idleSince = Date.now(); return; }
+    if (!c.contributing || (needed && !needed.checked) || Date.now() - idleSince < 15 * 60000) return;
+    const want = list.filter((m) => m.model !== modelPick && m.needs_devices).sort((a, b) => b.askers - a.askers)[0];
+    if (want) switchModel(want.model, `nobody is asking ${mine.label} right now: helping ${want.label}, where people are waiting`);
+  }, 60000);
   // the network view sits beside the meeting point (same invite)
   const net = $('netlink');
-  if (net) net.href = crewUrl.replace(/\/crew(\?|$)/, '/network$1');
+  if (net) net.href = crewUrl.replace(/\/crew(\?|$)/, '/network$1') + (modelPick !== 'default' ? (crewUrl.includes('?') ? '&' : '?') + 'model=' + encodeURIComponent(modelPick) : '');
   // 11-27 (checklist "contribution statistics"): what this device has helped write, as counted
   // by the hosts it served (not by the device itself)
   const mine = async () => {
@@ -150,6 +196,7 @@ export async function main({ code = '' } = {}) {
     ev.preventDefault();
     const q = $('q').value.trim();
     if (!q) return;
+    lastAsked = Date.now();
     // 11-27 (checklist "notifications"): a tab in the background says when its answer is done
     try { if (window.Notification && Notification.permission === 'default') Notification.requestPermission(); } catch (e) {}
     $('q').value = '';

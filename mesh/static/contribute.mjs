@@ -19,11 +19,15 @@
 // hostKit = async () => ({ model, edges, makeLocal })  - only fetched when this page becomes host
 // measure = async () => hostScore inputs (default: what the browser can tell without a probe)
 
-import { MeetClient, hostScore } from './meetclient.mjs';
+import { MeetClient, hostScore, crewSlug } from './meetclient.mjs';
 import { PageFleet } from './pagefleet.mjs';
 import { linkPair } from './pagehost.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// a device whose last test ran a layer at or under this many ms is in the fast pool (11-27:
+// RTX 1.7 ms and Mac mini M4 6.7 ms per layer of the 30B)
+export const FAST_MS_PER_LAYER = 4;
 
 // how much of this device its owner lends (11-27, checklist "contributor control"): 1, 0.5, 0.25
 export function lendShare() {
@@ -97,11 +101,11 @@ export class FairQueue {
 export class Contributor {
   constructor({ meetUrl, dev, name = '', owner = '', code = '', ice = [], page, hostKit, contribute = true, selfServe = true,
                 measure = browserMeasure, say = () => {}, log = () => {}, fleetOpts = {},
-                rescoreMs = 60000, relinkMs = 3000, WebSocketImpl, crewUrl = '' }) {
+                rescoreMs = 60000, relinkMs = 3000, WebSocketImpl, crewUrl = '', model = 'default' }) {
     this.contributing = contribute;
     this.selfServe = selfServe;
     Object.assign(this, { meetUrl, dev, name, owner, code, ice, page, hostKit, measure, say, log,
-                          fleetOpts, rescoreMs, relinkMs, WebSocketImpl, crewUrl });
+                          fleetOpts, rescoreMs, relinkMs, WebSocketImpl, crewUrl, model: model || 'default' });
     this.role = 'joining';
     this.fleet = null;
     this.link = null;            // device: the link to the host
@@ -150,6 +154,16 @@ export class Contributor {
   // 11-27: times the share of it the owner chose to lend (all, half, a quarter)
   memOffer() { return this.contributing && this.facts && this.facts.webgpu ? Math.round((this.facts.memoryMb || 0) * lendShare()) : 0; }
 
+  // speed pool (11-27, Butch: "slow devices get pooled with slow devices, fast with fast"): from
+  // this device's last test (time per layer), else its graphics chip and memory. A contributor's
+  // questions go to its own crew, so fast contributors get fast crews.
+  speedTier() {
+    const f = this.facts || {};
+    if (!f.webgpu) return 'slow';
+    if (f.msPerLayer > 0) return f.msPerLayer <= FAST_MS_PER_LAYER ? 'fast' : 'slow';
+    return (f.memoryMb || 0) >= 12000 ? 'fast' : 'slow';
+  }
+
   // what this device has done for the network (counted by the hosts it served)
   async stats() {
     if (!this.crewUrl) return null;
@@ -164,22 +178,26 @@ export class Contributor {
   async _findCrew() {
     if (!this.crewUrl) return '';
     let prev = '';
-    try { prev = localStorage.getItem('ndc_crew') || ''; } catch (e) {}
+    try { prev = localStorage.getItem(this._crewKey()) || ''; } catch (e) {}
     const q = new URLSearchParams({ dev: this.dev, role: this.contributing ? 'device' : 'visitor', mem: String(this.memOffer()), prev });
+    if (this.contributing) q.set('tier', this.speedTier());
+    if (this.model !== 'default') q.set('model', this.model);
     try {
       const r = await fetch(`${this.crewUrl}${this.crewUrl.includes('?') ? '&' : '?'}${q}`, { cache: 'no-store' });
       const j = await r.json();
       if (j.crew) { this.log({ event: 'crew_assigned', crew: j.crew, why: j.why }); return j.crew; }
     } catch (e) { this.log({ event: 'crew_lookup_failed', error: String(e && e.message || e) }); }
-    return prev || '';
+    return prev || (this.model !== 'default' ? crewSlug(this.model) : '');
   }
+
+  _crewKey() { return this.model === 'default' ? 'ndc_crew' : 'ndc_crew:' + this.model; }
 
   async _join(crew) {
     this.crew = crew;
-    if (crew && this.contributing) { try { localStorage.setItem('ndc_crew', crew); } catch (e) {} }
+    if (crew && this.contributing) { try { localStorage.setItem(this._crewKey(), crew); } catch (e) {} }
     this.meet = new MeetClient({ url: this.meetUrl, dev: this.dev, name: this.name, owner: this.owner,
                                  code: this.code, ice: this.ice, score: this.score(), say: this.say,
-                                 WebSocketImpl: this.WebSocketImpl, crew, role: this.contributing ? 'device' : 'visitor', mem: this.memOffer(),
+                                 WebSocketImpl: this.WebSocketImpl, crew, role: this.contributing ? 'device' : 'visitor', mem: this.memOffer(), tier: this.contributing ? this.speedTier() : '', model: this.model,
                                  onHost: (h) => this._onHost(h),
                                  onLink: (link, from) => this._onLink(link, from),
                                  onChat: (link, from) => this._serveChat(link, from) });
@@ -232,7 +250,7 @@ export class Contributor {
     if (this.contributing) return;
     this.contributing = true;
     this.started = Date.now();
-    this.meet.setRole('device', this.memOffer());
+    this.meet.setRole('device', this.memOffer(), this.speedTier());
     // the directory may want this device in a crew that is still forming
     if (this.crewUrl) this._findCrew().then((c) => { if (c && c !== this.crew && !this.stopped) this.moveTo(c, 'joining a crew that needs devices'); });
     this.meet.score = this.score();
@@ -248,7 +266,7 @@ export class Contributor {
     this.say('this device hosts the crew now');
     let kit;
     try {
-      kit = await this.hostKit();
+      kit = await this.hostKit(this.model);
     } catch (e) {
       // 11-26: a host that can't load its kit must not sit on the lease (two pages did, on
       // /p, when the site refused their requests): step down and let another device host

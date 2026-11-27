@@ -18,6 +18,7 @@
 // Binary frames are relayed: [u8 n][n bytes target dev][payload] -> target gets
 //   [u8 n][n bytes sender dev][payload].
 
+import { models, modelKey, originFor, crewSlug, CREW_ID } from './models.js';
 import { Directory } from './directory.js';
 export { Directory };
 
@@ -34,9 +35,10 @@ const DEFAULTS = {
 
 // 11-27 (crews): pages from the Python site (/p) ask the directory from another origin
 const CORS_OK = /^https:\/\/(www\.)?nodatacentersjustfriends\.com$|^https:\/\/[a-z0-9-]+\.workers\.dev$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
-const CREW_ID = /^net(-\d{1,6})?$/;
 // one directory per model (11-27, checklist "scale to 100,000+ devices"): crews of different
 // models never share a directory object. The first model keeps the original one.
+// speed pools (11-27, Butch: "slow devices get pooled with slow devices, fast with fast")
+const tierOf = (t) => (t === 'fast' || t === 'slow' ? t : '');
 export const dirName = (model) => (!model || model === 'default' ? 'directory' : 'directory:' + String(model).slice(0, 80));
 
 // the page's own code files are plain client code (no secrets, no compute) and load without
@@ -51,9 +53,13 @@ const FILES_POST = ['/device/identify'];
 
 async function passThrough(req, env, url) {
   const ok = req.method === 'GET' ? FILES_GET.includes(url.pathname) : req.method === 'POST' && FILES_POST.includes(url.pathname);
-  if (!ok || !env.FILES_ORIGIN) return null;
-  const to = new URL(url.pathname + url.search, env.FILES_ORIGIN);
+  if (!ok) return null;
+  // another model's files come from its own origin (?model=<name>; /shard names it already)
+  const origin = originFor(env, url.searchParams.get('model'));
+  if (!origin) return null;
+  const to = new URL(url.pathname + url.search, origin);
   to.searchParams.delete('token');
+  if (url.pathname.startsWith('/host/')) to.searchParams.delete('model');
   const h = new Headers();
   for (const k of ['Content-Type', 'Range', 'Accept']) if (req.headers.get(k)) h.set(k, req.headers.get(k));
   if (env.FILES_TOKEN) h.set('X-NDC-Token', env.FILES_TOKEN);
@@ -94,17 +100,36 @@ export default {
     if (path === '/meet') {
       if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
       // each crew is its own meeting point; no crew named = the first crew (older pages)
-      const crew = url.searchParams.get('crew') || 'net';
+      const crew = url.searchParams.get('crew') || crewSlug(modelKey(env, url.searchParams.get('model')));
       if (!CREW_ID.test(crew)) return new Response('bad crew', { status: 400 });
       return env.MEET.get(env.MEET.idFromName(crew)).fetch(req);
     }
     if ((path === '/crew' || path === '/crews' || path === '/stats') && req.method === 'GET' && env.DIR) {
-      const model = url.searchParams.get('model') || env.MODEL || 'default';
-      const res = await env.DIR.get(env.DIR.idFromName(dirName(model))).fetch(new Request(new URL(path + url.search, 'https://dir'), req));
+      const model = modelKey(env, url.searchParams.get('model'));
+      const q = new URLSearchParams(url.search); q.set('model', model); q.delete('token');
+      const res = await env.DIR.get(env.DIR.idFromName(dirName(model))).fetch(new Request(new URL(path + '?' + q, 'https://dir'), req));
       const r = new Response(res.body, res);
       const o = req.headers.get('Origin') || '';
       if (CORS_OK.test(o)) r.headers.set('Access-Control-Allow-Origin', o);
       r.headers.set('Cache-Control', 'no-store');
+      return r;
+    }
+    if (path === '/models' && req.method === 'GET' && env.DIR) {
+      // every model, with what its crews have and how many people ask it (deploy by demand)
+      const list = [];
+      for (const [model, m] of Object.entries(models(env))) {
+        let crews = [];
+        try { crews = (await (await env.DIR.get(env.DIR.idFromName(dirName(model))).fetch('https://dir/crews')).json()).crews || []; } catch (e) {}
+        const devices = crews.reduce((a, c) => a + c.devices, 0);
+        const askers = crews.reduce((a, c) => a + c.visitors + (c.host ? c.host.inFlight : 0), 0);
+        const ready = crews.filter((c) => c.host && c.host.ready).length;
+        const need = crews.length ? crews[0].need_mb : null;
+        list.push({ model, label: m.label, crews: crews.length, ready, devices, askers, need_mb: need,
+                    needs_devices: askers > 0 && (!ready || crews.every((c) => c.mem_mb < c.need_mb || (c.host && c.host.inFlight >= 4))) });
+      }
+      const r = Response.json({ models: list });
+      const o = req.headers.get('Origin') || '';
+      if (CORS_OK.test(o)) r.headers.set('Access-Control-Allow-Origin', o);
       return r;
     }
     const passed = await passThrough(req, env, url);
@@ -132,6 +157,7 @@ export class Meet {
       this.firstCandidateAt = (await ctx.storage.get('firstCandidateAt')) || 0;
       this.challenger = (await ctx.storage.get('challenger')) || null;
       this.crew = (await ctx.storage.get('crew')) || 'net';
+      this.model = (await ctx.storage.get('model')) || 'default';
     });
     this.hostStatus = null;     // {ready, inFlight} from the host page (for the directory)
     this.reportedAt = 0;
@@ -145,10 +171,13 @@ export class Meet {
     if (!/^[A-Za-z0-9_-]{4,40}$/.test(dev)) return new Response('bad device id', { status: 400 });
     const code = (url.searchParams.get('code') || '').slice(0, 40);
     const ownerKey = url.searchParams.get('owner') || '';
-    const crew = url.searchParams.get('crew') || 'net';
+    const model = modelKey(this.env, url.searchParams.get('model'));
+    const crew = url.searchParams.get('crew') || crewSlug(model);
     if (CREW_ID.test(crew) && crew !== this.crew) { this.crew = crew; await this.ctx.storage.put('crew', crew); }
+    if (model !== this.model) { this.model = model; await this.ctx.storage.put('model', model); }
     const role = url.searchParams.get('role') === 'device' ? 'device' : url.searchParams.get('role') === 'visitor' ? 'visitor' : '';
     const mem = Math.max(0, Math.min(1e6, +url.searchParams.get('mem') || 0));
+    const tier = tierOf(url.searchParams.get('tier'));
     const owner = !!ownerKey && !!this.env.OWNER_KEY && same(ownerKey, this.env.OWNER_KEY);
     for (const old of this.ctx.getWebSockets(dev)) {    // same device again: the new tab wins
       try { old.close(4000, 'replaced by a newer connection'); } catch (e) {}
@@ -157,7 +186,7 @@ export class Meet {
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server, [dev]);
     this.dirty = true;
-    server.serializeAttachment({ dev, code, owner, role, mem, caps: null, score: 0, scoreAt: 0, joined: Date.now(),
+    server.serializeAttachment({ dev, code, owner, role, mem, tier, caps: null, score: 0, scoreAt: 0, joined: Date.now(),
                                  name: (url.searchParams.get('name') || '').slice(0, 40) });
     const deployed = this.env.CODE_VERSION || '';
     if (deployed && code && code !== deployed) {
@@ -243,6 +272,7 @@ export class Meet {
       case 'role': {                 // a visitor pressed Contribute (or a device stopped)
         me.role = m.role === 'device' ? 'device' : 'visitor';
         me.mem = Math.max(0, Math.min(1e6, +m.mem || me.mem || 0));
+        if (m.tier) me.tier = tierOf(m.tier);
         ws.serializeAttachment(me);
         this.dirty = true;
         return;
@@ -407,12 +437,12 @@ export class Meet {
     const hs = this.hostStatus && L && L.expires > now && now - this.hostStatus.at < 30000 ? this.hostStatus : null;
     const work = this.work || { devs: {}, served: 0 };
     this.work = { devs: {}, served: 0 };
-    const body = { crew: this.crew, model: this.env.MODEL || 'default', work: work.devs, served: work.served,
-                   devices: this.peers().map((p) => ({ dev: p.dev, role: p.role || (p.score > 0 ? 'device' : 'visitor'), mem: p.mem || 0 })),
+    const body = { crew: this.crew, model: this.model || 'default', work: work.devs, served: work.served,
+                   devices: this.peers().map((p) => ({ dev: p.dev, role: p.role || (p.score > 0 ? 'device' : 'visitor'), mem: p.mem || 0, tier: p.tier || '' })),
                    host: L && L.expires > now ? { dev: L.holder, ready: !!(hs && hs.ready), inFlight: hs ? hs.inFlight : 0 } : null };
     let sent = false;
     try {
-      const r = await this.env.DIR.get(this.env.DIR.idFromName(dirName(this.env.MODEL)))
+      const r = await this.env.DIR.get(this.env.DIR.idFromName(dirName(this.model)))
         .fetch('https://dir/report', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
       if (!r.ok) throw new Error('directory said ' + r.status);
       const { moves = [] } = await r.json();

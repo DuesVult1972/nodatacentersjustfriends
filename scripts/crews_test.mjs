@@ -62,9 +62,10 @@ try {
   check(s2.words < 9999 && s3.words === 0 && s1.network_words === 10, "a device that isn't the host can't credit itself");
   list = await crews();
   check(list.find((x) => x.crew === a.crew).words_served === 10, 'the network view sees words written per crew');
-  // one directory per model: another model's directory knows none of these crews
+  // a model the site doesn't serve falls back to the main model (never an empty directory);
+  // two served models side by side: scripts/models_test.mjs
   const other = await (await fetch(`${BASE}/crews?${TOK}&model=other-model`)).json();
-  check(Array.isArray(other.crews) && other.crews.length === 0, 'another model has its own directory (empty)');
+  check(Array.isArray(other.crews) && other.crews.length === 2, 'an unknown model falls back to the main model\'s crews');
   const net = await fetch(`${BASE}/network?${TOK}`);
   check(net.ok && (await net.text()).includes('The network'), 'the network page is served');
   // a device leaves each crew: both short (700 < 1000) -> after SHORT_MS one merges into the other

@@ -1,3 +1,4 @@
+import { originFor, crewSlug, CREW_ID } from './models.js';
 // The directory (11-27, checklist "Scaling": many crews per model, users spread across them).
 // One small Durable Object that knows every crew and decides:
 //   - which crew a contributing device joins: the crew still forming (not yet enough memory
@@ -50,10 +51,10 @@ export class Directory {
     this.prune(now);
     if (url.pathname === '/report' && req.method === 'POST') {
       const r = await req.json().catch(() => null);
-      if (!r || !/^net(-\d{1,6})?$/.test(r.crew || '')) return Response.json({ error: 'bad report' }, { status: 400 });
+      if (!r || !CREW_ID.test(r.crew || '')) return Response.json({ error: 'bad report' }, { status: 400 });
       const old = this.crews.get(r.crew) || {};
       const devices = (Array.isArray(r.devices) ? r.devices : []).slice(0, 2000)
-        .map((d) => ({ dev: String(d.dev || '').slice(0, 40), role: d.role === 'device' ? 'device' : 'visitor', mem: Math.max(0, Math.min(1e6, +d.mem || 0)) }));
+        .map((d) => ({ dev: String(d.dev || '').slice(0, 40), role: d.role === 'device' ? 'device' : 'visitor', mem: Math.max(0, Math.min(1e6, +d.mem || 0)), tier: tierOf(d.tier) }));
       const c = { crew: r.crew, model: String(r.model || 'default').slice(0, 80), devices, at: now,
                   host: r.host && typeof r.host === 'object' ? { dev: String(r.host.dev || ''), ready: !!r.host.ready, inFlight: +r.host.inFlight || 0 } : null,
                   shortSince: old.shortSince || 0 };
@@ -75,7 +76,8 @@ export class Directory {
       const mem = Math.max(0, Math.min(1e6, +url.searchParams.get('mem') || 0));
       const prev = url.searchParams.get('prev') || '';
       const model = (url.searchParams.get('model') || 'default').slice(0, 80);
-      const out = role === 'device' ? await this.placeDevice(dev, mem, prev, model, now) : this.placeVisitor(dev, prev, model);
+      const tier = tierOf(url.searchParams.get('tier'));
+      const out = role === 'device' ? await this.placeDevice(dev, mem, prev, model, now, tier) : this.placeVisitor(dev, prev, model);
       return Response.json(out);
     }
     if (url.pathname === '/stats') {
@@ -89,7 +91,7 @@ export class Directory {
       for (const c of this.crews.values()) {
         list.push({ crew: c.crew, model: c.model, devices: c.devices.filter((d) => d.role === 'device').length,
                     visitors: c.devices.filter((d) => d.role === 'visitor').length, mem_mb: this.memOf(c),
-                    need_mb: await this.needMb(c.model), host: c.host, short_since: c.shortSince || null,
+                    need_mb: await this.needMb(c.model), tier: this.tierOfCrew(c) || null, host: c.host, short_since: c.shortSince || null,
                     words_served: this.servedBy.get(c.crew) || 0 });
       }
       list.sort((a, b) => crewNo(a.crew) - crewNo(b.crew));
@@ -121,6 +123,15 @@ export class Directory {
     await this.ctx.storage.put(puts);
   }
 
+  // a crew's speed: what most of its devices are (reported or on their way); '' = unknown
+  tierOfCrew(c) {
+    const n = { fast: 0, slow: 0 };
+    for (const d of c.devices || []) if (d.role === 'device' && n[d.tier] !== undefined) n[d.tier]++;
+    for (const t of c.tiers || []) if (n[t] !== undefined) n[t]++;
+    for (const [dev, p] of this.pending) if (p.crew === c.crew && n[p.tier] !== undefined && !(c.devices || []).some((d) => d.dev === dev) && !c.tiers) n[p.tier]++;
+    return n.fast > n.slow ? 'fast' : n.slow > n.fast ? 'slow' : n.fast ? 'fast' : '';
+  }
+
   prune(now) {
     for (const [k, c] of this.crews) if (now - c.at > this.cfg.STALE_MS) this.crews.delete(k);
     for (const [k, p] of this.pending) if (now - p.at > this.cfg.PENDING_MS) this.pending.delete(k);
@@ -143,8 +154,9 @@ export class Directory {
     if (got && Date.now() - got.at < this.cfg.MODEL_TTL_MS) return got.need_mb;
     let need = got ? got.need_mb : 16000;
     try {
-      if (this.env.FILES_ORIGIN) {
-        const r = await fetch(new URL('/host/model', this.env.FILES_ORIGIN), { headers: this.env.FILES_TOKEN ? { 'X-NDC-Token': this.env.FILES_TOKEN } : {} });
+      const origin = originFor(this.env, k);
+      if (origin) {
+        const r = await fetch(new URL('/host/model', origin), { headers: this.env.FILES_TOKEN ? { 'X-NDC-Token': this.env.FILES_TOKEN } : {} });
         const m = await r.json();
         if (m.layers > 0 && m.layer_bytes > 0) need = Math.ceil(m.layers * m.layer_bytes / 1e6);
       }
@@ -159,11 +171,13 @@ export class Directory {
     const list = [...this.crews.values()].filter((c) => c.model === model || model === 'default' || c.model === 'default');
     for (const p of this.pending.values()) {
       if (!list.some((c) => c.crew === p.crew)) list.push({ crew: p.crew, model, devices: [], host: null, at: p.at, shortSince: 0, forming: true });
+      const v = list.find((c) => c.crew === p.crew);
+      if (v && v.forming) (v.tiers = v.tiers || []).push(p.tier || '');
     }
     return list;
   }
 
-  async placeDevice(dev, mem, prev, model, now) {
+  async placeDevice(dev, mem, prev, model, now, tier = '') {
     const need = await this.needMb(model);
     const full = need * this.cfg.FILL;
     const crews = this.crewsOf(model);
@@ -174,20 +188,36 @@ export class Directory {
     // stays where it is (or was): its crew knows it, its layers may be loaded there
     if (here) return { crew: here.crew, model, why: 'already in this crew' };
     const back = crews.find((c) => c.crew === prev);
-    if (back && this.memOf(back) < full * 1.5) return this.send(dev, mem, back, model, now, 'back to its crew');
-    if (!crews.length) return this.send(dev, mem, { crew: prev && /^net(-\d+)?$/.test(prev) ? prev : 'net' }, model, now, 'first crew');
-    // the forming crew closest to running first (fewest devices short of the model)
+    if (back && this.memOf(back) < full * 1.5) return this.send(dev, mem, back, model, now, 'back to its crew', tier);
+    const slug = crewSlug(model);
+    const ours = (id) => id === slug || id.startsWith(slug + '-');
+    if (!crews.length) return this.send(dev, mem, { crew: prev && CREW_ID.test(prev) && ours(prev) ? prev : slug }, model, now, 'first crew', tier);
+    // a device that carries no layers (a phone: seeds files, checks math) helps the crew that
+    // answers, the biggest one; it never starts a crew of its own (11-27: phones did)
+    if (mem <= 0) {
+      const best = crews.slice().sort((a, b) => (b.host && b.host.ready ? 1 : 0) - (a.host && a.host.ready ? 1 : 0) || this.memOf(b) - this.memOf(a))[0];
+      return this.send(dev, 0, best, model, now, 'helps a crew (passing files, checking math)', tier);
+    }
+    // the forming crew closest to running first (fewest devices short of the model). Speed
+    // pools (11-27): a crew of its own speed first (fast with fast, slow with slow), but never
+    // waiting for one: with few devices everyone pools together
     const forming = crews.filter((c) => this.memOf(c) < full).sort((a, b) => this.memOf(b) - this.memOf(a));
-    if (forming.length) return this.send(dev, mem, forming[0], model, now, 'joins the crew that is forming');
-    // every crew is full: start another (one more copy of the model)
+    const mine = tier ? forming.filter((c) => { const t = this.tierOfCrew(c); return !t || t === tier; }) : [];
+    if (mine.length) return this.send(dev, mem, mine[0], model, now, `joins the ${tier} crew that is forming`, tier);
+    // no crew of its speed is forming: while nothing answers yet, everyone pools together; once
+    // the network runs, it starts a crew of its own speed (a crew still short after SHORT_MS
+    // merges into another, whatever its speed)
+    const running = crews.some((c) => c.host && c.host.ready);
+    if (forming.length && !(tier && running)) return this.send(dev, mem, forming[0], model, now, 'joins the crew that is forming', tier);
+    // every crew is full (or none of its speed is forming): start another copy of the model
     let id;
-    do { this.seq += 1; id = `net-${this.seq}`; } while (this.crews.has(id));
+    do { this.seq += 1; id = `${slug}-${this.seq}`; } while (this.crews.has(id));
     await this.ctx.storage.put('seq', this.seq);
-    return this.send(dev, mem, { crew: id }, model, now, 'every crew is full: a new crew starts');
+    return this.send(dev, mem, { crew: id }, model, now, forming.length ? `a new ${tier} crew starts` : 'every crew is full: a new crew starts', tier);
   }
 
-  send(dev, mem, c, model, now, why) {
-    this.pending.set(dev, { crew: c.crew, mem, at: now });
+  send(dev, mem, c, model, now, why, tier = '') {
+    this.pending.set(dev, { crew: c.crew, mem, at: now, tier });
     return { crew: c.crew, model, why };
   }
 
@@ -199,7 +229,7 @@ export class Directory {
     if (here && here.host && here.host.ready && (!ready.length || load(here) <= load(ready[0]) + 2)) return { crew: here.crew, model, why: 'already here' };
     if (ready.length) return { crew: ready[0].crew, model, why: 'least busy ready crew' };
     if (crews.length) return { crew: crews.sort((a, b) => this.memOf(b) - this.memOf(a))[0].crew, model, why: 'no crew ready yet: the closest' };
-    return { crew: 'net', model, why: 'first crew' };
+    return { crew: crewSlug(model), model, why: 'first crew' };
   }
 
   // a crew short of memory for SHORT_MS hands its devices to the crew closest to running
@@ -223,4 +253,5 @@ export class Directory {
   }
 }
 
-const crewNo = (id) => (id === 'net' ? 1 : +id.split('-')[1] || 0);
+const tierOf = (t) => (t === 'fast' || t === 'slow' ? t : '');
+const crewNo = (id) => (/-\d+$/.test(id) ? +id.split('-').pop() : 1);

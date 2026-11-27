@@ -44,6 +44,12 @@ const gathered = (pc, ms = 3000) => new Promise((r) => {
 // 15 s) and aren't cut to once a minute in a hidden tab. The worker renews the lease itself
 // while the page says it is alive (a beat at least every 90 s); a page that is truly stuck
 // stops beating and loses the lease, as it should.
+// a model's first crew (meet/src/models.js crewSlug, same rule): net for the main model
+export function crewSlug(m) {
+  if (!m || m === 'default') return 'net';
+  return 'm_' + String(m).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 28);
+}
+
 export const SOCKET_WORKER = `
 let ws = null, timer = null, beat = Date.now(), want = null;
 const stop = () => { clearInterval(timer); timer = null; };
@@ -94,8 +100,8 @@ function workerSocket(url) {
 
 export class MeetClient {
   constructor({ url, dev, code = '', name = '', score = 0, owner = '', ice = [], onHost, onLink, onChat, onPeer, say, WebSocketImpl,
-                retryMs = 1000, retryMaxMs = 30000, crew = '', role = '', mem = 0 }) {
-    Object.assign(this, { url, dev, code, name, ice, onHost, onLink, onChat, onPeer, retryMs, retryMaxMs, crew, role, mem });
+                retryMs = 1000, retryMaxMs = 30000, crew = '', role = '', mem = 0, tier = '', model = '' }) {
+    Object.assign(this, { url, dev, code, name, ice, onHost, onLink, onChat, onPeer, retryMs, retryMaxMs, crew, role, mem, tier, model });
     this.say = say || (() => {});
     this._score = score; this.owner = owner;
     this.host = null; this.epoch = 0; this.answers = new Map(); this.closed = false;
@@ -129,6 +135,8 @@ export class MeetClient {
     if (this.owner) q.set('owner', this.owner);
     if (this.crew) q.set('crew', this.crew);
     if (this.role) { q.set('role', this.role); q.set('mem', String(Math.round(this.mem || 0))); }
+    if (this.tier) q.set('tier', this.tier);
+    if (this.model && this.model !== 'default') q.set('model', this.model);
     const full = `${this.url}${this.url.includes('?') ? '&' : '?'}${q}`;
     const ws = this.WS ? new this.WS(full) : workerSocket(full);
     this.ws = ws;
@@ -196,7 +204,7 @@ export class MeetClient {
   release() { this._send({ op: 'release', epoch: this.epoch }); }
   caps(c) { this._send({ op: 'caps', caps: c }); }
   status(s) { this._send({ op: 'status', ...s }); }
-  setRole(role, mem) { this.role = role; this.mem = mem; this._send({ op: 'role', role, mem }); }
+  setRole(role, mem, tier = this.tier) { this.role = role; this.mem = mem; this.tier = tier; this._send({ op: 'role', role, mem, tier }); }
 
   // a device (purpose 'host') or a person asking (purpose 'chat'): open a link to the host
   async linkToHost(timeoutMs = 20000, purpose = 'host') {

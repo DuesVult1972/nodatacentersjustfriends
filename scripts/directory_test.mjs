@@ -1,0 +1,49 @@
+// The directory on its own (no Cloudflare runner): speed pools (11-27, Butch: "slow devices get
+// pooled with slow devices, fast with fast").
+//   node scripts/directory_test.mjs
+const ROOT = new URL('..', import.meta.url).pathname;
+const { Directory } = await import(ROOT + 'meet/src/directory.js');
+let fails = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) fails++; };
+function makeDir() {
+  const store = new Map();
+  const ctx = { storage: { get: async (k) => store.get(k), put: async (k, v) => { if (typeof k === 'object') for (const [a, b] of Object.entries(k)) store.set(a, b); else store.set(k, v); } },
+                blockConcurrencyWhile: (fn) => fn() };
+  return new Directory(ctx, { NEED_MB: '1000' });
+}
+const get = async (d, q) => (await d.fetch(new Request('https://dir/crew?' + new URLSearchParams(q)))).json();
+const report = async (d, crew, devices, ready) => (await d.fetch(new Request('https://dir/report', { method: 'POST',
+  body: JSON.stringify({ crew, model: 'default', devices, host: ready ? { dev: devices[0].dev, ready: true, inFlight: 0 } : null }) }))).json();
+
+// 1. nothing runs yet: a fast and a slow device pool together (Butch's two machines, no friends)
+let d = makeDir();
+const a = await get(d, { dev: 'fastpc1', role: 'device', mem: 700, tier: 'fast' });
+const b = await get(d, { dev: 'slowmac', role: 'device', mem: 700, tier: 'slow' });
+console.log('     ', a.crew, a.why, '|', b.crew, b.why);
+check(a.crew === b.crew, 'with nothing running, fast and slow pool together (no one waits)');
+
+// 2. the network runs: fast devices start a fast crew instead of joining a slow one
+d = makeDir();
+await report(d, 'net', [{ dev: 'r1', role: 'device', mem: 700, tier: 'fast' }, { dev: 'r2', role: 'device', mem: 700, tier: 'fast' }], true);
+const s1 = await get(d, { dev: 'slowone', role: 'device', mem: 600, tier: 'slow' });
+const f1 = await get(d, { dev: 'fastone', role: 'device', mem: 600, tier: 'fast' });
+const s2 = await get(d, { dev: 'slowtwo', role: 'device', mem: 600, tier: 'slow' });
+const f2 = await get(d, { dev: 'fasttwo', role: 'device', mem: 600, tier: 'fast' });
+console.log('     ', [s1, f1, s2, f2].map((x) => `${x.crew} (${x.why})`).join('; '));
+check(s1.crew !== 'net' && s1.crew === s2.crew, 'slow devices form a slow crew');
+check(f1.crew === f2.crew && f1.crew !== s1.crew, 'fast devices form their own crew');
+const list = (await (await d.fetch(new Request('https://dir/crews'))).json()).crews;
+check(list.find((c) => c.crew === 'net').tier === 'fast', 'the network view knows each crew\'s speed');
+
+// 3. no tier (older pages) behaves as before
+d = makeDir();
+const o1 = await get(d, { dev: 'oldpage1', role: 'device', mem: 700 });
+const o2 = await get(d, { dev: 'oldpage2', role: 'device', mem: 700 });
+check(o1.crew === o2.crew, 'pages without a speed fill the forming crew as before');
+// 4. a phone that carries no layers joins the running crew, never a crew of its own
+d = makeDir();
+await report(d, 'net', [{ dev: 'r1', role: 'device', mem: 1400, tier: 'fast' }], true);
+const ph = await get(d, { dev: 'phoneone', role: 'device', mem: 0, tier: 'slow' });
+check(ph.crew === 'net', `a phone (no layers) helps the running crew (${ph.crew}: ${ph.why})`);
+console.log(fails ? `${fails} FAILED` : 'DIRECTORY: ALL PASS');
+process.exit(fails ? 1 : 0);
