@@ -21,7 +21,7 @@
 
 import { MeetClient, hostScore, crewSlug } from './meetclient.mjs';
 import { PageFleet } from './pagefleet.mjs';
-import { linkPair } from './pagehost.mjs';
+import { linkPair, encodeFrame, decodeFrame } from './pagehost.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -115,11 +115,11 @@ export class FairQueue {
 export class Contributor {
   constructor({ meetUrl, dev, name = '', owner = '', code = '', ice = [], page, hostKit, contribute = true, selfServe = true,
                 measure = browserMeasure, say = () => {}, log = () => {}, fleetOpts = {},
-                rescoreMs = 60000, relinkMs = 3000, WebSocketImpl, crewUrl = '', model = 'default', privateCrew = '' }) {
+                rescoreMs = 60000, relinkMs = 3000, WebSocketImpl, crewUrl = '', model = 'default', privateCrew = '', askKit = null }) {
     this.contributing = contribute;
     this.selfServe = selfServe;
     Object.assign(this, { meetUrl, dev, name, owner, code, ice, page, hostKit, measure, say, log,
-                          fleetOpts, rescoreMs, relinkMs, WebSocketImpl, crewUrl, model: model || 'default', privateCrew });
+                          fleetOpts, rescoreMs, relinkMs, WebSocketImpl, crewUrl, model: model || 'default', privateCrew, askKit });
     this.role = 'joining';
     this.fleet = null;
     this.link = null;            // device: the link to the host
@@ -378,11 +378,55 @@ export class Contributor {
 
   _serveChat(link, from) {
     (this.chatLinks = this.chatLinks || new Set()).add(link);
-    link.addEventListener('close', () => this.chatLinks.delete(link));
+    link.binaryType = 'arraybuffer';
     const send = (m) => { try { link.send(JSON.stringify(m)); } catch (e) {} };
     const busy = new Set();
+    // words stay on the asker's device (11-27): private sessions run only the middle of the model
+    const sessions = new Map();          // session -> { id, co, crew, done, at }
+    const endSession = (sid) => { const ss = sessions.get(sid); if (ss) { sessions.delete(sid); ss.done(); } };
+    link.addEventListener('close', () => { this.chatLinks.delete(link); for (const sid of [...sessions.keys()]) endSession(sid); });
+    const idle = setInterval(() => { for (const [sid, ss] of sessions) if (Date.now() - ss.at > 120000) endSession(sid); }, 15000);
+    link.addEventListener('close', () => clearInterval(idle));
+    const sendFrame = (h, f32) => { try { link.send(encodeFrame(h, f32 ? new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength) : undefined)); } catch (e) {} };
+    const onFrame = async (buf) => {
+      const { header: h, blob } = decodeFrame(buf);
+      if (h.op !== 'fwd') return;
+      const ss = sessions.get(h.session);
+      if (!ss || !this.fleet) return sendFrame({ op: 'error', id: h.id, error: 'no such conversation here', restart: true });
+      ss.at = Date.now();
+      try {
+        const X = new Float32Array(blob.slice().buffer);
+        const n = Math.max(1, +h.n || 1), H = X.length / n;
+        const out = await this.fleet.forwardHidden(ss, +h.pos || 0, X, n);
+        sendFrame({ op: 'out', id: h.id }, out.subarray((n - 1) * H, n * H));     // only the last row goes back
+      } catch (e) {
+        sendFrame({ op: 'error', id: h.id, error: String(e && e.message || e), restart: !!(e && e.restart) });
+      }
+    };
     link.onmessage = async (ev) => {
-      let m; try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)); } catch (e) { return; }
+      const raw = ev.data;
+      if (typeof raw !== 'string') {
+        const buf = raw instanceof ArrayBuffer ? raw : raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+        if (new Uint8Array(buf)[0] !== 0x7b) return onFrame(buf);          // a binary frame, not '{'
+      }
+      let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return; }
+      if (m.op === 'end') return endSession(m.session);
+      if (m.op === 'begin' && /^[a-z0-9]{6,40}$/.test(m.session || '') && !sessions.has(m.session)) {
+        const helps = !!(this.fleet && this.fleet.devices.has(from));
+        const ss = { id: m.session, at: Date.now(), co: null, crew: null, done: () => {} };
+        try {
+          await this.queue.run(from, helps ? 1 : 0, () => new Promise((done) => {
+            const fleet = this.fleet;
+            if (!fleet) { done(); return send({ op: 'error', id: m.id, error: 'this page stopped hosting' }); }
+            fleet.inFlight += 1;
+            ss.done = () => { fleet.inFlight -= 1; done(); };
+            ss.at = Date.now();
+            sessions.set(m.session, ss);
+            send({ op: 'go', id: m.id });
+          }).then(() => this.fleet && this.fleet.endHidden(ss)), (pos) => send({ op: 'queued', id: m.id, position: pos }));
+        } catch (e) { send({ op: 'error', id: m.id, error: String(e && e.message || e) }); }
+        return;
+      }
       if (m.op !== 'ask' || busy.has(m.id)) return;
       busy.add(m.id);
       this.log({ event: 'chat_ask', from, id: m.id });
@@ -405,6 +449,81 @@ export class Contributor {
     };
   }
 
+  // words stay on this device (11-27, docs/PRIVACY.md): this page turns the question into
+  // numbers and the crew's numbers back into words itself; the host and the devices only ever
+  // get the numbers in the middle of the model. askKit() -> { tok, chatPrompt, edges }.
+  async _askPrivate(link, messages, maxTokens, { onText, onQueued } = {}) {
+    if (!this.askKitP) this.askKitP = this.askKit(this.model);
+    const { tok, chatPrompt, edges } = await this.askKitP;
+    const H = edges.hidden;
+    link.binaryType = 'arraybuffer';
+    const session = 'pv' + Math.random().toString(36).slice(2, 12);
+    const beginId = Math.random().toString(36).slice(2);
+    let nextId = 1;
+    const waits = new Map();
+    let goOk, goBad;
+    const go = new Promise((ok, bad) => { goOk = ok; goBad = bad; });
+    const prev = link.onmessage;
+    const fail = (e) => { goBad(e); for (const w of waits.values()) w.bad(e); waits.clear(); };
+    link.onmessage = (ev) => {
+      const raw = ev.data;
+      if (typeof raw !== 'string') {
+        const buf = raw instanceof ArrayBuffer ? raw : raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+        if (new Uint8Array(buf)[0] !== 0x7b) {
+          const { header: h, blob } = decodeFrame(buf);
+          const w = waits.get(h.id);
+          if (!w || h.session && h.session !== session) return prev && prev(ev);
+          waits.delete(h.id);
+          if (h.op === 'out') w.ok(new Float32Array(blob.slice().buffer));
+          else w.bad(Object.assign(new Error(h.error || 'the crew failed'), { restart: !!h.restart }));
+          return;
+        }
+      }
+      let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return; }
+      if (m.id !== beginId) return prev && prev(ev);
+      if (m.op === 'go') goOk();
+      else if (m.op === 'queued') { if (onQueued) onQueued(m.position); }
+      else if (m.op === 'error') goBad(new Error(m.error));
+    };
+    const onClose = () => fail(new Error('the host changed'));
+    link.addEventListener('close', onClose);
+    const fwd = (pos, X, n) => new Promise((ok, bad) => {
+      const id = beginId + ':' + (nextId++);         // unique across asks sharing this link
+      waits.set(id, { ok, bad });
+      link.send(encodeFrame({ op: 'fwd', id, session, pos, n }, new Uint8Array(X.buffer, X.byteOffset, X.byteLength)));
+    });
+    try {
+      link.send(JSON.stringify({ op: 'begin', id: beginId, session }));
+      await go;
+      const ids = tok.encode(chatPrompt(messages));
+      const X = new Float32Array(ids.length * H);
+      ids.forEach((id, r) => X.set(edges.embed(id), r * H));
+      // one frame if it fits a data channel message (~256 KB); longer prompts go in pieces
+      const per = Math.max(1, Math.floor(200000 / (H * 4)));
+      let out = null;
+      for (let r = 0; r < ids.length; r += per) {
+        const k = Math.min(per, ids.length - r);
+        out = await fwd(r, X.subarray(r * H, (r + k) * H), k);
+      }
+      let next = await edges.next(out);
+      const dec = tok.decoder();
+      let text = '', n = 0, pos = ids.length;
+      while (!edges.eos.has(next) && n < maxTokens) {
+        n++;
+        const w = dec(next); text += w; if (onText) onText(w, text);
+        if (n === maxTokens) break;
+        out = await fwd(pos, edges.embed(next), 1);
+        pos += 1;
+        next = await edges.next(out);
+      }
+      return text;
+    } finally {
+      try { link.send(JSON.stringify({ op: 'end', session })); } catch (e) {}
+      link.onmessage = prev;
+      try { link.removeEventListener && link.removeEventListener('close', onClose); } catch (e) {}
+    }
+  }
+
   _dropChat() { if (this.chatLink) { const l = this.chatLink; this.chatLink = null; l.then((x) => x.close(), () => {}); } }
 
   async chat(messages, { maxTokens = 400, onText, onRestart, onQueued, tries = 3 } = {}) {
@@ -414,6 +533,7 @@ export class Contributor {
         if (!this.meet.host) throw new Error('no host right now');
         if (!this.chatLink) this.chatLink = this.meet.linkToHost(20000, 'chat');
         const link = await this.chatLink;
+        if (this.askKit) return await this._askPrivate(link, messages, maxTokens, { onText, onQueued });
         return await new Promise((ok, bad) => {
           const id = Math.random().toString(36).slice(2);
           let text = '';

@@ -56,13 +56,21 @@ export async function main({ code = '' } = {}) {
   // 11-27 (several models): this page asks and helps one model, picked on the page
   let modelPick = 'default';
   try { modelPick = new URLSearchParams(location.search).get('model') || localStorage.getItem('ndc_model') || 'default'; } catch (e) {}
-  const hostKit = async (which = modelPick) => {
+  // a graphics chip for the output layer (a few ms a word instead of ~0.5 s in plain JS)
+  const gpuDevice = async () => {
+    try {
+      const a = navigator.gpu && await navigator.gpu.requestAdapter();
+      if (!a) return null;
+      return await a.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: a.limits.maxStorageBufferBindingSize, maxBufferSize: a.limits.maxBufferSize } });
+    } catch (e) { return null; }
+  };
+  const hostKit = async (which = modelPick, { gpu = false } = {}) => {
     say('this device hosts: loading the model’s edges');
     const need = (r) => { if (!r.ok) throw new Error(`${r.url.split('?')[0]}: HTTP ${r.status}`); return r.json(); };
     // another model's files: ?model= on the host's own routes (the Worker sends them to its origin)
     const mfetch = (u, o) => fetch(which && which !== 'default' ? u + (u.includes('?') ? '&' : '?') + 'model=' + encodeURIComponent(which) : u, o);
     const [model, tokData] = await Promise.all([mfetch('/host/model').then(need), mfetch('/host/tokenizer.json').then(need)]);
-    const edges = await loadEdges('', mfetch, null, { model: model.model_id,
+    const edges = await loadEdges('', mfetch, gpu ? await gpuDevice() : null, { model: model.model_id,
       onProgress: (g, t) => say(`this device hosts: model edges ${Math.round(100 * g / t)}% (from Hugging Face)`) });
     const engine = page.hasWebGPU() ? page.createEngine : page.createCpuEngine;
     return { model, edges, tok: makeTokenizer(tokData), chatPrompt,
@@ -90,7 +98,23 @@ export async function main({ code = '' } = {}) {
   try { crewCode = new URLSearchParams(location.search).get('crew_code') || localStorage.getItem('ndc_private') || ''; } catch (e) {}
   const privateCrew = crewCode ? await privateCrewOf(crewCode) : '';
   if (privateCrew) { try { localStorage.setItem('ndc_private', crewCode); } catch (e) {} }
-  const c = new Contributor({ meetUrl, crewUrl, model: modelPick, privateCrew, dev: deviceId(), name: deviceName(),
+  // 11-27 (docs/PRIVACY.md): words stay on this device. A computer turns its own questions into
+  // numbers and the crew's numbers back into words, with the model's first and last layer
+  // (~1.2 GB for the 30B, downloaded once, on the graphics chip when there is one). Phones
+  // can't hold that: they send text to the crew's host (the page says so).
+  const ua = navigator.userAgent;
+  const mobile = /iPhone|iPad|Android|Mobile/i.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua));
+  const askKit = mobile ? null : async (which) => {
+    say('loading the model’s first and last layer, so your words stay on this device');
+    const kit = await hostKit(which, { gpu: true });
+    say('');
+    return kit;
+  };
+  window.NDC_WORDS_LOCAL = !mobile;
+  if ($('wordsnote')) $('wordsnote').textContent = mobile
+    ? 'On this phone your question goes to the crew\'s host as text (a phone can\'t hold the model\'s first and last layer). For anything private, ask from a computer or a friends-only crew.'
+    : 'On this computer your words stay here: it turns them into numbers and back itself, so the crew\'s host never sees your text.';
+  const c = new Contributor({ meetUrl, crewUrl, model: modelPick, privateCrew, askKit, dev: deviceId(), name: deviceName(),
                               code, owner, ice: ICE, page, hostKit, contribute: false, say,
                               log: (e) => { if (window.NDC_LOG) window.NDC_LOG.push(e); } });
   window.NDC = c;                                   // for tests and support

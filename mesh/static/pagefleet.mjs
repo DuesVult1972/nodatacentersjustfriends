@@ -318,6 +318,30 @@ export class PageFleet {
     }
   }
 
+  // -- words stay on the asker's device (11-27, docs/PRIVACY.md) ------------------------
+  // The asker turns its words into numbers and back itself; the crew only runs the middle.
+  // A session is pinned to the chain it started on: if the chain changes (a device dropped,
+  // an upgrade), its memory of the conversation is gone, so the asker starts over.
+  async forwardHidden(sess, pos, X, n) {
+    await this.ready();
+    if (!sess.co) { sess.co = this.coordinator; sess.crew = this._crewNow(); }
+    const co = sess.co;
+    if (co !== this.coordinator) throw Object.assign(new Error('the crew changed: starting over'), { restart: true });
+    try {
+      const out = await co.run(sess.id, pos, X, n);
+      this._credit(sess.crew, 1);                   // one word comes out of every step
+      return out;
+    } catch (e) {
+      if (this.coordinator === co) { this.coordinator = null; this._schedule(); }
+      throw Object.assign(e, { restart: true });
+    }
+  }
+
+  async endHidden(sess) {
+    const co = sess.co;
+    if (co) for (const st of co.stages) { try { await st.reset(sess.id); } catch (e) {} }
+  }
+
   // who carries the chain right now, and how many layers each: '@host' = the host's own layers
   _crewNow() {
     const out = [];

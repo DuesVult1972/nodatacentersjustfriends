@@ -78,11 +78,12 @@ PAGE = """<!doctype html>
       <span class="spacer"></span><a id="netlink" href="/network">See the network</a>
     </div>
     <details class="small"><summary>What other devices can see</summary>
-      <p class="small"><b>Treat a public crew like a postcard.</b> The crew's host reads your question as text, and the
-      devices carrying layers get it as numbers that a skilled person could turn back into words. Don't ask a public
+      <p class="small"><b>Treat a public crew like a postcard.</b> The devices carrying layers get your question as numbers that a
+      skilled person could turn back into words. Don't ask a public
       crew anything private: use a friends-only crew for that (below). Devices that link with yours also see your
       internet address, as in any peer-to-peer app. The meeting point only sees who is connected and how much memory
       each device offers.</p>
+      <p class="small" id="wordsnote"></p>
     </details>
     <details class="small" id="private"><summary>Friends-only crew</summary>
       <div id="pv-off">
