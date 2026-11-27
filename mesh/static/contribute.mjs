@@ -29,6 +29,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // RTX 1.7 ms and Mac mini M4 6.7 ms per layer of the 30B)
 export const FAST_MS_PER_LAYER = 4;
 
+// friends-only crews (11-27, docs/PRIVACY.md): the crew's name is a hash of a code the friends
+// share, so nobody without the code can find it or join it
+export async function privateCrewOf(code) {
+  const norm = String(code || '').trim().toLowerCase();
+  if (norm.length < 8) return '';
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('ndcjf-crew:' + norm)));
+  return 'p_' + [...h.slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+export function newCrewCode() {
+  const words = 'amber brave cedar delta ember fable grove harbor iris juniper kestrel lumen maple nova orchid pine quill raven sage tide umber violet willow yarrow zephyr'.split(' ');
+  const r = crypto.getRandomValues(new Uint32Array(7));
+  return [...r.slice(0, 6)].map((x) => words[x % words.length]).join('-') + '-' + (r[6] % 10000);   // ~41 bits
+}
+
 // how much of this device its owner lends (11-27, checklist "contributor control"): 1, 0.5, 0.25
 export function lendShare() {
   try { const s = +localStorage.getItem('ndc_share'); if (s > 0 && s <= 1) return s; } catch (e) {}
@@ -101,11 +115,11 @@ export class FairQueue {
 export class Contributor {
   constructor({ meetUrl, dev, name = '', owner = '', code = '', ice = [], page, hostKit, contribute = true, selfServe = true,
                 measure = browserMeasure, say = () => {}, log = () => {}, fleetOpts = {},
-                rescoreMs = 60000, relinkMs = 3000, WebSocketImpl, crewUrl = '', model = 'default' }) {
+                rescoreMs = 60000, relinkMs = 3000, WebSocketImpl, crewUrl = '', model = 'default', privateCrew = '' }) {
     this.contributing = contribute;
     this.selfServe = selfServe;
     Object.assign(this, { meetUrl, dev, name, owner, code, ice, page, hostKit, measure, say, log,
-                          fleetOpts, rescoreMs, relinkMs, WebSocketImpl, crewUrl, model: model || 'default' });
+                          fleetOpts, rescoreMs, relinkMs, WebSocketImpl, crewUrl, model: model || 'default', privateCrew });
     this.role = 'joining';
     this.fleet = null;
     this.link = null;            // device: the link to the host
@@ -176,6 +190,9 @@ export class Contributor {
   // visitor's questions go to the least busy ready crew. No directory (older Worker, a
   // test) = the first crew, as before crews existed.
   async _findCrew() {
+    // a friends-only crew: its members' devices and questions stay in it; the directory is
+    // never asked (it doesn't know the crew exists)
+    if (this.privateCrew) return this.privateCrew;
     if (!this.crewUrl) return '';
     let prev = '';
     try { prev = localStorage.getItem(this._crewKey()) || ''; } catch (e) {}

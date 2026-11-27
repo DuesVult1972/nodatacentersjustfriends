@@ -51,7 +51,7 @@ export class Directory {
     this.prune(now);
     if (url.pathname === '/report' && req.method === 'POST') {
       const r = await req.json().catch(() => null);
-      if (!r || !CREW_ID.test(r.crew || '')) return Response.json({ error: 'bad report' }, { status: 400 });
+      if (!r || !CREW_ID.test(r.crew || '') || /^p_/.test(r.crew)) return Response.json({ error: 'bad report' }, { status: 400 });
       const old = this.crews.get(r.crew) || {};
       const devices = (Array.isArray(r.devices) ? r.devices : []).slice(0, 2000)
         .map((d) => ({ dev: String(d.dev || '').slice(0, 40), role: d.role === 'device' ? 'device' : 'visitor', mem: Math.max(0, Math.min(1e6, +d.mem || 0)), tier: tierOf(d.tier) }));

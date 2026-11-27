@@ -2,7 +2,7 @@
 // Contribute and this browser carries work (or hosts, if it is the most capable one here).
 // Nothing to install. The meeting point and this page come from the Cloudflare Worker; model
 // files come through it from wherever they are kept.
-import { Contributor } from './contribute.mjs';
+import { Contributor, privateCrewOf, newCrewCode } from './contribute.mjs';
 import { loadEdges } from './pagehost.mjs';
 import { makeTokenizer, chatPrompt } from './scout_tok.js';
 
@@ -84,17 +84,23 @@ export async function main({ code = '' } = {}) {
   }
   // 11-27 (crews): the directory sits beside the meeting point
   const crewUrl = meetUrl.replace(/^ws/, 'http').replace(/\/meet(\?|$)/, '/crew$1');
-  const c = new Contributor({ meetUrl, crewUrl, model: modelPick, dev: deviceId(), name: deviceName(),
+  // 11-27 (docs/PRIVACY.md): a friends-only crew. Everyone with the code helps and asks only
+  // inside it; no stranger's device computes these conversations
+  let crewCode = '';
+  try { crewCode = new URLSearchParams(location.search).get('crew_code') || localStorage.getItem('ndc_private') || ''; } catch (e) {}
+  const privateCrew = crewCode ? await privateCrewOf(crewCode) : '';
+  if (privateCrew) { try { localStorage.setItem('ndc_private', crewCode); } catch (e) {} }
+  const c = new Contributor({ meetUrl, crewUrl, model: modelPick, privateCrew, dev: deviceId(), name: deviceName(),
                               code, owner, ice: ICE, page, hostKit, contribute: false, say,
                               log: (e) => { if (window.NDC_LOG) window.NDC_LOG.push(e); } });
   window.NDC = c;                                   // for tests and support
   window.NDC_LOG = window.NDC_LOG || [];
   const role = () => {
     const r = c.role, h = c.meet && c.meet.host;
-    $('role').textContent = r === 'host' ? 'This device is hosting the crew.'
+    $('role').textContent = (privateCrew ? 'Friends-only crew. ' : '') + (r === 'host' ? 'This device is hosting the crew.'
       : r === 'device' ? `Contributing: carrying work for ${h}.`
       : c.contributing ? 'Contributing: waiting for a host.'
-      : h ? 'Connected. Press Contribute to lend this device.' : 'Connected. No host yet: press Contribute.';
+      : h ? 'Connected. Press Contribute to lend this device.' : 'Connected. No host yet: press Contribute.');
     $('contribute').hidden = c.contributing;
   };
   c.onRole = role;
@@ -168,6 +174,24 @@ export async function main({ code = '' } = {}) {
     const want = list.filter((m) => m.model !== modelPick && m.needs_devices).sort((a, b) => b.askers - a.askers)[0];
     if (want) switchModel(want.model, `nobody is asking ${mine.label} right now: helping ${want.label}, where people are waiting`);
   }, 60000);
+  const pv = $('private');
+  if (pv) {
+    const show = () => {
+      $('pv-on').hidden = !privateCrew; $('pv-off').hidden = !!privateCrew;
+      if (privateCrew) {
+        $('pv-code').textContent = crewCode;
+        const link = new URL(location.href); link.search = ''; link.searchParams.set('crew_code', crewCode);
+        $('pv-link').value = link.href;
+      }
+    };
+    const rejoin = (code) => { try { if (code) localStorage.setItem('ndc_private', code); else localStorage.removeItem('ndc_private'); } catch (e) {}
+      const u = new URL(location.href); u.searchParams.delete('crew_code'); location.replace(u); };
+    $('pv-new').onclick = () => rejoin(newCrewCode());
+    $('pv-join').onsubmit = (ev) => { ev.preventDefault(); const v = $('pv-in').value.trim(); if (v.length >= 8) rejoin(v); else say('a crew code is at least 8 characters'); };
+    $('pv-leave').onclick = () => rejoin('');
+    show();
+    if (privateCrew) pv.open = true;
+  }
   // the network view sits beside the meeting point (same invite)
   const net = $('netlink');
   if (net) net.href = crewUrl.replace(/\/crew(\?|$)/, '/network$1') + (modelPick !== 'default' ? (crewUrl.includes('?') ? '&' : '?') + 'model=' + encodeURIComponent(modelPick) : '');

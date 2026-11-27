@@ -38,6 +38,8 @@ const CORS_OK = /^https:\/\/(www\.)?nodatacentersjustfriends\.com$|^https:\/\/[a
 // one directory per model (11-27, checklist "scale to 100,000+ devices"): crews of different
 // models never share a directory object. The first model keeps the original one.
 // speed pools (11-27, Butch: "slow devices get pooled with slow devices, fast with fast")
+// friends-only crews (11-27, docs/PRIVACY.md): p_<16 hex>, derived from a code only members know
+const isPrivate = (crew) => /^p_[0-9a-f]{16}$/.test(crew || '');
 const tierOf = (t) => (t === 'fast' || t === 'slow' ? t : '');
 export const dirName = (model) => (!model || model === 'default' ? 'directory' : 'directory:' + String(model).slice(0, 80));
 
@@ -212,7 +214,11 @@ export class Meet {
         this.toHost({ op: 'peer', dev: me.dev, code: me.code, owner: me.owner, caps: me.caps, state: 'caps', name: me.name });
         return;
       case 'candidate': {
-        const s = Math.max(0, Math.min(1e6, Number(m.score) || 0));
+        let s = Math.max(0, Math.min(1e6, Number(m.score) || 0));
+        // 11-27 (docs/PRIVACY.md): the host reads questions as plain text. HOST_TRUST=owner:
+        // only the owner's machines may host public crews; in a friends-only crew every
+        // member is trusted (they share the code)
+        if (this.env.HOST_TRUST === 'owner' && !me.owner && !isPrivate(this.crew)) s = 0;
         if (s > 0 && !me.score) me.scoreAt = now;
         me.score = s;
         ws.serializeAttachment(me);
@@ -431,6 +437,7 @@ export class Meet {
   // 11-27 (crews): tell the directory who is here; it may move devices to another crew
   async report(now) {
     if (!this.env.DIR || (!this.dirty && now - this.reportedAt < this.cfg.REPORT_MS)) return;
+    if (isPrivate(this.crew)) return;     // a friends-only crew: the directory never hears of it
     this.dirty = false;
     this.reportedAt = now;
     const L = this.lease;
