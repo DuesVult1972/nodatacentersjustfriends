@@ -1,6 +1,12 @@
 # The meeting point (Decision #184). Local: npm run dev. Deploy only with Butch's go.
 name = "ndcjf-meet"
 main = "src/index.js"
+# 11-27: the main domain is this Worker (other paths go to the old host behind the tunnel)
+routes = [
+  { pattern = "nodatacentersjustfriends.com/*", zone_name = "nodatacentersjustfriends.com" },
+]
+workers_dev = true
+
 compatibility_date = "2025-11-01"
 
 [assets]
@@ -25,7 +31,8 @@ tag = "v2"
 new_sqlite_classes = ["Directory"]
 
 [vars]
-CODE_VERSION = "4641a1b4ece2"               # set by scripts/export_page.py
+MAIN_HOST = "nodatacentersjustfriends.com"   # the new page answers here; other paths go to the old host
+CODE_VERSION = "158bd511c676"               # set by scripts/export_page.py
 OWNER_BONUS = "2"               # Butch's machines count double until launch
-FILES_ORIGIN = "https://nodatacentersjustfriends.com"   # model files (layers, edges, tokenizer) come through from here
+FILES_ORIGIN = "https://old.nodatacentersjustfriends.com"   # model files (layers, edges, tokenizer) come through from here
 # secrets (wrangler secret put): INVITE, OWNER_KEY, FILES_TOKEN (the files origin's invite code)

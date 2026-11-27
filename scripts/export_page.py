@@ -104,6 +104,7 @@ PAGE = """<!doctype html>
     <div id="log"></div>
   </section>
 </main>
+<script>window.NDC_WORKER = true;</script>
 <script type="module">
   import { main } from '/static/contribute_app.mjs?v=%%CODE%%';
   main({ code: '%%CODE%%' }).catch((e) => { document.getElementById('role').textContent = 'Could not connect: ' + e.message; });
@@ -246,6 +247,17 @@ def main() -> None:
         shutil.copy(STATIC / m, OUT / "static" / m)
     shutil.copytree(STATIC / "fox", OUT / "static" / "fox")
     shutil.copytree(STATIC / "install", OUT / "install")    # 11-27: the model downloader for Windows (no Python)
+    # 11-27 (backup): the small files a new host needs, served by Cloudflare itself, so the
+    # site keeps working when the old host (Butch's Mac) is down; the old host stays a fallback
+    hf = STATIC / "hostfiles"
+    if hf.exists():
+        (OUT / "host" / "edges").mkdir(parents=True)
+        (OUT / "scout").mkdir(parents=True)
+        shutil.copy(hf / "model.json", OUT / "host" / "model")
+        shutil.copy(hf / "tokenizer.json", OUT / "host" / "tokenizer.json")
+        shutil.copy(hf / "edges_meta.json", OUT / "host" / "edges" / "meta")
+        shutil.copy(hf / "tokenizer.json", OUT / "scout" / "tokenizer.json")
+        shutil.copy(hf / "scout_tokenizer.js", OUT / "scout" / "tokenizer.js")
     # 11-26: recipes for building layers from Hugging Face's copy (mesh/hubrecipe.py)
     from mesh import hubrecipe
     for name in hubrecipe.HUB_REPOS:

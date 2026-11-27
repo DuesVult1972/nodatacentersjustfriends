@@ -53,9 +53,21 @@ const FILES_GET = ['/host/model', '/host/edges', '/host/edges/meta', '/host/toke
                    '/scout/local/info', '/scout/tokenizer.json', '/scout/tokenizer.js', '/diag/report'];
 const FILES_POST = ['/device/identify'];
 
+const STATIC_FILES = new Set(['/host/model', '/host/tokenizer.json', '/host/edges/meta', '/scout/tokenizer.json', '/scout/tokenizer.js']);
 async function passThrough(req, env, url) {
   const ok = req.method === 'GET' ? FILES_GET.includes(url.pathname) : req.method === 'POST' && FILES_POST.includes(url.pathname);
   if (!ok) return null;
+  // 11-27 (backup): the main model's small files are served from here first; the old host only
+  // if they're missing (another model, or not exported)
+  const main = !url.searchParams.get('model') || url.searchParams.get('model') === 'default';
+  if (req.method === 'GET' && main && STATIC_FILES.has(url.pathname) && env.ASSETS) {
+    const r = await env.ASSETS.fetch(new Request(new URL(url.pathname, url.origin), { method: 'GET' }));
+    if (r.ok) {
+      const out = new Response(r.body, r);
+      out.headers.set('Content-Type', url.pathname.endsWith('.js') ? 'text/javascript' : 'application/json');
+      return out;
+    }
+  }
   // another model's files come from its own origin (?model=<name>; /shard names it already)
   const origin = originFor(env, url.searchParams.get('model'));
   if (!origin) return null;
@@ -86,10 +98,25 @@ function same(a, b) {               // constant-time compare
   return d === 0;
 }
 
+// 11-27 (Butch: "point domain"): on the main domain the new page answers at the address and
+// for everything it needs; every other path still goes to the old host behind the tunnel, so
+// pages already open on the old site keep working until they reload onto the new one
+const OURS_EXACT = new Set(['/', '/index.html', '/invite', '/invite.html', '/network', '/network.html', '/shader.js', '/healthz',
+                            '/meet', '/crew', '/crews', '/stats', '/models', '/scout/tokenizer.js']);
+const OURS_PREFIX = ['/static/', '/hub/', '/install/'];
+const ours = (path) => OURS_EXACT.has(path) || OURS_PREFIX.some((p) => path.startsWith(p)) || FILES_GET.includes(path) || FILES_POST.includes(path);
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const path = url.pathname;
+    if (env.MAIN_HOST && (url.hostname === env.MAIN_HOST || url.hostname === 'www.' + env.MAIN_HOST) && !ours(path)) {
+      const res = await fetch(req);      // the old host (the tunnel), unchanged
+      if (res.webSocket || res.status === 101) return res;
+      const r = new Response(res.body, res);
+      r.headers.set('x-ndcjf-route', 'old-host');
+      return r;
+    }
     if (path === '/healthz') return new Response('ok');
     const open = OPEN.some((p) => path.startsWith(p));
     const tok = token(req, url);

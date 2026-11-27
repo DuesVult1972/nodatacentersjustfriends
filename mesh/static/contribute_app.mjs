@@ -85,7 +85,8 @@ export async function main({ code = '' } = {}) {
   // (/p, same storage as the site: saved layers, invite, device id carry over) -> the Worker's
   // meeting point, with the invite code this browser saved
   let meetUrl = `${proto}//${location.host}/meet`;
-  if (window.NDC_MEET_URL || !/workers\.dev$|^localhost$|^127\./.test(location.hostname)) {
+  // served by the Worker (workers.dev or, since 11-27, the main domain): its own /meet
+  if (!window.NDC_WORKER && (window.NDC_MEET_URL || !/workers\.dev$|^localhost$|^127\./.test(location.hostname))) {
     let t = new URLSearchParams(location.search).get('token') || '';
     try { t = t || JSON.parse(localStorage.getItem('ndc_token') || '""'); } catch (e) {}
     meetUrl = (window.NDC_MEET_URL || 'wss://ndcjf-meet.ndcjf-meet.workers.dev/meet') + '?token=' + encodeURIComponent(t);
@@ -156,7 +157,8 @@ export async function main({ code = '' } = {}) {
   // a crash, a move from the old site) - nobody has to touch it again
   const q = new URLSearchParams(location.search);
   let was = false;
-  try { was = localStorage.getItem('ndc_contributing') === '1'; } catch (e) {}
+  // the old site's "contributing" flag counts too (11-27: its pages reload onto this one)
+  try { was = localStorage.getItem('ndc_contributing') === '1' || !!JSON.parse(localStorage.getItem('ndc_joined') || 'null'); } catch (e) {}
   if (was || q.get('contribute') === '1') {
     try { localStorage.setItem('ndc_contributing', '1'); } catch (e) {}
     c.contribute();
