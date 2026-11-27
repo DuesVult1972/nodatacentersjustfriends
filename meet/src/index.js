@@ -60,6 +60,15 @@ async function passThrough(req, env, url) {
   // 11-27 (backup): the main model's small files are served from here first; the old host only
   // if they're missing (another model, or not exported)
   const main = !url.searchParams.get('model') || url.searchParams.get('model') === 'default';
+  // a layer's manifest (size, checksum, layout), saved from the old host: one layer at a time
+  if (req.method === 'GET' && url.pathname === '/shard' && url.searchParams.get('meta') === '1' && env.ASSETS) {
+    const a = +url.searchParams.get('start'), b = +url.searchParams.get('end');
+    const m = url.searchParams.get('model') || env.MAIN_SHARD_MODEL || 'Qwen3-30B-A3B-2507-AWQ';
+    if (b === a + 1 && /^[A-Za-z0-9._-]{1,80}$/.test(m)) {
+      const r = await env.ASSETS.fetch(new Request(new URL(`/shardmeta/${m}/${a}.json`, url.origin), { method: 'GET' }));
+      if (r.ok) { const out = new Response(r.body, r); out.headers.set('Content-Type', 'application/json'); return out; }
+    }
+  }
   if (req.method === 'GET' && main && STATIC_FILES.has(url.pathname) && env.ASSETS) {
     const r = await env.ASSETS.fetch(new Request(new URL(url.pathname, url.origin), { method: 'GET' }));
     if (r.ok) {
@@ -110,7 +119,16 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const path = url.pathname;
-    if (env.MAIN_HOST && (url.hostname === env.MAIN_HOST || url.hostname === 'www.' + env.MAIN_HOST) && !ours(path)) {
+    // 11-27 (old host retired): open pages of the old app ask "has the code changed?" when they
+    // lose their host; the answer is yes, so they reload onto the new app. Its old connection
+    // path and page paths go to the new app.
+    if (env.OLD_RETIRED === '1' && env.MAIN_HOST && (url.hostname === env.MAIN_HOST || url.hostname === 'www.' + env.MAIN_HOST)) {
+      if (path === '/friends/status') return Response.json({ code: 'pagehost-' + (env.CODE_VERSION || ''), retired: true }, { headers: { 'Cache-Control': 'no-store' } });
+      if (path === '/status') return Response.json({ code: 'pagehost-' + (env.CODE_VERSION || ''), retired: true });
+      if (path === '/ws') return new Response('the old host is retired: reload the page', { status: 503 });
+      if (path === '/worker' || path === '/p' || path === '/p/' || path === '/friends') return Response.redirect(new URL('/' + url.search, url.origin), 302);
+    }
+    if (env.MAIN_HOST && env.OLD_RETIRED !== '1' && (url.hostname === env.MAIN_HOST || url.hostname === 'www.' + env.MAIN_HOST) && !ours(path)) {
       const res = await fetch(req);      // the old host (the tunnel), unchanged
       if (res.webSocket || res.status === 101) return res;
       const r = new Response(res.body, res);

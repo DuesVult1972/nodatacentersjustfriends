@@ -308,6 +308,15 @@ def main() -> None:
     for name in hubrecipe.HUB_REPOS:
         if (ROOT / "models" / name).exists():
             hubrecipe.write_recipes(ROOT / "models" / name, OUT / "hub")
+    # 11-27 (old host retired): recipes saved in the repo, for models no longer kept locally
+    saved = STATIC / "hub_saved"
+    if saved.exists():
+        for d in saved.iterdir():
+            if d.is_dir() and not (OUT / "hub" / d.name).exists():
+                shutil.copytree(d, OUT / "hub" / d.name)
+    # per-layer manifests (size, checksum, layout) the old host used to compute on request
+    if (STATIC / "shardmeta").exists():
+        shutil.copytree(STATIC / "shardmeta", OUT / "shardmeta")
     toml = ROOT / "meet" / "wrangler.toml"
     t = toml.read_text()
     t = re.sub(r'^CODE_VERSION = "[^"]*"', f'CODE_VERSION = "{code}"', t, flags=re.M)
