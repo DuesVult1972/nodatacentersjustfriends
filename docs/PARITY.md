@@ -16,7 +16,7 @@ file is the honest list, and each line is a checklist item.
 | **Device tests remembered 12 h** (no re-test on every rejoin) | ✅ | ❌ | Rejoins are slower and riskier on phones | Port |
 | **Learned memory limits on the host side** (strikes, shared lessons for identical devices) | ✅ | 🟡 device side only | Phones get offered loads that crashed them before | Port |
 | **Standby seats** (spare devices ready to step in) | ✅ | ❌ | A drop means a full re-plan instead of a swap | Port |
-| **Chain mode** (device to device, half the internet trips) | ✅ off by default | 🟡 building 11-27 | Speed with 3+ devices; the base for private words with no extra trip | **Building** |
+| **Chain mode** (device to device, half the internet trips) | ✅ off by default | ✅ the only way, 11-27 (tests prove it ran) | Speed with 3+ devices; the base for private words with no extra trip | Done; private words through the chain next |
 | **Output layer on the graphics chip** at the host | ✅ (Metal) | ✅ fixed 11-27 (was plain JS, ~0.5–1 s a word on the 30B) | Speed | Done, needs a live check |
 | **Scout** (small model: instant simple answers) | ✅ | ❌ | Quick questions wait for the crew | Port after the security items |
 | **Deep Brief, jobs board, follow-ups, web research, files** | ✅ | ❌ | The big-task features | Port (checklist §6) |
