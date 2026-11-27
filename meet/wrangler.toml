@@ -25,7 +25,7 @@ tag = "v2"
 new_sqlite_classes = ["Directory"]
 
 [vars]
-CODE_VERSION = "141725e51d6e"               # set by scripts/export_page.py
+CODE_VERSION = "a1a583d2ffda"               # set by scripts/export_page.py
 OWNER_BONUS = "2"               # Butch's machines count double until launch
 FILES_ORIGIN = "https://nodatacentersjustfriends.com"   # model files (layers, edges, tokenizer) come through from here
 # secrets (wrangler secret put): INVITE, OWNER_KEY, FILES_TOKEN (the files origin's invite code)
