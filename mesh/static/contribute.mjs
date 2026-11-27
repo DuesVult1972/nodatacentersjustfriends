@@ -229,8 +229,11 @@ export class Contributor {
       busy.add(m.id);
       this.log({ event: 'chat_ask', from, id: m.id });
       try {
-        while (!this.kit && this.fleet) await sleep(100);
-        if (!this.fleet) throw new Error('this page stopped hosting');
+        // 11-26: a host still loading its kit (the edges take ~90 s) holds questions instead
+        // of turning them away; only a page that really stopped hosting says so
+        const until = Date.now() + 5 * 60000;
+        while ((!this.kit || !this.fleet) && this.role === 'host' && Date.now() < until) await sleep(250);
+        if (!this.fleet || !this.kit) throw new Error(this.role === 'host' ? 'the host is still starting' : 'this page stopped hosting');
         const text = await this._answer(m.messages, Math.min(+m.max_tokens || 400, 1200), {
           onText: (w) => send({ op: 'text', id: m.id, w }),
           onRestart: () => send({ op: 'restart', id: m.id }),
