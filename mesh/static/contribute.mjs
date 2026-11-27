@@ -49,6 +49,24 @@ export function newCrewCode() {
   return [...r.slice(0, 6)].map((x) => words[x % words.length]).join('-') + '-' + (r[6] % 10000);   // ~41 bits
 }
 
+// Scout or the crew (the Python host's rule, mesh/friends.py route): quick questions go to
+// Scout, which runs whole on the asking device (its words never leave it); long ones, ones that
+// ask for deeper work, or "ask the crew" go to the crew
+const ROUTE_WORDS = 60;
+const DEEP = ['plan', 'strategy', 'analyze', 'analyse', 'compare', 'research', 'step by step', 'in depth', 'detailed',
+              'essay', 'report', 'write code', 'debug', 'proof', 'itinerary', 'business plan', 'outline'];
+const ASK_CREW = /\b(ask|call|get|bring)( in)? the crew\b|\bthink (really )?hard\b/i;
+const ASK_SCOUT = /\bjust (you|scout)\b|\bquick answer\b|\bno crew\b/i;
+export function scoutRoute(text) {
+  if (ASK_SCOUT.test(text)) return ['scout', 'you asked Scout to answer'];
+  if (ASK_CREW.test(text)) return ['crew', 'you asked for the crew'];
+  const words = text.split(/\s+/).filter(Boolean).length;
+  if (words >= ROUTE_WORDS) return ['crew', `a long request (${words} words)`];
+  const low = text.toLowerCase();
+  for (const k of DEEP) if (new RegExp('\\b' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(low)) return ['crew', `it asks for deeper work ("${k}")`];
+  return ['scout', 'a quick one Scout can handle'];
+}
+
 // how much of this device its owner lends (11-27, checklist "contributor control"): 1, 0.5, 0.25
 export function lendShare() {
   try { const s = +localStorage.getItem('ndc_share'); if (s > 0 && s <= 1) return s; } catch (e) {}

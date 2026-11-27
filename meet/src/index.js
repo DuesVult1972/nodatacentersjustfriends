@@ -50,7 +50,7 @@ const OPEN = ['/static/', '/hub/', '/install/', '/favicon.ico', '/shader.js', '/
 // model files the page needs, passed through to FILES_ORIGIN (Butch's host today; any file
 // store later). Only these: the host's other routes (jobs, admin) are never reachable here.
 const FILES_GET = ['/host/model', '/host/edges', '/host/edges/meta', '/host/tokenizer.json', '/shard', '/shard/head',
-                   '/scout/local/info', '/scout/tokenizer.json', '/diag/report'];
+                   '/scout/local/info', '/scout/tokenizer.json', '/scout/tokenizer.js', '/diag/report'];
 const FILES_POST = ['/device/identify'];
 
 async function passThrough(req, env, url) {

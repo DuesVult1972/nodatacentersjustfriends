@@ -2,7 +2,7 @@
 // Contribute and this browser carries work (or hosts, if it is the most capable one here).
 // Nothing to install. The meeting point and this page come from the Cloudflare Worker; model
 // files come through it from wherever they are kept.
-import { Contributor, privateCrewOf, newCrewCode } from './contribute.mjs';
+import { Contributor, privateCrewOf, newCrewCode, scoutRoute } from './contribute.mjs';
 import { loadEdges } from './pagehost.mjs';
 import { makeTokenizer, chatPrompt } from './scout_tok.js';
 
@@ -240,6 +240,21 @@ export async function main({ code = '' } = {}) {
     try { navigator.wakeLock && navigator.wakeLock.request('screen'); } catch (e) {}
     role();
   };
+  // 11-27 (Scout in the page): Scout runs whole on this device (a computer with a graphics chip),
+  // so its answers never leave it. Loaded the first time a quick question comes up.
+  let scoutP = null;
+  const scoutOk = !mobile && !!navigator.gpu;
+  const getScout = () => {
+    if (!scoutP) scoutP = (async () => {
+      const info = await (await fetch('/scout/local/info', { cache: 'no-store' })).json();
+      if (!info.available) throw new Error(info.why || 'no Scout here');
+      say('loading Scout on this device (once)…');
+      const sc = await page.startLocalScout({ info, say: () => {} });
+      say('');
+      return sc;
+    })().catch((e) => { scoutP = null; throw e; });
+    return scoutP;
+  };
   $('ask').onsubmit = async (ev) => {
     ev.preventDefault();
     const q = $('q').value.trim();
@@ -254,6 +269,19 @@ export async function main({ code = '' } = {}) {
     out.querySelector('.you').textContent = q;
     $('log').prepend(out);
     const crew = out.querySelector('.crew');
+    const [route, why] = scoutRoute(q);
+    if (route === 'scout' && scoutOk) {
+      try {
+        const sc = await getScout();
+        let all = '';
+        await sc.generate([{ role: 'user', content: q }], 900, (w) => { all += w; crew.textContent = all.replace(/<think>[\s\S]*?(<\/think>|$)/, '').trim() || '…'; });
+        crew.textContent = all.replace(/<think>[\s\S]*?<\/think>/, '').trim();
+        const tag = document.createElement('p'); tag.className = 'small';
+        tag.textContent = `Scout answered on this device (${why}). Say "ask the crew" for the big model.`;
+        out.append(tag);
+        return;
+      } catch (e) { /* no Scout here: the crew answers */ }
+    }
     try {
       const text = await c.chat([{ role: 'user', content: q }], {
         maxTokens: 600,
