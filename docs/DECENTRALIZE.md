@@ -18,11 +18,8 @@ interchangeable**, and to need it only for the first hello.
 - Devices and the host already talk over direct WebRTC links. When the meeting point drops,
   the host keeps answering and keeps its devices (the lease grace from 11-27 already covers
   a short outage).
-- New: while the meeting point is unreachable, the host's own links carry everything it
-  needs. Devices hand WebRTC offers for newcomers along the existing links (a device
-  introduces a friend), and the host keeps the crew's roster itself.
-- Test: kill the local meeting point mid-answer; the answer finishes, the next question is
-  answered, and a device that drops and comes back relinks through a crew-mate.
+- Next (with phase 2): devices pass WebRTC offers for newcomers along their existing links
+  (a device introduces a friend), so a crew can grow while every go-between is down.
 
 ## Phase 2: many go-betweens instead of one
 - First hellos go through public relays that already exist and that many people run
