@@ -29,6 +29,11 @@ class ProbationTest(unittest.TestCase):
         self.assertFalse(self.cls._resting(self.f, types.SimpleNamespace(dev="m4", name="M4", joined=time.time())))
         self.assertFalse(self.cls._resting(self.f, types.SimpleNamespace(dev="pc", name="PC", joined=time.time())))
 
+    def test_partial_load_is_not_a_drop(self):
+        self.f.peers = {"PC": types.SimpleNamespace(dev="pc", name="PC", alive=True, joined=time.time())}
+        self.cls._note_flaky(self.f, ["PC"])
+        self.assertFalse(self.cls._resting(self.f, self.f.peers["PC"]))
+
     def test_old_drops_forgotten(self):
         self.f._drops = {"m3": time.time() - 3 * 3600}
         self.assertFalse(self.cls._resting(self.f, types.SimpleNamespace(dev="m3", name="M3", joined=time.time())))

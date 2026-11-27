@@ -816,6 +816,8 @@ class Fleet:
     def _note_flaky(self, names) -> None:
         for name in names:
             peer = self.peers.get(name)
+            if peer is not None and peer.alive:
+                continue            # still connected (e.g. it held fewer layers): not a drop
             self._note_drop((peer.dev if peer else "") or name, name)
 
     def _note_drop(self, dev: str, name: str) -> None:
