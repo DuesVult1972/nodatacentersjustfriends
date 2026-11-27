@@ -32,7 +32,7 @@ new_sqlite_classes = ["Directory"]
 
 [vars]
 MAIN_HOST = "nodatacentersjustfriends.com"   # the new page answers here; other paths go to the old host
-CODE_VERSION = "158bd511c676"               # set by scripts/export_page.py
+CODE_VERSION = "aa591e5932d8"               # set by scripts/export_page.py
 OWNER_BONUS = "2"               # Butch's machines count double until launch
 FILES_ORIGIN = "https://old.nodatacentersjustfriends.com"   # model files (layers, edges, tokenizer) come through from here
 # secrets (wrangler secret put): INVITE, OWNER_KEY, FILES_TOKEN (the files origin's invite code)
