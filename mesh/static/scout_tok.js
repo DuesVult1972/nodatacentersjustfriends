@@ -98,13 +98,21 @@ export function makeTokenizer(data) {
 
 // Qwen3 chat template with thinking off (what the host uses for Scout:
 // apply_chat_template(..., add_generation_prompt=True, enable_thinking=False)).
+// the text after REPLY_PREFIX in the last message starts the assistant's turn (the Python
+// host's rule, mesh/friends.py: completion beats instructions for the planning prompts)
+export const REPLY_PREFIX = '\n<<reply starts>>';
 export function chatPrompt(messages) {
-  let s = '';
+  let s = '', prefix = '';
+  const last = messages.length ? messages[messages.length - 1] : null;
+  if (last && String(last.content).includes(REPLY_PREFIX)) {
+    const [body, pre] = String(last.content).split(REPLY_PREFIX);
+    prefix = pre; messages = messages.slice(0, -1).concat([{ ...last, content: body.replace(/\s+$/, '') }]);
+  }
   for (const m of messages) {
     if (m.role !== 'user' && m.role !== 'assistant' && m.role !== 'system') continue;
     let c = String(m.content);
     if (m.role === 'assistant') c = c.split('</think>').pop().replace(/^\n+/, '');   // the template drops old thinking
     s += `<|im_start|>${m.role}\n${c}<|im_end|>\n`;
   }
-  return s + '<|im_start|>assistant\n<think>\n\n</think>\n\n';
+  return s + '<|im_start|>assistant\n<think>\n\n</think>\n\n' + prefix;
 }

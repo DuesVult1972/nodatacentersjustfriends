@@ -22,7 +22,50 @@ sys.path.insert(0, str(ROOT))
 OUT = ROOT / "meet" / "public"
 STATIC = ROOT / "mesh" / "static"
 MODULES = ["contribute_app.mjs", "contribute.mjs", "meetclient.mjs", "pagefleet.mjs", "pagehost.mjs",
-           "planner.mjs", "scout_tok.js", "marked.js"]
+           "planner.mjs", "scout_tok.js", "marked.js", "pageapp.mjs"]
+
+# 11-27 (Butch: "port now"): the friends app (chats, projects, Scout, Deep Brief, gear, map), the same
+# code the Python host serves, answered by the page host (mesh/static/pageapp.mjs)
+APP_STUB = r"""<script>
+window.NDC_WORKER = true;
+(function () {
+  var orig = window.fetch.bind(window), res, resHost;
+  window.__ndcFetch = orig;
+  window.NDC_READY = new Promise(function (r) { res = r; });
+  window.NDC_PAGEHOST_P = new Promise(function (r) { resHost = r; });
+  window.__ndcReadyResolve = function (api) { res(api); resHost(window.NDC_PAGEHOST); };
+  try {   // the invite this browser came in with (the Worker's cookie is readable; the app wants it saved)
+    var m = /(?:^|;\s*)ndc_token=([^;]+)/.exec(document.cookie);
+    if (m && !localStorage.getItem('ndc_token')) localStorage.setItem('ndc_token', JSON.stringify(decodeURIComponent(m[1])));
+  } catch (e) {}
+  var ROUTES = /^\/(jobs(\/|$)|friends\/status|scout\/plan|scout\/local\/info|device\/identify|probe\/report)/;
+  window.fetch = function (u, o) {
+    try {
+      var url = new URL(typeof u === 'string' ? u : u.url, location.href);
+      if (url.origin === location.origin && ROUTES.test(url.pathname)) return window.NDC_READY.then(function (api) { return api.handle(url, o || {}); });
+    } catch (e) {}
+    return orig(u, o);
+  };
+})();
+</script>"""
+APP_START = r"""<script type="module">
+import { startApp } from '/static/pageapp.mjs?v=%%CODE%%';
+startApp({ code: '%%CODE%%' }).then((api) => window.__ndcReadyResolve(api))
+  .catch((e) => { console.error(e); window.__ndcReadyResolve({ handle: async () => new Response(JSON.stringify({ error: 'the network did not start: ' + e.message }), { status: 503 }) }); });
+</script>"""
+
+
+def app_page(code: str) -> str:
+    from mesh.friends_ui import APP_PAGE
+
+    page = APP_PAGE
+    old = "mod.startWorkerPage({ say, reload: selfReload, getLocalEngine })"
+    assert old in page, "friends_ui changed: startWorkerPage call not found"
+    page = page.replace(old, "(await window.NDC_PAGEHOST_P).startWorkerPage({ say, reload: selfReload, getLocalEngine })")
+    i = page.index("<script>")
+    page = page[:i] + APP_STUB + page[i:]
+    page = page.replace("</body></html>", APP_START.replace("%%CODE%%", code) + "</body></html>")
+    return page
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -232,14 +275,16 @@ def shader_js(code: str) -> str:
 def main() -> None:
     from mesh.webbk import ENGINE_JS, SHADER
 
-    h = hashlib.sha1((SHADER + ENGINE_JS + PAGE + INVITE + NETWORK).encode())
+    from mesh.friends_ui import APP_PAGE
+    h = hashlib.sha1((SHADER + ENGINE_JS + PAGE + INVITE + NETWORK + APP_PAGE).encode())
     for m in MODULES:
         h.update((STATIC / m).read_bytes())
     code = h.hexdigest()[:12]
     if OUT.exists():
         shutil.rmtree(OUT)
     (OUT / "static").mkdir(parents=True)
-    (OUT / "index.html").write_text(PAGE.replace("%%CODE%%", code))
+    (OUT / "index.html").write_text(app_page(code))              # the friends app (11-27)
+    (OUT / "lite.html").write_text(PAGE.replace("%%CODE%%", code))  # the bare page (tests, fallback)
     (OUT / "invite.html").write_text(INVITE)
     (OUT / "network.html").write_text(NETWORK)
     (OUT / "shader.js").write_text(shader_js(code))

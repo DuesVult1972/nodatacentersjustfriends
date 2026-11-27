@@ -1,0 +1,283 @@
+// The friends app on the page host (11-27, Butch: "port now"). The app (mesh/friends_ui.py: chats,
+// projects, Scout the fox, Deep Brief, the gear and map pages) is unchanged; it used to ask
+// the Python host for five things. This module answers them from the page itself:
+//
+//   POST /jobs, GET /jobs/<id>, /cancel, /revise  -> answers by the crew (Contributor.chat), by
+//                                                   Scout on this device, or a Deep Brief run here
+//   POST /scout/plan                             -> Scout or the crew (the same routing rule)
+//   GET  /friends/status                         -> the app's network summary, from the meeting point
+//   startWorkerPage (Contribute my device)       -> Contributor.contribute(): host or device by lease
+//   /device/identify, /probe/report              -> the old host when it's up, else a local guess
+//
+// A small classic script in the page (export_page.py APP) catches those requests first and
+// waits here until the network is up.
+import { Contributor, privateCrewOf, scoutRoute } from './contribute.mjs';
+import { loadEdges, savedPhoneKit, makePhoneEdges } from './pagehost.mjs';
+import { makeTokenizer, chatPrompt, REPLY_PREFIX } from './scout_tok.js';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const ICE = [{ urls: 'stun:stun.cloudflare.com:3478' }];
+const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json' } });
+const ls = { get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
+
+function deviceId() {
+  let id = ls.get('qm_dev') || '';
+  if (!/^[a-z0-9]{6,20}$/.test(id)) { id = Math.random().toString(36).slice(2, 12); ls.set('qm_dev', id); }
+  return id;
+}
+const UA = navigator.userAgent || '';
+const mobile = /iPhone|iPad|Android|Mobile/i.test(UA) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(UA));
+function deviceName() {
+  const saved = ls.get('qm_name'); if (saved) return saved.slice(0, 40);
+  if (/iPhone/.test(UA)) return 'iPhone';
+  if (/iPad/.test(UA) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(UA))) return 'iPad';
+  if (/Android/.test(UA)) return 'Android';
+  if (/Macintosh/.test(UA)) return 'Mac';
+  if (/Windows/.test(UA)) return 'PC';
+  return 'computer';
+}
+
+export async function startApp({ code = '', page: pageIn = null, makeContributor = null } = {}) {
+  const page = pageIn || await import('/shader.js');   // tests pass their own
+  let uiSay = () => {};
+  const say = (t) => { try { uiSay(t); } catch (e) {} };
+  const gpuDevice = async () => {
+    try {
+      const a = navigator.gpu && await navigator.gpu.requestAdapter();
+      if (!a) return null;
+      return await a.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: a.limits.maxStorageBufferBindingSize, maxBufferSize: a.limits.maxBufferSize } });
+    } catch (e) { return null; }
+  };
+  const need = (r) => { if (!r.ok) throw new Error(`${r.url.split('?')[0]}: HTTP ${r.status}`); return r.json(); };
+  const hostKit = async (which = 'default', { gpu = true } = {}) => {
+    const mf = (u, o) => fetch(which && which !== 'default' ? u + (u.includes('?') ? '&' : '?') + 'model=' + encodeURIComponent(which) : u, o);
+    const [model, tokData] = await Promise.all([mf('/host/model').then(need), mf('/host/tokenizer.json').then(need)]);
+    const edges = await loadEdges('', mf, gpu ? await gpuDevice() : null, { model: model.model_id });
+    const engine = page.hasWebGPU() ? page.createEngine : page.createCpuEngine;
+    return { model, edges, tok: makeTokenizer(tokData), chatPrompt,
+             makeLocal: (a, b) => engine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }) };
+  };
+  // words stay on this device: computers run the first and last step; phones opt in (docs/PRIVACY.md)
+  const phoneWords = ls.get('ndc_phone_words') === '1';
+  const phoneKit = async () => {
+    const model = await fetch('/host/model').then(need);
+    const tok = makeTokenizer(await fetch('/host/tokenizer.json').then(need));
+    const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => say(`keeping your words on this phone: ${Math.round(100 * g / t)}% (once)`) });
+    return { tok, chatPrompt, edges: makePhoneEdges(kit) };
+  };
+  const askKit = mobile ? (phoneWords ? phoneKit : null) : (which) => hostKit(which, { gpu: true });
+  const crewCode = ls.get('ndc_private') || '';
+  const privateCrew = crewCode ? await privateCrewOf(crewCode) : '';
+  let owner = new URLSearchParams(location.search).get('owner') || '';
+  if (owner) ls.set('ndc_owner', owner); else owner = ls.get('ndc_owner') || '';
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const c = (makeContributor || ((o) => new Contributor(o)))({ meetUrl: `${proto}//${location.host}/meet`, crewUrl: `${location.origin}/crew`, model: 'default', privateCrew, askKit,
+                              dev: deviceId(), name: deviceName(), code, owner, ice: ICE, page, hostKit, contribute: false, say,
+                              log: (e) => { (window.NDC_LOG = window.NDC_LOG || []).push(e); if (window.NDC_LOG.length > 500) window.NDC_LOG.shift(); } });
+  if (!c.start) throw new Error('bad contributor');
+  window.NDC = c;
+  await c.start();
+
+  // -- Contribute my device: the app's setup screen reads the device's own messages ----------
+  let announced = false;
+  setInterval(() => {
+    if (c.role === 'host' && c.fleet && c.fleet.status === 'ready' && !announced) {
+      announced = true;
+      say('layers 0:0 ready on this device (this device hosts the crew)');
+    }
+    if (c.role !== 'host') announced = false;
+  }, 2000);
+  window.NDC_PAGEHOST = {
+    startWorkerPage({ say: s }) {
+      uiSay = s; c.say = s;
+      ls.set('ndc_contributing', '1');
+      c.contribute();
+      s('connected to coordinator');
+      // a device the crew doesn't need for layers helps (keeps pieces, checks math): tell the app
+      setTimeout(() => { if (c.role === 'device' && !(window.NDC_LOG || []).some((e) => e.event === 'contribute_linked')) s('no free seat: helping by keeping layer pieces for others'); }, 90000);
+      return { name: c.name };
+    },
+  };
+
+  // -- Scout on this device (computers with a graphics chip), when the network offers Scout --
+  let scoutP = null;
+  const getScout = () => {
+    if (!scoutP) scoutP = (async () => {
+      if (mobile || !navigator.gpu) throw new Error('no Scout on this device');
+      const info = await (await fetch('/scout/local/info?kind=computer', { cache: 'no-store' })).json();
+      if (!info.available) throw new Error(info.why || 'no Scout here');
+      return page.startLocalScout({ info, say: () => {} });
+    })().catch((e) => { scoutP = null; throw e; });
+    return scoutP;
+  };
+
+  // -- jobs ------------------------------------------------------------------------------
+  const JOBS = new Map();
+  let seq = 0;
+  const crewModel = () => 'Qwen3-30B-A3B';
+  const newJob = (mode) => { const j = { id: `p${Date.now().toString(36)}${(seq++).toString(36)}`, mode, status: 'queued', text: '', model: '', error: '', queue_position: 0, progress: '', cancelled: false }; JOBS.set(j.id, j); return j; };
+  const crewAsk = async (j, messages, maxTokens, onText) => {
+    if (j.cancelled) throw new Error('cancelled');
+    return c.chat(messages, { maxTokens, onText: (w, all) => { if (!j.cancelled && onText) onText(all); },
+                              onRestart: () => { if (onText) onText(''); }, onQueued: (n) => { j.queue_position = n; } });
+  };
+  const stripThink = (t) => String(t || '').replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
+
+  async function runLight(j, messages, maxTokens) {
+    try {
+      const sc = await getScout();
+      j.status = 'processing'; j.model = sc.model + ' · on this device';
+      let all = '';
+      await sc.generate(messages, maxTokens, (w) => { all += w; j.text = all; }, () => j.cancelled);
+      return;
+    } catch (e) { /* no Scout here: the crew answers, briefly */ }
+    j.model = crewModel();
+    await crewAsk(j, messages, Math.min(maxTokens, 500), (all) => { j.status = 'processing'; j.text = all; });
+  }
+
+  // Deep Brief in the page (mesh/deepbrief.py, same prompts): plan the parts, answer them in
+  // waves at once through the crew, write one brief
+  const WAVE = 4, PART_TOKENS = 380, PLAN_TOKENS = 260, BRIEF_TOKENS = 1100, FACTS_CHARS = 420;
+  const PLAN_PROMPT = (req) => `I'm researching this request for someone: "${req}"\nList the 4-6 things I need to research and work out to give them a great answer (not questions to ask them).${REPLY_PREFIX}Here's what I'll research:\n1.`;
+  const NEXT_PROMPT = (req, facts) => `I'm researching this request for someone: "${req}"\nWhat I've worked out so far:\n${facts}\n\nList the 2-3 things to research next that build on these findings (not questions to ask them).${REPLY_PREFIX}Next I'll research:\n1.`;
+  const BLIND_SPOT = "What would an experienced expert flag about this request that the person hasn't asked about or likely hasn't thought of? Give the 3-5 that matter most (risks, costs, timing, rules, smarter alternatives), each with one line on why and what to do.";
+  const PART_RULES = "Answer only your part, concretely (names, numbers, ranges where you know them). Only name real places, businesses and airports you are sure of. Where a detail about the person is missing, assume something sensible and say so in a few words. Under 220 words. Then end with a line 'KEY FACTS:' followed by 2-3 short lines the rest of the plan must know.";
+  const BRIEF_ONE = (req, facts) => `The person asked:\n\n${req}\n\nResearch done for them, part by part (key facts):\n\n${facts}\n\nWrite their brief: one well-reasoned document, not a list of the parts. Resolve conflicts between parts. Only real places you are sure of. Exactly these sections:\n## Recommendation\n(2-4 sentences: what to do and why)\n## The plan\n(the concrete plan in order, with the numbers that matter; under 350 words)\n## Things you didn't ask about\n(3-5 bullets from the expert research, each with what to do)\n## Decisions left to you\n(2-4 numbered choices only the person can make, each with the default the plan assumed). Keep it consistent: decisions must match the plan above.`;
+  const parseList = (text, cap = 6) => {
+    let t = stripThink(text); if (!t.trimStart().startsWith('1.')) t = '1.' + t;
+    const out = [], seen = new Set();
+    for (const m of t.matchAll(/^\s*\d+\.\s*(.+)$/gm)) {
+      const clean = m[1].replace(/[*_`#]/g, '').trim();
+      if (clean.length < 6 || seen.has(clean.toLowerCase())) continue;
+      seen.add(clean.toLowerCase());
+      const mm = clean.match(/^([^:\-–—]{2,60}?)\s*[:\-–—]\s+(.+)$/);
+      out.push([(mm ? mm[1] : clean.slice(0, 50)).trim().replace(/\.$/, ''), clean.slice(0, 500)]);
+    }
+    return out.slice(0, cap);
+  };
+  const splitFacts = (text) => {
+    const t = stripThink(text), m = t.match(/\n\s*\**\s*KEY FACTS\s*:?\**\s*:?/i);
+    if (!m) return [t, t.slice(0, FACTS_CHARS)];
+    return [t.slice(0, m.index).trim(), (t.slice(m.index + m[0].length).trim() || t).slice(0, FACTS_CHARS)];
+  };
+  const partPrompt = (req, q, carried) => `The person asked:\n\n${req}\n\n---\nYour part: ${q}\n\n` + (carried ? `Already worked out (use it, don't redo it):\n${carried}\n\n` : '') + PART_RULES;
+
+  async function deepBrief(j, messages, change = '') {
+    const ctx = messages.slice(0, -1);
+    let request = stripThink(String(messages[messages.length - 1].content || ''));
+    if (change) request += `\n\nUpdate from the person: ${change}`;
+    j.model = crewModel(); j.status = 'processing';
+    j.progress = 'Scout is planning what to research…';
+    let topics = parseList(await crewAsk(j, [{ role: 'user', content: PLAN_PROMPT(request.slice(-3000)) }], PLAN_TOKENS));
+    if (topics.length < 2) topics = [['The answer', request]];
+    const parts = [];
+    const wave = async (list, carried, label) => {
+      j.progress = `${label}: ${list.map(([t]) => t).join(' · ')}`;
+      const got = await Promise.all(list.map(async ([title, q]) => {
+        try { return { title, text: await crewAsk(j, ctx.concat([{ role: 'user', content: partPrompt(request, q, carried) }]), PART_TOKENS) }; }
+        catch (e) { return { title, text: '', error: String(e && e.message || e) }; }
+      }));
+      parts.push(...got.filter((p) => p.text));
+    };
+    const facts = () => parts.map((p, i) => `${i + 1}. ${p.title}: ${splitFacts(p.text)[1]}`).join('\n');
+    const wave1 = topics.slice(0, WAVE - 1).concat([['What you might not have thought of', BLIND_SPOT]]);
+    const rest = topics.slice(WAVE - 1);
+    await wave(wave1, '', `Wave 1 (${wave1.length} at once)`);
+    let next = [];
+    if (parts.length && rest.length < WAVE) {
+      j.progress = 'Scout is reading wave 1 and picking what to research next…';
+      next = parseList(await crewAsk(j, [{ role: 'user', content: NEXT_PROMPT(request.slice(-1500), facts().slice(0, 1800)) }], 200), 3);
+    }
+    const have = new Set(wave1.concat(rest).map(([t]) => t.toLowerCase()));
+    const wave2 = rest.concat(next.filter(([t]) => !have.has(t.toLowerCase()))).slice(0, WAVE);
+    if (wave2.length) await wave(wave2, facts().slice(0, 1800), `Wave 2 (${wave2.length} at once, building on wave 1)`);
+    if (!parts.length) throw new Error('no part finished');
+    j.progress = 'Writing your brief…';
+    j.text = '';
+    await crewAsk(j, ctx.concat([{ role: 'user', content: BRIEF_ONE(request, facts()) }]), BRIEF_TOKENS, (all) => { j.text = all; });
+    j.deep = { messages, parts };
+  }
+
+  async function runJob(j, body) {
+    const messages = (body.messages || []).slice(-24);
+    try {
+      if (body.mode === 'light') await runLight(j, messages, Math.min(+body.max_tokens || 900, 900));
+      else if (body.split) await deepBrief(j, messages, body.change || '');
+      else { j.model = crewModel(); await crewAsk(j, messages, Math.min(+body.max_tokens || 600, 1200), (all) => { j.status = 'processing'; j.text = all; }); }
+      if (!j.cancelled) { j.status = 'ready'; j.progress = ''; }
+    } catch (e) {
+      if (!j.cancelled) { j.status = 'failed'; j.error = String(e && e.message || e); }
+    }
+  }
+
+  // -- the app's network summary (what /friends/status used to say) ------------------------
+  let crewsSeen = { crews: [], at: 0 };
+  const pollCrews = async () => { try { crewsSeen = await (await fetch('/crews', { cache: 'no-store' })).json(); } catch (e) {} };
+  pollCrews(); setInterval(pollCrews, 5000);
+  function status(dev) {
+    const crews = crewsSeen.crews || [];
+    const mine = crews.find((x) => x.crew === (c.crew || 'net')) || crews[0] || null;
+    const ready = !!(mine && mine.host && mine.host.ready) || (c.role === 'host' && c.fleet && c.fleet.status === 'ready');
+    const online = crews.reduce((a, x) => a + x.devices, 0);
+    const gear = c.fleet ? [...c.fleet.devices.values()].map((d) => ({ name: d.name, kind: d.measured && d.measured.kind, layers: d.loaded,
+      state: c.fleet.stages.includes(d.stage) ? 'serving' : 'standby', ms_per_layer: d.measured && d.measured.ms_per_layer, this: d.reserve, pool: 'crew' })) : [];
+    const facts = c.facts || {};
+    return {
+      demo: false, at: Date.now() / 1000, status: c.fleet ? c.fleet.status : '',
+      counts: { online, contributing: online, active: ready && mine && mine.host ? Math.min(online, mine.host.inFlight ? online : 0) : 0 },
+      regions: [{ name: 'Home', spot: '', online, available: online, active: 0, you: true }],
+      gear, host_layers: 0,
+      crew: { available: ready, why: ready ? '' : (crews.length ? 'the crew is getting ready' : 'no crew right now: press Contribute to start one'), model: crewModel(), preview: true,
+              recovering: c.fleet && String(c.fleet.status).startsWith('a device dropped') ? c.fleet.status : '' },
+      scout: { available: false, why: 'Scout runs on computers with a graphics chip, on the device itself', model: '', state: 'off', where: 'off', pool: null },
+      me: { eligible: true, why: '', host: c.role === 'host' },   // everyone can ask the crew; contributors go first in line
+      jobs: {}, since: { opened: 0, crew_jobs: 0, crew_words: crewsSeen.network_words || 0, scout_jobs: 0 },
+      route: { min_words: 60, keywords: ['plan', 'strategy', 'analyze', 'analyse', 'compare', 'research', 'step by step', 'in depth', 'detailed', 'essay', 'report', 'write code', 'debug', 'proof', 'itinerary', 'business plan', 'outline'] },
+      code,
+    };
+  }
+
+  // -- the five requests ----------------------------------------------------------------
+  async function handle(url, opts = {}) {
+    const path = url.pathname, method = (opts.method || 'GET').toUpperCase();
+    const body = () => { try { return JSON.parse(opts.body || '{}'); } catch (e) { return {}; } };
+    if (path === '/friends/status') return json(status(url.searchParams.get('dev') || ''));
+    if (path === '/scout/plan' && method === 'POST') {
+      const text = String(body().text || '');
+      const [want, why] = scoutRoute(text);
+      const st = status('');
+      if (want === 'crew' && st.crew.available) return json({ do: 'build', why });
+      if (want === 'crew') return json({ do: 'scout', why, blocked: 'crew_down', blocked_why: st.crew.why });
+      return json({ do: 'scout', why });
+    }
+    if (path === '/jobs' && method === 'POST') {
+      const b = body(), j = newJob(b.mode || 'heavy');
+      runJob(j, b);
+      await sleep(10);
+      return json({ id: j.id, model: j.model || crewModel(), status: j.status, note: '', queue_position: j.queue_position });
+    }
+    let m = path.match(/^\/jobs\/([a-z0-9]+)(\/(cancel|revise))?$/);
+    if (m) {
+      const j = JOBS.get(m[1]);
+      if (!j) return json({ error: 'no such job' }, 404);
+      if (m[3] === 'cancel') { j.cancelled = true; j.status = 'cancelled'; return json({ ok: true }); }
+      if (m[3] === 'revise' && method === 'POST') {
+        if (!j.deep) return json({ error: 'nothing to revise yet' }, 409);
+        const n = newJob('heavy');
+        runJob(n, { mode: 'heavy', split: true, messages: j.deep.messages, change: String(body().change || '') });
+        return json({ id: n.id, model: crewModel(), status: n.status, queue_position: 0 });
+      }
+      return json({ status: j.status, text: j.text, model: j.model || crewModel(), error: j.error, queue_position: j.queue_position, progress: j.progress });
+    }
+    if (path === '/device/identify' || path === '/probe/report') {
+      try { const r = await window.__ndcFetch(url.href, opts); if (r.ok) return r; } catch (e) {}
+      return json({ label: deviceName(), confidence: 'reported', prior_mb: mobile ? 512 : 2048, how: 'from what the browser reports' });
+    }
+    if (path === '/scout/local/info') {
+      try { const r = await window.__ndcFetch(url.href, opts); if (r.ok) return r; } catch (e) {}
+      return json({ available: false, why: 'no Scout on the network right now' });
+    }
+    return window.__ndcFetch(url.href, opts);
+  }
+  return { handle, c };
+}

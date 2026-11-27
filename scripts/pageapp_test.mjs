@@ -1,0 +1,59 @@
+// The friends app's jobs in the page (11-27): a quick answer, a crew answer, and a Deep Brief
+// (plan -> two waves of parts at once -> one brief), against a stand-in crew.
+//   node scripts/pageapp_test.mjs
+const ROOT = new URL('..', import.meta.url).pathname;
+globalThis.window = globalThis;
+const store = {};
+globalThis.localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
+globalThis.location = new URL('https://example.test/');
+Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 0 }, configurable: true });
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (u) => { const p = new URL(String(u), location.href).pathname;
+  if (p === '/crews') return new Response(JSON.stringify({ crews: [{ crew: 'net', devices: 2, visitors: 1, mem_mb: 1, need_mb: 1, host: { ready: true, inFlight: 0 } }] }));
+  return new Response('{}', { status: 404 }); };
+window.__ndcFetch = globalThis.fetch;
+const calls = [];
+let maxAtOnce = 0, now = 0;
+const fakeC = { role: 'device', crew: 'net', fleet: null, facts: { webgpu: true }, contributing: false, start: async () => {}, contribute: () => {},
+  async chat(messages, { onText } = {}) {
+    const q = messages[messages.length - 1].content; calls.push(q);
+    now++; maxAtOnce = Math.max(maxAtOnce, now);
+    await new Promise((r) => setTimeout(r, 30));
+    now--;
+    let out;
+    if (q.includes("Here's what I'll research")) out = ' **Weather**: best months\n2. **Flights**: prices from Charlotte\n3. Hotels - areas to stay\n4. Budget: daily costs\n5. Parks: tickets';
+    else if (q.includes('Next I\'ll research')) out = ' Car rental: costs\n2. Beaches: which ones';
+    else if (q.includes('Write their brief')) out = '## Recommendation\nGo in April.\n## The plan\n...';
+    else if (q.includes('Your part:')) out = 'Some research.\nKEY FACTS:\n- fact one';
+    else out = 'Hello there.';
+    if (onText) onText(out, out);
+    return out;
+  } };
+const { startApp } = await import(ROOT + 'mesh/static/pageapp.mjs');
+const api = await startApp({ code: 't', page: { hasWebGPU: () => false }, makeContributor: () => fakeC });
+let fails = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) fails++; };
+const post = async (path, body) => (await api.handle(new URL(path, location.href), { method: 'POST', body: JSON.stringify(body) })).json();
+const get = async (path) => (await api.handle(new URL(path, location.href), {})).json();
+const until = async (id) => { for (let i = 0; i < 200; i++) { const j = await get('/jobs/' + id); if (['ready', 'failed', 'cancelled'].includes(j.status)) return j; await new Promise((r) => setTimeout(r, 20)); } return get('/jobs/' + id); };
+let j = await post('/jobs', { mode: 'heavy', messages: [{ role: 'user', content: 'hi' }] });
+let r = await until(j.id);
+check(r.status === 'ready' && r.text === 'Hello there.', 'a crew answer comes back through the page');
+calls.length = 0; maxAtOnce = 0;
+j = await post('/jobs', { mode: 'heavy', split: true, messages: [{ role: 'user', content: 'Plan a trip to Florida' }] });
+r = await until(j.id);
+console.log('      crew calls:', calls.length, 'at most at once:', maxAtOnce);
+check(r.status === 'ready' && r.text.startsWith('## Recommendation'), 'Deep Brief finishes with one brief');
+check(calls.filter((q) => q.includes('Your part:')).length >= 5, 'it researched the planned parts plus what you might not have thought of');
+check(maxAtOnce >= 4, 'parts ran at once (a wave of 4)');
+check(calls.some((q) => q.includes("Next I'll research")), 'wave 2 was planned from wave 1');
+const rv = await post('/jobs/' + j.id + '/revise', { change: 'we are driving' });
+r = await until(rv.id);
+check(r.status === 'ready' && calls.some((q) => q.includes('Update from the person: we are driving')), 'a change re-runs the brief with the update');
+const st = await get('/friends/status?dev=x');
+check(st.crew.available === true && st.counts.online === 2, 'status reflects the crews the meeting point reports');
+const c2 = await post('/jobs', { mode: 'heavy', messages: [{ role: 'user', content: 'long' }] });
+await post('/jobs/' + c2.id + '/cancel', {});
+check((await get('/jobs/' + c2.id)).status === 'cancelled', 'a job can be cancelled');
+console.log(fails ? `${fails} FAILED` : 'PAGE APP JOBS: ALL PASS');
+process.exit(fails ? 1 : 0);

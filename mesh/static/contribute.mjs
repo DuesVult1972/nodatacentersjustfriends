@@ -112,7 +112,8 @@ export async function browserMeasure() {
 // order they asked; nobody has more than one question running and one waiting (no one person
 // fills the crew).
 export class FairQueue {
-  constructor(slots = 4, perAsker = 2) { this.slots = slots; this.perAsker = perAsker; this.running = 0; this.waiting = []; this.mine = new Map(); }
+  // 11-27: per person 5 = a Deep Brief's wave of 4 parts + 1 waiting (the crew runs 4 at once anyway)
+  constructor(slots = 4, perAsker = 5) { this.slots = slots; this.perAsker = perAsker; this.running = 0; this.waiting = []; this.mine = new Map(); }
   get queued() { return this.waiting.length; }
   async run(asker, priority, fn, onWait) {
     const n = this.mine.get(asker) || 0;
