@@ -4107,7 +4107,9 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
           // on the way (seen with 400 MB slices over a mesh Wi-Fi), the page
           // reloads and the download starts over.
           let lastGot = 0, lastTotal = 0;
+          let lastSent = 0;
           const sendProgress = () => {
+            lastSent = Date.now();
             try {
               if (ws.readyState === 1) ws.send(encodeFrame({ op: 'progress', id: header.id,
                 got: lastGot, total: lastTotal }, new Uint8Array(0)));
@@ -4145,6 +4147,9 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
                 onLayerStart: (layer) => { try { localStorage.setItem('qm_loading', `${sliceId}@${layer}`); } catch (e) {} },
                 onProgress: (got, total, saved) => {
                   lastGot = got; lastTotal = total;
+                  // 11-26: also from the data itself, not only the 5 s timer: a tab in the
+                  // background 5+ min gets one timer run a minute and the host (45 s) dropped it
+                  if (Date.now() - lastSent > 3000) sendProgress();
                   // 11-21: reading saved layers said "downloading", which looked like a re-download
                   say(`${saved ? 'loading saved layers' : 'downloading'} ${(got / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB`);
                 } });
