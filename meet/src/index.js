@@ -13,7 +13,7 @@
 //   meet -> device  welcome{dev,host,code,peers?} · host{dev,epoch} · renewed{epoch,ttl_ms}
 //                   not_host{epoch} · handover{to} · rtc{from,...} · records{data}
 //                   peer{dev,caps,code,state} (to the host only) · reload{why} · move{crew}
-//   (11-27 crews) device -> meet  status{ready,inFlight} (host) · role{role,mem}
+//   (11-27 crews) device -> meet  status{ready,inFlight,work,served} (host) · role{role,mem}
 //   connect: /meet?crew=<id>&dev&code&name&role&mem  (directory picks the crew: GET /crew)
 // Binary frames are relayed: [u8 n][n bytes target dev][payload] -> target gets
 //   [u8 n][n bytes sender dev][payload].
@@ -35,6 +35,9 @@ const DEFAULTS = {
 // 11-27 (crews): pages from the Python site (/p) ask the directory from another origin
 const CORS_OK = /^https:\/\/(www\.)?nodatacentersjustfriends\.com$|^https:\/\/[a-z0-9-]+\.workers\.dev$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 const CREW_ID = /^net(-\d{1,6})?$/;
+// one directory per model (11-27, checklist "scale to 100,000+ devices"): crews of different
+// models never share a directory object. The first model keeps the original one.
+export const dirName = (model) => (!model || model === 'default' ? 'directory' : 'directory:' + String(model).slice(0, 80));
 
 // the page's own code files are plain client code (no secrets, no compute) and load without
 // the invite: some iPhones' Safari does not send the cookie on module imports (11-22)
@@ -95,8 +98,9 @@ export default {
       if (!CREW_ID.test(crew)) return new Response('bad crew', { status: 400 });
       return env.MEET.get(env.MEET.idFromName(crew)).fetch(req);
     }
-    if ((path === '/crew' || path === '/crews') && req.method === 'GET' && env.DIR) {
-      const res = await env.DIR.get(env.DIR.idFromName('directory')).fetch(new Request(new URL(path + url.search, 'https://dir'), req));
+    if ((path === '/crew' || path === '/crews' || path === '/stats') && req.method === 'GET' && env.DIR) {
+      const model = url.searchParams.get('model') || env.MODEL || 'default';
+      const res = await env.DIR.get(env.DIR.idFromName(dirName(model))).fetch(new Request(new URL(path + url.search, 'https://dir'), req));
       const r = new Response(res.body, res);
       const o = req.headers.get('Origin') || '';
       if (CORS_OK.test(o)) r.headers.set('Access-Control-Allow-Origin', o);
@@ -220,7 +224,20 @@ export class Meet {
       }
       case 'status': {               // the host: is its crew answering, how busy (11-27, crews)
         const L = this.lease;
-        if (L && L.holder === me.dev) this.hostStatus = { ready: !!m.ready, inFlight: Math.max(0, +m.inFlight || 0), at: now };
+        if (L && L.holder === me.dev) {
+          this.hostStatus = { ready: !!m.ready, inFlight: Math.max(0, +m.inFlight || 0), at: now };
+          // the work each device did, counted by the host (contribution credit, 11-27)
+          this.work = this.work || { devs: {}, served: 0 };
+          if (m.work && typeof m.work === 'object') {
+            for (const [dev, w] of Object.entries(m.work).slice(0, 500)) {
+              if (!/^[A-Za-z0-9_-]{4,40}$/.test(dev) || !w) continue;
+              const t = this.work.devs[dev] || (this.work.devs[dev] = { words: 0, layer_words: 0 });
+              t.words += Math.max(0, Math.min(1e5, +w.words || 0));
+              t.layer_words += Math.max(0, Math.min(1e7, +w.layer_words || 0));
+            }
+          }
+          this.work.served += Math.max(0, Math.min(1e5, +m.served || 0));
+        }
         return;
       }
       case 'role': {                 // a visitor pressed Contribute (or a device stopped)
@@ -388,17 +405,29 @@ export class Meet {
     this.reportedAt = now;
     const L = this.lease;
     const hs = this.hostStatus && L && L.expires > now && now - this.hostStatus.at < 30000 ? this.hostStatus : null;
-    const body = { crew: this.crew, model: this.env.MODEL || 'default',
+    const work = this.work || { devs: {}, served: 0 };
+    this.work = { devs: {}, served: 0 };
+    const body = { crew: this.crew, model: this.env.MODEL || 'default', work: work.devs, served: work.served,
                    devices: this.peers().map((p) => ({ dev: p.dev, role: p.role || (p.score > 0 ? 'device' : 'visitor'), mem: p.mem || 0 })),
                    host: L && L.expires > now ? { dev: L.holder, ready: !!(hs && hs.ready), inFlight: hs ? hs.inFlight : 0 } : null };
+    let sent = false;
     try {
-      const r = await this.env.DIR.get(this.env.DIR.idFromName('directory'))
+      const r = await this.env.DIR.get(this.env.DIR.idFromName(dirName(this.env.MODEL)))
         .fetch('https://dir/report', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
+      if (!r.ok) throw new Error('directory said ' + r.status);
       const { moves = [] } = await r.json();
+      sent = true;
       for (const mv of moves) {
         if (!CREW_ID.test(mv.crew) || mv.crew === this.crew) continue;
         for (const w of this.ctx.getWebSockets(mv.dev)) w.send(JSON.stringify({ op: 'move', crew: mv.crew, why: 'this crew is merging into another' }));
       }
-    } catch (e) {}
+    } catch (e) {
+      // the directory didn't get it: keep the work for the next report
+      if (!sent) for (const [dev, w] of Object.entries(work.devs)) {
+        const t = this.work.devs[dev] || (this.work.devs[dev] = { words: 0, layer_words: 0 });
+        t.words += w.words; t.layer_words += w.layer_words;
+      }
+      if (!sent) this.work.served += work.served;
+    }
   }
 }

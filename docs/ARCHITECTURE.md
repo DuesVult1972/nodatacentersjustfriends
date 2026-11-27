@@ -22,8 +22,9 @@ files; its device rules are in [DEVICE_RULES.md](DEVICE_RULES.md).
 - **Meeting point** (`meet/src/index.js`, class `Meet`): one Durable Object per crew. It holds
   the crew's **host lease**, passes WebRTC offers and answers between pages, and tells the
   host who joined. It never sees prompts, answers or activations.
-- **Directory** (`meet/src/directory.js`): one Durable Object that places devices in crews and
-  sends people asking questions to a crew.
+- **Directory** (`meet/src/directory.js`): one Durable Object per model that places devices in
+  crews, sends people asking questions to a crew, and keeps each device's contribution credit.
+  `/network` shows its picture live.
 - **Host**: a role, not a machine. Whichever browser holds the crew's lease runs the
   coordinator (`PageFleet`): it measures devices, plans who runs which layers, loads them, runs
   the model's input and output layers itself, and answers questions.
@@ -91,6 +92,15 @@ Past that, questions wait in line. People whose device carries work for this cre
 then visitors in the order they asked. Nobody has more than one question running plus one
 waiting.
 
+## Contribution credit
+
+The host counts, for every answer, the words each device helped write and how many layers it
+carried for them (`PageFleet.takeWork`). The count rides on the host's `status` message to its
+meeting point, which accepts it only from the lease holder, and goes on to the directory, which
+keeps a total per device (`GET /stats?dev`). A device never reports its own work, so it can't
+inflate it. A dishonest host could, which is why credit doesn't buy anything yet (see the
+roadmap's reciprocity decision).
+
 ## Pages keep themselves alive
 
 - The meeting-point socket reconnects by itself (backoff up to 30 s).
@@ -109,7 +119,7 @@ waiting.
 | `candidate{score}` | I can host this well (0 = no) |
 | `renew{epoch}` / `release{epoch}` | the host keeps / gives up the lease |
 | `rtc{to,kind,sid,sdp,purpose}` | WebRTC offer/answer (purpose `host` = device link, `chat` = questions) |
-| `status{ready,inFlight}` | the host: is the crew answering, how busy |
+| `status{ready,inFlight,work,served}` | the host: is the crew answering, how busy, the words each device helped write |
 | `role{role,mem}` | a visitor pressed Contribute |
 
 | from meeting point | meaning |

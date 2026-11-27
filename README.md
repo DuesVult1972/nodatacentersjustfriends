@@ -38,7 +38,7 @@ the full checklist with an honest status per item.
 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**: the meeting point, the directory and
 crews, the host lease, how a crew plans who runs which layers, the wire protocols.
 **[docs/DEVICE_RULES.md](docs/DEVICE_RULES.md)**: how devices join, get tested, serve, drop
-and come back.
+and come back. Want to help? **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
 ## Run it
 
@@ -58,6 +58,7 @@ bash scripts/host.sh status
 ## Test
 
 ```bash
+node scripts/credit_test.mjs           # contribution credit at the host
 node scripts/reserve_test.mjs          # the host carries layers only when needed
 node scripts/fairqueue_test.mjs        # fair share at the host
 node scripts/crews_test.mjs            # many crews: placement, routing, merges (local meeting point)

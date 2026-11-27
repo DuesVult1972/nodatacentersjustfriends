@@ -38,6 +38,8 @@ export class PageFleet {
     this.readyWaiters = [];
     this.local = null;                 // the host's own last layers, if any
     this.born = Date.now();
+    this.work = new Map();             // name -> {words, layer_words} since the last takeWork()
+    this.served = 0;                   // words answered since the last takeWork()
     // heartbeat: a device page hangs up after 45 s of silence (its way of noticing a dead
     // host), and a device that stops answering is gone (like mesh/fleet.py's heartbeat)
     this.beat = setInterval(() => {
@@ -237,7 +239,8 @@ export class PageFleet {
   async plan() {
     const M = this.model;
     const live = [...this.devices.values()].filter((d) => d.alive && d.measured);
-    if (live.length < this.workers) { this.status = `waiting for devices (${live.length} of ${this.workers})`; return; }
+    // the minimum is for the first start; a crew that already answered re-plans with whoever is left
+    if (!this.everReady && live.length < this.workers) { this.status = `waiting for devices (${live.length} of ${this.workers})`; return; }
     // a host that just started: its own device is measured first; give the others a moment
     // to link in before planning on it alone
     const wait = this.reserveGraceMs - (Date.now() - this.born);
@@ -277,6 +280,7 @@ export class PageFleet {
     this.current = { msPerToken: plan.ms_per_token, layers: plan.layers };
     this.coordinator = new PageCoordinator(this.edges, stages);
     this.status = 'ready';
+    this.everReady = true;
     this.log({ event: 'chat_ready', stages: names.map((n, i) => [n, ranges[i]]), host: hostStart < M.layers ? [hostStart, M.layers] : null });
     for (const w of this.readyWaiters.splice(0)) w();
   }
@@ -295,8 +299,13 @@ export class PageFleet {
       await this.ready();
       const co = this.coordinator;
       this.inFlight += 1;
+      // contribution credit (11-27): the host counts the words each device really helped
+      // write (it ran the chain, so a device can't claim work it didn't do)
+      const crew = this._crewNow();
+      let n = 0;
+      const onToken = opts.onToken;
       try {
-        return await co.generateIds(ids, maxTokens, opts);
+        return await co.generateIds(ids, maxTokens, { ...opts, onToken: (t) => { n++; if (onToken) onToken(t); } });
       } catch (e) {
         if (attempt >= 2) throw e;
         this.log({ event: 'answer_restarted', why: String(e.message || e) });
@@ -304,7 +313,33 @@ export class PageFleet {
         if (this.coordinator === co) { this.coordinator = null; this._schedule(); }
       } finally {
         this.inFlight -= 1;
+        this._credit(crew, n);
       }
     }
+  }
+
+  // who carries the chain right now, and how many layers each: '@host' = the host's own layers
+  _crewNow() {
+    const out = [];
+    for (const d of this.devices.values()) if (d.alive && d.loaded && this.stages.includes(d.stage)) out.push([d.name, d.loaded[1] - d.loaded[0]]);
+    if (this.local && this.stages.includes(this.local.stage)) out.push(['@host', this.local.range[1] - this.local.range[0]]);
+    return out;
+  }
+
+  _credit(crew, n) {
+    if (!n) return;
+    this.served += n;
+    for (const [name, layers] of crew) {
+      const w = this.work.get(name) || { words: 0, layer_words: 0 };
+      w.words += n; w.layer_words += n * layers;
+      this.work.set(name, w);
+    }
+  }
+
+  // the work counted since the last call (the host sends it on to the directory)
+  takeWork() {
+    const out = { work: Object.fromEntries(this.work), served: this.served };
+    this.work = new Map(); this.served = 0;
+    return out;
   }
 }

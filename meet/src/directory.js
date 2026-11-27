@@ -14,6 +14,8 @@
 //   POST /report {crew, model, devices:[{dev, role, mem}], host:{dev, ready, inFlight}|null}
 //        -> {moves:[{dev, crew}]}
 //   GET  /crews  -> the whole picture (for the network view and tests)
+//   GET  /stats?dev  -> what this device has helped do {words, layer_words, since, last}
+//   reports may carry work:{dev:{words,layer_words}} and served (words answered), counted by the host
 
 const DIR_DEFAULTS = {
   FILL: 1.25,                // a crew is full at the model's memory x this (headroom for drops)
@@ -33,7 +35,12 @@ export class Directory {
     this.moves = new Map();        // crew -> [{dev, crew}]
     this.models = new Map();       // model id -> {need_mb, at}
     this.seq = 1;
-    this.ready = ctx.blockConcurrencyWhile(async () => { this.seq = (await ctx.storage.get('seq')) || 1; });
+    this.servedBy = new Map();     // crew -> words answered since this object started
+    this.total = 0;                // words answered by every crew, ever (stored)
+    this.ready = ctx.blockConcurrencyWhile(async () => {
+      this.seq = (await ctx.storage.get('seq')) || 1;
+      this.total = (await ctx.storage.get('total')) || 0;
+    });
   }
 
   async fetch(req) {
@@ -56,6 +63,7 @@ export class Directory {
       const short = this.memOf(c) < need;
       c.shortSince = short ? (c.shortSince || now) : 0;
       this.consolidate(c.model, need, now);
+      await this.credit(r, c, now);
       const moves = this.moves.get(r.crew) || [];
       this.moves.delete(r.crew);
       return Response.json({ moves });
@@ -70,17 +78,47 @@ export class Directory {
       const out = role === 'device' ? await this.placeDevice(dev, mem, prev, model, now) : this.placeVisitor(dev, prev, model);
       return Response.json(out);
     }
+    if (url.pathname === '/stats') {
+      const dev = (url.searchParams.get('dev') || '').slice(0, 40);
+      if (!/^[A-Za-z0-9_-]{4,40}$/.test(dev)) return Response.json({ error: 'bad device id' }, { status: 400 });
+      const t = (await this.ctx.storage.get('w:' + dev)) || { words: 0, layer_words: 0, since: null, last: null };
+      return Response.json({ dev, ...t, network_words: this.total });
+    }
     if (url.pathname === '/crews') {
       const list = [];
       for (const c of this.crews.values()) {
         list.push({ crew: c.crew, model: c.model, devices: c.devices.filter((d) => d.role === 'device').length,
                     visitors: c.devices.filter((d) => d.role === 'visitor').length, mem_mb: this.memOf(c),
-                    need_mb: await this.needMb(c.model), host: c.host, short_since: c.shortSince || null });
+                    need_mb: await this.needMb(c.model), host: c.host, short_since: c.shortSince || null,
+                    words_served: this.servedBy.get(c.crew) || 0 });
       }
       list.sort((a, b) => crewNo(a.crew) - crewNo(b.crew));
-      return Response.json({ crews: list });
+      return Response.json({ crews: list, network_words: this.total, at: now });
     }
     return new Response('not found', { status: 404 });
+  }
+
+  // contribution credit (11-27): words each device helped write, as counted by the crew's host.
+  // Kept in storage per device (survives restarts); the crew keeps a running count too.
+  async credit(r, c, now) {
+    const served = Math.max(0, Math.min(1e5, +r.served || 0));
+    c.served = (this.servedBy.get(c.crew) || 0) + served;
+    this.servedBy.set(c.crew, c.served);
+    const work = r.work && typeof r.work === 'object' ? Object.entries(r.work).slice(0, 500) : [];
+    if (!work.length && !served) return;
+    const puts = {};
+    for (const [dev, w] of work) {
+      if (!/^[A-Za-z0-9_-]{4,40}$/.test(dev) || !w) continue;
+      const k = 'w:' + dev;
+      const t = (await this.ctx.storage.get(k)) || { words: 0, layer_words: 0, since: now };
+      t.words += Math.max(0, Math.min(1e5, +w.words || 0));
+      t.layer_words += Math.max(0, Math.min(1e7, +w.layer_words || 0));
+      t.last = now;
+      puts[k] = t;
+    }
+    this.total = (this.total || 0) + served;
+    puts.total = this.total;
+    await this.ctx.storage.put(puts);
   }
 
   prune(now) {

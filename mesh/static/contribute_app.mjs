@@ -111,6 +111,35 @@ export async function main({ code = '' } = {}) {
   if (back && until && /^https:\/\//.test(back)) {
     setTimeout(() => { location.href = back; }, Math.max(0, until - Date.now()));
   }
+  // 11-27 (checklist "contributor control"): lend all, half or a quarter of this device.
+  // Applies when the crew next measures it, so a contributing page reloads to apply it now.
+  const lend = $('lend');
+  if (lend) {
+    try { lend.value = String(+localStorage.getItem('ndc_share') || 1); } catch (e) {}
+    lend.onchange = () => {
+      try { localStorage.setItem('ndc_share', lend.value); } catch (e) {}
+      if (c.contributing) { say('saved: rejoining with the new amount'); setTimeout(() => location.reload(), 600); }
+      else say('saved');
+    };
+  }
+  // the network view sits beside the meeting point (same invite)
+  const net = $('netlink');
+  if (net) net.href = crewUrl.replace(/\/crew(\?|$)/, '/network$1');
+  // 11-27 (checklist "contribution statistics"): what this device has helped write, as counted
+  // by the hosts it served (not by the device itself)
+  const mine = async () => {
+    if (!c.contributing || !$('mine')) return;
+    try {
+      const st = await c.stats();
+      if (!st) return;
+      $('mine').hidden = false;
+      $('mine').textContent = st.words
+        ? `This device has helped write ${st.words.toLocaleString()} words for the crew (${st.layer_words.toLocaleString()} layer steps).`
+        : 'This device has not helped write any words yet: it counts once the crew answers with its layers.';
+    } catch (e) {}
+  };
+  mine();
+  setInterval(mine, 30000);
   $('contribute').onclick = () => {
     try { localStorage.setItem('ndc_contributing', '1'); } catch (e) {}
     c.contribute();
@@ -121,6 +150,8 @@ export async function main({ code = '' } = {}) {
     ev.preventDefault();
     const q = $('q').value.trim();
     if (!q) return;
+    // 11-27 (checklist "notifications"): a tab in the background says when its answer is done
+    try { if (window.Notification && Notification.permission === 'default') Notification.requestPermission(); } catch (e) {}
     $('q').value = '';
     const out = document.createElement('div');
     out.className = 'turn';
@@ -136,6 +167,12 @@ export async function main({ code = '' } = {}) {
         onQueued: (n) => { crew.textContent = `… (the crew is busy: you are number ${n} in line)`; },
       });
       crew.textContent = text.replace(/<think>[\s\S]*?<\/think>/, '').trim();
+      try {
+        if (document.hidden && window.Notification && Notification.permission === 'granted') {
+          const n = new Notification('The crew answered', { body: q.slice(0, 100), icon: '/static/fox/icon-180.png' });
+          n.onclick = () => { window.focus(); n.close(); };
+        }
+      } catch (e) {}
     } catch (e) {
       crew.textContent = 'No answer: ' + e.message;
       crew.classList.add('bad');

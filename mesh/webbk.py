@@ -4047,6 +4047,8 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
           if (fellBack) r.fell_back = fellBack;
           // the host can set a memory limit per kind of device (e.g. ios-webgl)
           if (header.budgets && header.budgets[r.kind]) r.budget_mb = header.budgets[r.kind];
+          // 11-27: the owner chose to lend only part of this device (all / half / a quarter)
+          try { const share = +localStorage.getItem('ndc_share'); if (share > 0 && share < 1) { r.budget_mb = Math.floor(r.budget_mb * share); r.lend_share = share; } } catch (e) {}
           if (be !== 'webgpu' && header.need_mb && !r.mem) {
             // 11-25 (Decision #180): these devices had no memory test, so their limits
             // (and whether they hold a real share at all) were learned by crashing loads.

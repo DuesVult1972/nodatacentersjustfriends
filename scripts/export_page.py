@@ -50,6 +50,12 @@ PAGE = """<!doctype html>
   .you { font-weight:600; margin:0 0 4px; }
   .crew { white-space:pre-wrap; margin:0; }
   .bad { color:#b3261e; }
+  .small { color:var(--muted); font-size:14px; margin:8px 0 0; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:10px; }
+  select { font:inherit; padding:6px 8px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--ink); }
+  a { color:var(--accent); }
+  .spacer { flex:1; }
+  details summary { cursor:pointer; color:var(--muted); font-size:14px; }
 </style></head>
 <body><main>
   <header><img src="/static/fox/icon-180.png" alt=""><div><h1>No Data Centers, Just Friends</h1></div></header>
@@ -58,6 +64,19 @@ PAGE = """<!doctype html>
     <p id="role">Connecting…</p>
     <p id="status"></p>
     <button id="contribute" hidden>Contribute this device</button>
+    <p id="mine" class="small" hidden></p>
+    <div class="row small">
+      <label for="lend">Lend</label>
+      <select id="lend" aria-label="How much of this device to lend">
+        <option value="1">all it can give</option><option value="0.5">about half</option><option value="0.25">a quarter</option>
+      </select>
+      <span class="spacer"></span><a id="netlink" href="/network">See the network</a>
+    </div>
+    <details class="small"><summary>What other devices can see</summary>
+      <p class="small">Like any peer-to-peer app, devices that link with yours can see your internet address (not your name).
+      A question passes through the crew's devices as numbers partway through the model, not as text, but treat it as
+      not private: don't ask about anything secret. The meeting point only sees who is connected and how much memory each device offers.</p>
+    </details>
   </section>
   <section class="card">
     <form id="ask"><input id="q" placeholder="Ask the crew…" autocomplete="off" aria-label="Your question"><button>Ask</button></form>
@@ -101,6 +120,87 @@ try {
 """
 
 
+NETWORK = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The network · No Data Centers, Just Friends</title>
+<link rel="icon" href="/static/fox/icon-180.png">
+<style>
+  :root { --bg:#f6f8f7; --ink:#17201c; --muted:#5d6b64; --accent:#1f7a55; --card:#fff; --line:#dfe6e2; --warn:#a15c00; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111614; --ink:#e7eeea; --muted:#9aa9a1; --accent:#4cc38a; --card:#1a201d; --line:#2a332e; --warn:#e0a84f; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:860px; margin:0 auto; padding:24px 16px 64px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .lead { color:var(--muted); margin:0 0 18px; }
+  .totals { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:18px; }
+  .tile { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px 16px; min-width:140px; }
+  .tile b { display:block; font-size:26px; font-variant-numeric:tabular-nums; }
+  .tile span { color:var(--muted); font-size:14px; }
+  .crews { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:12px; }
+  .crew { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; }
+  .crew h2 { font-size:17px; margin:0 0 2px; display:flex; justify-content:space-between; gap:8px; }
+  .badge { font-size:13px; font-weight:600; color:var(--accent); }
+  .badge.wait { color:var(--warn); }
+  .bar { height:8px; border-radius:4px; background:var(--line); overflow:hidden; margin:10px 0 4px; }
+  .bar i { display:block; height:100%; background:var(--accent); }
+  .meta { color:var(--muted); font-size:14px; margin:0; font-variant-numeric:tabular-nums; }
+  a { color:var(--accent); }
+  #err { color:var(--warn); }
+</style></head>
+<body><main>
+  <h1>The network</h1>
+  <p class="lead">Every crew is one copy of the model, split across people's devices. Updates every few seconds. <a href="/">Back</a></p>
+  <div class="totals">
+    <div class="tile"><b id="t-crews">–</b><span>crews</span></div>
+    <div class="tile"><b id="t-ready">–</b><span>answering now</span></div>
+    <div class="tile"><b id="t-devs">–</b><span>devices lending</span></div>
+    <div class="tile"><b id="t-visit">–</b><span>people asking</span></div>
+    <div class="tile"><b id="t-words">–</b><span>words written, all time</span></div>
+  </div>
+  <p id="err" role="status"></p>
+  <div class="crews" id="crews"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => Number(n || 0).toLocaleString();
+const gb = (mb) => (mb / 1000).toFixed(mb >= 10000 ? 0 : 1) + ' GB';
+async function tick() {
+  try {
+    const r = await fetch('/crews' + location.search, { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status === 401 ? 'open this page from your invite link' : 'HTTP ' + r.status);
+    const j = await r.json();
+    const crews = j.crews || [];
+    $('t-crews').textContent = fmt(crews.length);
+    $('t-ready').textContent = fmt(crews.filter((c) => c.host && c.host.ready).length);
+    $('t-devs').textContent = fmt(crews.reduce((a, c) => a + c.devices, 0));
+    $('t-visit').textContent = fmt(crews.reduce((a, c) => a + c.visitors, 0));
+    $('t-words').textContent = fmt(j.network_words);
+    const box = $('crews');
+    box.replaceChildren(...crews.map((c) => {
+      const el = document.createElement('div');
+      el.className = 'crew';
+      const ready = c.host && c.host.ready;
+      const pct = Math.min(100, Math.round(100 * c.mem_mb / Math.max(1, c.need_mb)));
+      el.innerHTML = '<h2><span></span><span class="badge"></span></h2><div class="bar"><i></i></div><p class="meta m1"></p><p class="meta m2"></p>';
+      el.querySelector('h2 span').textContent = 'Crew ' + c.crew;
+      const b = el.querySelector('.badge');
+      b.textContent = ready ? 'answering' : c.host ? 'loading' : 'forming';
+      if (!ready) b.classList.add('wait');
+      el.querySelector('.bar i').style.width = pct + '%';
+      el.querySelector('.m1').textContent = gb(c.mem_mb) + ' of ' + gb(c.need_mb) + ' the model needs (' + pct + '%)';
+      el.querySelector('.m2').textContent = c.devices + ' device' + (c.devices === 1 ? '' : 's') + ' · ' + c.visitors + ' asking · '
+        + (c.host ? c.host.inFlight + ' answering now · ' : '') + fmt(c.words_served) + ' words written recently';
+      return el;
+    }));
+    if (!crews.length) box.textContent = 'No crews right now. Open the site and press Contribute to start one.';
+    $('err').textContent = '';
+  } catch (e) { $('err').textContent = 'Could not load the network: ' + e.message; }
+}
+tick();
+setInterval(tick, 5000);
+</script></body></html>
+"""
+
 def shader_js(code: str) -> str:
     from mesh.webbk import ENGINE_JS, SHADER
 
@@ -110,7 +210,7 @@ def shader_js(code: str) -> str:
 def main() -> None:
     from mesh.webbk import ENGINE_JS, SHADER
 
-    h = hashlib.sha1((SHADER + ENGINE_JS + PAGE + INVITE).encode())
+    h = hashlib.sha1((SHADER + ENGINE_JS + PAGE + INVITE + NETWORK).encode())
     for m in MODULES:
         h.update((STATIC / m).read_bytes())
     code = h.hexdigest()[:12]
@@ -119,6 +219,7 @@ def main() -> None:
     (OUT / "static").mkdir(parents=True)
     (OUT / "index.html").write_text(PAGE.replace("%%CODE%%", code))
     (OUT / "invite.html").write_text(INVITE)
+    (OUT / "network.html").write_text(NETWORK)
     (OUT / "shader.js").write_text(shader_js(code))
     for m in MODULES:
         shutil.copy(STATIC / m, OUT / "static" / m)

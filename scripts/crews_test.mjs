@@ -51,6 +51,22 @@ try {
   console.log('     ', JSON.stringify(list.map((x) => [x.crew, x.devices, x.visitors, x.mem_mb, x.host && x.host.ready])));
   check(list.length === 2 && list.every((x) => x.devices === 2 && x.mem_mb === 1400), 'the directory sees both crews, 1400 MB each');
   clearInterval(beat);
+  // contribution credit (11-27): the host counts each device's words; only the host is believed
+  a.m.status({ ready: true, inFlight: 0, work: { devone1: { words: 10, layer_words: 120 }, devtwo2: { words: 10, layer_words: 80 } }, served: 10 });
+  b.m.status({ ready: true, inFlight: 0, work: { devtwo2: { words: 9999, layer_words: 9999 } }, served: 9999 });   // not the host: ignored
+  await sleep(1500);
+  const st = async (dev) => (await fetch(`${BASE}/stats?${TOK}&dev=${dev}`)).json();
+  const s1 = await st('devone1'), s2 = await st('devtwo2'), s3 = await st('devthree');
+  console.log('     ', JSON.stringify([s1, s2, s3].map((x) => [x.dev, x.words, x.layer_words, x.network_words])));
+  check(s1.words === 10 && s1.layer_words === 120 && s2.words === 10 && s2.layer_words === 80, 'the host credits each device for the words it helped write');
+  check(s2.words < 9999 && s3.words === 0 && s1.network_words === 10, "a device that isn't the host can't credit itself");
+  list = await crews();
+  check(list.find((x) => x.crew === a.crew).words_served === 10, 'the network view sees words written per crew');
+  // one directory per model: another model's directory knows none of these crews
+  const other = await (await fetch(`${BASE}/crews?${TOK}&model=other-model`)).json();
+  check(Array.isArray(other.crews) && other.crews.length === 0, 'another model has its own directory (empty)');
+  const net = await fetch(`${BASE}/network?${TOK}`);
+  check(net.ok && (await net.text()).includes('The network'), 'the network page is served');
   // a device leaves each crew: both short (700 < 1000) -> after SHORT_MS one merges into the other
   b.m.close(); d.m.close();
   for (let i = 0; i < 60 && !a.moves.length && !c.moves.length; i++) await sleep(250);

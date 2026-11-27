@@ -3,7 +3,7 @@
 **Mission:** give anyone access to frontier-class AI through a self-organizing network of
 consumer devices, without dependence on centralized data centers.
 
-This is the whole product, not a list to finish before publishing. Status as of 2026-11-27:
+This is the whole product, not a list to finish before publishing. Status as of 2026-11-27 (evening):
 ✅ working on real devices · 🟡 partly there (what's missing is noted) · ⬜ not started.
 
 ## 1. Core infrastructure
@@ -23,7 +23,7 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - 🟡 MoE ✅ (Qwen3-30B-A3B); dense models need their own recipes
 
 **Model diversity**
-- 🟡 Model registry: crews and the directory are keyed by model; only one model is served today
+- 🟡 Model registry: one directory per model (11-27); crew names and the files origin still assume one model per site
 - ⬜ Run different models at once
 - ⬜ Deploy models by demand
 - ⬜ Users choose their model
@@ -37,9 +37,9 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - ✅ Downloaded weights reused (saved on the device, checked, shared between devices)
 
 **Network capacity**
-- 🟡 Scale to 100,000+ devices: one directory object; sharding it by model/region not built
+- 🟡 Scale to 100,000+ devices: one directory per model (11-27); splitting by region not built
 - 🟡 Thousands of crews and users: the design allows it; tested with a handful
-- 🟡 Redistribute hardware by demand: merges only; no move from idle crews to busy ones yet
+- 🟡 Redistribute hardware by demand: merges, and visitors go to the least busy crew; moving devices between models waits for a second model
 - ⬜ Decentralized scheduling at scale
 
 ## 3. Performance
@@ -54,14 +54,14 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - 🟡 Optimize time to the user's goal (Scout answers small questions, crew jobs for big ones)
 
 ## 4. Contribution and fairness
-- 🟡 Verified useful computation: math spot checks; no proof every contribution is real
+- 🟡 Verified useful computation: math spot checks; credit counted by the host that ran the chain, never by the device (11-27)
 - ✅ Devices pooled by capability (memory test, speed, crews)
-- 🟡 Contributors first: contributors go first in line at their crew's host (11-27); no faster-crew access yet
+- 🟡 Contributors first: contributors go first in line at their crew's host (11-27); credit is now counted, but doesn't buy faster crews yet
 - ⬜ Proportionate performance for slower contributors
 - ⬜ Combine one person's devices into one contribution
 - ✅ Weaker devices get other useful work (seeding files, checking math)
 - ✅ Hardware with no net benefit carries nothing
-- ⬜ Prevent contribution spoofing
+- 🟡 Prevent contribution spoofing: devices can't credit themselves (only the lease holder's count is accepted); a dishonest host could still inflate counts
 - ✅ No one user monopolizes a crew (one running + one waiting each)
 - ✅ Frontier access regardless of hardware (visitors can ask)
 
@@ -90,9 +90,9 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - 🟡 Productive during long jobs (place in line shown; jobs board on the Python host)
 - 🟡 Beautiful answers (Markdown, tables, code); charts not yet
 - 🟡 Job progress shown
-- ⬜ Live network visualization (the directory's `/crews` has the data)
-- ⬜ Notifications when jobs finish
-- ⬜ Contribution and performance statistics
+- ✅ Live network visualization: `/network` page (crews, memory vs need, who's answering, words written) (11-27)
+- ✅ Notifications when an answer finishes in a background tab (11-27; iPhones only for installed web apps)
+- ✅ Contribution statistics: "this device has helped write N words" on the page, stored by the directory (11-27)
 - 🟡 Scout personality and branding (fox art, name)
 
 ## 8. Security and privacy
@@ -101,8 +101,8 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - 🟡 Detect malicious participants (math-check bans)
 - ✅ Sandboxed worker execution (browser sandbox)
 - ✅ Model weight integrity (SHA-256 per layer)
-- ⬜ Protect contributor identities and locations (WebRTC exposes IP addresses to peers)
-- 🟡 Contributor control over resources (close the tab; no limits slider)
+- 🟡 Protect contributor identities and locations: the page says plainly that linked devices see your internet address (11-27); hiding it needs a relay (TURN) server
+- ✅ Contributor control: lend all, half or a quarter of the device; close the tab to stop (11-27)
 
 ## 9. Open source and adoption
 - ✅ Clear mission and README
@@ -113,7 +113,7 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - ⬜ License (owner's decision)
 - ✅ Transparent limitations (this file)
 - ✅ Public roadmap (this file)
-- 🟡 Easy onboarding for developers (tests run locally; no contributing guide)
+- ✅ Easy onboarding for developers: [CONTRIBUTING.md](../CONTRIBUTING.md), every test runs on one computer (11-27)
 
 ## Decisions to settle before outside developers join
 1. **Scaling:** crews + directory (built 11-27). Next: one directory per model/region, and moving devices from idle crews to busy ones.

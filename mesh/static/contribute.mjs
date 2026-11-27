@@ -25,6 +25,12 @@ import { linkPair } from './pagehost.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// how much of this device its owner lends (11-27, checklist "contributor control"): 1, 0.5, 0.25
+export function lendShare() {
+  try { const s = +localStorage.getItem('ndc_share'); if (s > 0 && s <= 1) return s; } catch (e) {}
+  return 1;
+}
+
 export async function browserMeasure() {
   const nav = globalThis.navigator || {};
   const ua = nav.userAgent || '';
@@ -122,7 +128,16 @@ export class Contributor {
     // the host tells its meeting point whether its crew answers and how busy it is: the
     // directory sends visitors to the least busy ready crew (11-27, crews)
     this.statusTimer = setInterval(() => {
-      if (this.role === 'host' && this.fleet && this.meet) this.meet.status({ ready: !!this.fleet.coordinator, inFlight: this.fleet.inFlight });
+      if (this.role !== 'host' || !this.fleet || !this.meet) return;
+      // with the work each device did since the last status (contribution credit, 11-27)
+      const { work, served } = this.fleet.takeWork();
+      const byDev = {};
+      for (const [name, w] of Object.entries(work)) {
+        const dev = name === '@host' || name.endsWith(' (host)') ? this.dev : name;
+        const t = byDev[dev] || (byDev[dev] = { words: 0, layer_words: 0 });
+        t.words = Math.max(t.words, w.words); t.layer_words += w.layer_words;
+      }
+      this.meet.status({ ready: !!this.fleet.coordinator, inFlight: this.fleet.inFlight, work: byDev, served });
     }, 5000);
     // the score grows while the page stays online (a just-joined device ramps over 15 min);
     // a host that stepped down is at 0 at the meeting point until it says its score again
@@ -132,7 +147,16 @@ export class Contributor {
 
   // -- crews (11-27, checklist "Scaling") ---------------------------------------------
   // memory this device offers a crew (its tested memory; no graphics chip = none)
-  memOffer() { return this.contributing && this.facts && this.facts.webgpu ? Math.round(this.facts.memoryMb || 0) : 0; }
+  // 11-27: times the share of it the owner chose to lend (all, half, a quarter)
+  memOffer() { return this.contributing && this.facts && this.facts.webgpu ? Math.round((this.facts.memoryMb || 0) * lendShare()) : 0; }
+
+  // what this device has done for the network (counted by the hosts it served)
+  async stats() {
+    if (!this.crewUrl) return null;
+    const u = this.crewUrl.replace(/\/crew(\?|$)/, '/stats$1');
+    const r = await fetch(`${u}${u.includes('?') ? '&' : '?'}dev=${encodeURIComponent(this.dev)}`, { cache: 'no-store' });
+    return r.ok ? r.json() : null;
+  }
 
   // the directory picks the crew: a contributing device joins the crew still forming, a
   // visitor's questions go to the least busy ready crew. No directory (older Worker, a
