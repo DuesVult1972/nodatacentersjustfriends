@@ -245,6 +245,7 @@ def main() -> None:
     for m in MODULES:
         shutil.copy(STATIC / m, OUT / "static" / m)
     shutil.copytree(STATIC / "fox", OUT / "static" / "fox")
+    shutil.copytree(STATIC / "install", OUT / "install")    # 11-27: the model downloader for Windows (no Python)
     # 11-26: recipes for building layers from Hugging Face's copy (mesh/hubrecipe.py)
     from mesh import hubrecipe
     for name in hubrecipe.HUB_REPOS:
