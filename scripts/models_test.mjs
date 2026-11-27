@@ -9,8 +9,8 @@ import { readFileSync, writeFileSync, unlinkSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 
-const [O6, R6, O17, R17] = process.argv.slice(2);
-const refs = { default: JSON.parse(readFileSync(R6, 'utf8')).answers, 'Qwen3-1.7B': JSON.parse(readFileSync(R17, 'utf8')).answers };
+const [O6, R6, O17, R17, KEY = 'Qwen3-1.7B'] = process.argv.slice(2);   // KEY: the second model's name (a 2nd copy of the 0.6B when disk is short)
+const refs = { default: JSON.parse(readFileSync(R6, 'utf8')).answers, [KEY]: JSON.parse(readFileSync(R17, 'utf8')).answers };
 const ROOT = new URL('..', import.meta.url).pathname;
 const require = createRequire(ROOT + 'scripts/package.json');
 const { RTCPeerConnection } = await import(require.resolve('node-datachannel/polyfill'));
@@ -34,7 +34,7 @@ globalThis.localStorage = { getItem: (k) => (PER_BROWSER.has(k) ? null : k in st
   setItem: (k, v) => { if (!PER_BROWSER.has(k)) store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
 try { Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'node-sim', maxTouchPoints: 0 }, configurable: true }); } catch (e) {}
 
-const MODELS = JSON.stringify({ 'Qwen3-1.7B': { origin: O17, label: 'Qwen3 1.7B' } });
+const MODELS = JSON.stringify({ [KEY]: { origin: O17, label: KEY } });
 const meet = spawn('npx', ['wrangler', 'dev', '--local', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-mt-${PORT}`,
   '--var', 'GATHER_MS:500', '--var', 'TICK_MS:250', '--var', 'TTL_MS:15000', '--var', 'HOLD_MS:600000', '--var', 'REPORT_MS:500',
   '--var', `FILES_ORIGIN:${O6}`, '--var', `FILES_TOKEN:${TOKEN}`, '--var', `MODELS:${MODELS}`, '--var', 'MODEL_LABEL:Qwen3 0.6B'],
@@ -70,8 +70,8 @@ try {
       makeLocal: (a, b) => page.createCpuEngine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }) });
   };
   const m6 = await (await fetch('/host/model')).json();
-  const m17 = await (await fetch('/host/model?model=Qwen3-1.7B')).json();
-  check(m6.model_id === 'Qwen3-0.6B' && m17.model_id === 'Qwen3-1.7B', `each model's files come from its own origin (${m6.model_id}, ${m17.model_id})`);
+  const m17 = await (await fetch('/host/model?model=' + KEY)).json();
+  check(m6.model_id === 'Qwen3-0.6B' && m17.model_id === KEY, `each model's files come from its own origin (${m6.model_id}, ${m17.model_id})`);
   const budgetsFor = (m) => { const mb = Math.floor(12 * m.layer_bytes / 1e6) + 1; return Object.fromEntries(['desktop', 'desktop-cpu', 'desktop-webgl', 'ios', 'ios-cpu', 'ios-webgl'].map((k) => [k, mb])); };
   const FACTS = { laptop: { webgpu: true, memoryMb: 8192, msPerLayer: 20, plugged: true }, phone: { webgpu: false, mobile: true } };
   const events = [];
@@ -86,9 +86,9 @@ try {
   const measured = (n) => events.filter((e) => e.event === 'device_measured').length >= n;
   await join('laptop6', 'laptop', 'default'); await sleep(1200);
   await join('phone6', 'phone', 'default'); for (let i = 0; i < 400 && !measured(1); i++) await sleep(250);
-  await join('laptop17', 'laptop', 'Qwen3-1.7B'); await sleep(1200);
-  await join('phone17', 'phone', 'Qwen3-1.7B'); for (let i = 0; i < 400 && !measured(2); i++) await sleep(250);
-  check(people.laptop6.crew !== people.laptop17.crew && people.laptop17.crew.startsWith('m_qwen3_1_7b'), `two crews, one per model (${people.laptop6.crew || 'net'} / ${people.laptop17.crew})`);
+  await join('laptop17', 'laptop', KEY); await sleep(1200);
+  await join('phone17', 'phone', KEY); for (let i = 0; i < 400 && !measured(2); i++) await sleep(250);
+  check(people.laptop6.crew !== people.laptop17.crew && people.laptop17.crew.startsWith('m_'), `two crews, one per model (${people.laptop6.crew || 'net'} / ${people.laptop17.crew})`);
   const readyHost = async (model) => {
     for (let i = 0; i < 720; i++) {
       const h = Object.values(people).find((c) => c.model === model && c.role === 'host' && c.fleet && c.fleet.status === 'ready');
@@ -97,11 +97,11 @@ try {
     }
     return null;
   };
-  const h6 = await readyHost('default'), h17 = await readyHost('Qwen3-1.7B');
+  const h6 = await readyHost('default'), h17 = await readyHost(KEY);
   check(h6 && h17 && h6 !== h17, `each crew has its own host and is ready (${h6 && h6.dev}, ${h17 && h17.dev})`);
   await join('visitor6', 'laptop', 'default', false);
-  await join('visitor17', 'laptop', 'Qwen3-1.7B', false);
-  for (const [who, model] of [['visitor6', 'default'], ['visitor17', 'Qwen3-1.7B']]) {
+  await join('visitor17', 'laptop', KEY, false);
+  for (const [who, model] of [['visitor6', 'default'], ['visitor17', KEY]]) {
     let bad = 0;
     for (const [prompt, want] of Object.entries(refs[model]).slice(0, 2)) {
       const got = (await people[who].chat([{ role: 'user', content: prompt }], { maxTokens: 24 })).trim();
@@ -114,7 +114,7 @@ try {
   console.log('     ', JSON.stringify(list));
   check(list.length === 2 && list.every((m) => m.ready === 1 && m.devices === 2), '/models: both models running, two devices each');
   const c6 = (await (await fetch('/crews')).json()).crews, c17 = (await (await fetch('/crews?model=Qwen3-1.7B')).json()).crews;
-  check(c6.length === 1 && c17.length === 1 && c6[0].need_mb < c17[0].need_mb, `each model's directory sizes crews to its own model (${c6[0] && c6[0].need_mb} MB vs ${c17[0] && c17[0].need_mb} MB)`);
+  check(c6.length === 1 && c17.length === 1 && c6[0].need_mb <= c17[0].need_mb, `each model's directory sizes crews to its own model (${c6[0] && c6[0].need_mb} MB vs ${c17[0] && c17[0].need_mb} MB)`);
 } catch (e) { console.log('FAIL ' + (e.stack || e.message)); fails++; }
 for (const c of Object.values(people)) { try { c.stop(); } catch (e) {} }
 kill();
