@@ -243,13 +243,26 @@ export class Contributor {
   }
 
   // -- the lease moved ---------------------------------------------------------------
-  _onHost({ dev, me, epoch, why }) {
+  _onHost({ dev, me, epoch, why, force = false }) {
     // the same host again under a new epoch (its lease lapsed and came straight back):
     // nothing changes for anyone - no relinking, no re-planning
     if (dev && dev === this.hostDev && ((me && this.role === 'host') || (!me && this.role === 'device'))) {
       this.log({ event: 'contribute_same_host', host: dev, epoch, why });
       return;
     }
+    // 11-27: "no host" right after the meeting point comes back (the lease ran out while it
+    // was gone): the host keeps its crew for a while and claims the lease again; only if
+    // someone else gets it, or nobody does in 30 s, does the crew stop
+    if (!dev && !force && this.role === 'host' && this.fleet) {
+      this.log({ event: 'contribute_host_grace', epoch, why });
+      clearTimeout(this.graceTimer);
+      const g0 = this.gen;
+      this.graceTimer = setTimeout(() => {
+        if (this.gen === g0 && this.role === 'host' && this.meet && this.meet.host !== this.dev) this._onHost({ dev: this.meet.host || null, me: false, epoch, why: 'grace over' , force: true });
+      }, 30000);
+      return;
+    }
+    clearTimeout(this.graceTimer);
     this.hostDev = dev;
     const g = ++this.gen;
     this.log({ event: 'contribute_host', host: dev, me, epoch, why });
@@ -562,7 +575,7 @@ export class Contributor {
 
   stop() {
     this.stopped = true; this.gen++;
-    clearInterval(this.rescore); clearInterval(this.refacts); clearInterval(this.statusTimer);
+    clearInterval(this.rescore); clearInterval(this.refacts); clearInterval(this.statusTimer); clearTimeout(this.graceTimer);
     this._dropLink(); this._stopHosting();
     if (this.meet) this.meet.close();
   }

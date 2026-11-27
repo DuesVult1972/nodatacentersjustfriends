@@ -78,7 +78,7 @@ try {
     const c = new Contributor({ meetUrl: MEET, crewUrl: CREW, dev: name, name, page, hostKit, contribute, measure: async () => FACTS[kind],
       rescoreMs: 1000, relinkMs: 500,
       fleetOpts: { budgets, hostMax: 4, workers: 2, settleMs: 800, spikeMaxMb: 400, upgrade: { gain: 0.15, holdMs: 1e9, everyMs: 1e9 } },
-      log: (e) => { e.who = name; e.t = Date.now(); events.push(e); } });
+      log: (e) => { e.who = name; e.t = Date.now(); events.push(e); if (process.env.DEBUG && /chain|plan|ready|restart|lost|host|error|fail/.test(e.event)) console.log(`  [${name}] ${JSON.stringify(e).slice(0, 220)}`); } });
     people[name] = c; return c.start();
   };
   const measured = (n) => events.filter((e) => e.event === 'device_measured').length >= n;
