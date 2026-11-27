@@ -44,6 +44,7 @@ for (let i = 0; ; i++) {
   await sleep(500);
 }
 const MEET = `ws://127.0.0.1:${PORT}/meet?token=nodatacentersjustfriends`;
+const CREW = `http://127.0.0.1:${PORT}/crew?token=nodatacentersjustfriends`;   // 11-27: through the directory
 
 let exitCode = 1;
 const people = {};
@@ -69,7 +70,7 @@ try {
     'phone-a': { webgpu: false, mobile: true }, 'phone-b': { webgpu: false, mobile: true },
   };
   function join(name) {
-    const c = new Contributor({ meetUrl: MEET, dev: name, name, page, hostKit, measure: async () => FACTS[name],
+    const c = new Contributor({ meetUrl: MEET, crewUrl: CREW, dev: name, name, page, hostKit, measure: async () => FACTS[name],
       rescoreMs: 1000, relinkMs: 500,
       fleetOpts: { budgets, hostMax: 4, workers: 2, settleMs: 800, spikeMaxMb: 400, upgrade: { gain: 0.15, holdMs: 1e9, everyMs: 1e9 } },
       log: (e) => { e.who = name; e.t = Date.now(); events.push(e); if (SHOW.includes(e.event)) console.log(`  [${name}] ${JSON.stringify(e).slice(0, 200)}`); } });
@@ -120,7 +121,7 @@ try {
   await join('phone-a'); for (let i = 0; i < 400 && !measured(1); i++) await sleep(250);
   await join('phone-b'); for (let i = 0; i < 400 && !measured(2); i++) await sleep(250);
   fails += await ask(`1. laptop + 2 phones (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
-  people.visitor = new Contributor({ meetUrl: MEET, dev: 'visitor', name: 'visitor', page, hostKit, contribute: false,
+  people.visitor = new Contributor({ meetUrl: MEET, crewUrl: CREW, dev: 'visitor', name: 'visitor', page, hostKit, contribute: false,
     measure: async () => ({ webgpu: true, memoryMb: 32768, msPerLayer: 2, uploadMbps: 50 }),   // strong, but only chatting
     log: (e) => { e.who = 'visitor'; e.t = Date.now(); events.push(e); } });
   await people.visitor.start();

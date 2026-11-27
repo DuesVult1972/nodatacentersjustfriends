@@ -12,9 +12,17 @@ run_worker_first = true         # the invite gate sees every request
 name = "MEET"
 class_name = "Meet"
 
+[[durable_objects.bindings]]
+name = "DIR"
+class_name = "Directory"        # 11-27: which crew each device joins, where questions go
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Meet"]   # SQLite-backed: the kind the free plan allows
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Directory"]
 
 [vars]
 CODE_VERSION = "f82c3bf318d9"               # set by scripts/export_page.py

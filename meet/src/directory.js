@@ -1,0 +1,188 @@
+// The directory (11-27, checklist "Scaling": many crews per model, users spread across them).
+// One small Durable Object that knows every crew and decides:
+//   - which crew a contributing device joins: the crew still forming (not yet enough memory
+//     to hold the model with headroom); when every crew is full, a new crew starts
+//   - which crew a visitor's questions go to: the ready crew with the least load
+//   - merges: a crew that can't hold its model for a while gives its devices to another
+// Each crew is its own meeting point (a Meet object named after the crew), unchanged: one
+// host lease, its devices, its chat. The first crew is "net" (pages from before crews).
+//
+// It never sees prompts or answers. Crews report every few seconds: their devices (id, role,
+// tested memory), whether the host's crew is ready, and how busy it is.
+//
+//   GET  /crew?dev&role=device|visitor&mem=<MB>&prev=<crew>&model=   -> {crew, model, why}
+//   POST /report {crew, model, devices:[{dev, role, mem}], host:{dev, ready, inFlight}|null}
+//        -> {moves:[{dev, crew}]}
+//   GET  /crews  -> the whole picture (for the network view and tests)
+
+const DIR_DEFAULTS = {
+  FILL: 1.25,                // a crew is full at the model's memory x this (headroom for drops)
+  STALE_MS: 45000,           // a crew that stopped reporting is gone
+  PENDING_MS: 60000,         // a device sent to a crew counts there until the crew reports it
+  SHORT_MS: 600000,          // a crew short of memory this long is merged into another
+  MODEL_TTL_MS: 3600000,     // how long the model description is kept before asking again
+};
+
+export class Directory {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.cfg = Object.fromEntries(Object.entries(DIR_DEFAULTS).map(([k, v]) => [k, Number(env[k] ?? v)]));
+    this.crews = new Map();        // crew -> {crew, model, devices, host, at, shortSince}
+    this.pending = new Map();      // dev -> {crew, mem, at}
+    this.moves = new Map();        // crew -> [{dev, crew}]
+    this.models = new Map();       // model id -> {need_mb, at}
+    this.seq = 1;
+    this.ready = ctx.blockConcurrencyWhile(async () => { this.seq = (await ctx.storage.get('seq')) || 1; });
+  }
+
+  async fetch(req) {
+    await this.ready;
+    const url = new URL(req.url);
+    const now = Date.now();
+    this.prune(now);
+    if (url.pathname === '/report' && req.method === 'POST') {
+      const r = await req.json().catch(() => null);
+      if (!r || !/^net(-\d{1,6})?$/.test(r.crew || '')) return Response.json({ error: 'bad report' }, { status: 400 });
+      const old = this.crews.get(r.crew) || {};
+      const devices = (Array.isArray(r.devices) ? r.devices : []).slice(0, 2000)
+        .map((d) => ({ dev: String(d.dev || '').slice(0, 40), role: d.role === 'device' ? 'device' : 'visitor', mem: Math.max(0, Math.min(1e6, +d.mem || 0)) }));
+      const c = { crew: r.crew, model: String(r.model || 'default').slice(0, 80), devices, at: now,
+                  host: r.host && typeof r.host === 'object' ? { dev: String(r.host.dev || ''), ready: !!r.host.ready, inFlight: +r.host.inFlight || 0 } : null,
+                  shortSince: old.shortSince || 0 };
+      for (const d of devices) { const p = this.pending.get(d.dev); if (p && p.crew === r.crew) this.pending.delete(d.dev); }
+      this.crews.set(r.crew, c);
+      const need = await this.needMb(c.model);
+      const short = this.memOf(c) < need;
+      c.shortSince = short ? (c.shortSince || now) : 0;
+      this.consolidate(c.model, need, now);
+      const moves = this.moves.get(r.crew) || [];
+      this.moves.delete(r.crew);
+      return Response.json({ moves });
+    }
+    if (url.pathname === '/crew') {
+      const dev = (url.searchParams.get('dev') || '').slice(0, 40);
+      if (!/^[A-Za-z0-9_-]{4,40}$/.test(dev)) return Response.json({ error: 'bad device id' }, { status: 400 });
+      const role = url.searchParams.get('role') === 'device' ? 'device' : 'visitor';
+      const mem = Math.max(0, Math.min(1e6, +url.searchParams.get('mem') || 0));
+      const prev = url.searchParams.get('prev') || '';
+      const model = (url.searchParams.get('model') || 'default').slice(0, 80);
+      const out = role === 'device' ? await this.placeDevice(dev, mem, prev, model, now) : this.placeVisitor(dev, prev, model);
+      return Response.json(out);
+    }
+    if (url.pathname === '/crews') {
+      const list = [];
+      for (const c of this.crews.values()) {
+        list.push({ crew: c.crew, model: c.model, devices: c.devices.filter((d) => d.role === 'device').length,
+                    visitors: c.devices.filter((d) => d.role === 'visitor').length, mem_mb: this.memOf(c),
+                    need_mb: await this.needMb(c.model), host: c.host, short_since: c.shortSince || null });
+      }
+      list.sort((a, b) => crewNo(a.crew) - crewNo(b.crew));
+      return Response.json({ crews: list });
+    }
+    return new Response('not found', { status: 404 });
+  }
+
+  prune(now) {
+    for (const [k, c] of this.crews) if (now - c.at > this.cfg.STALE_MS) this.crews.delete(k);
+    for (const [k, p] of this.pending) if (now - p.at > this.cfg.PENDING_MS) this.pending.delete(k);
+  }
+
+  // memory a crew has (devices it reported + devices sent its way that haven't arrived yet)
+  memOf(c) {
+    let m = 0;
+    const seen = new Set();
+    for (const d of c.devices) if (d.role === 'device') { m += d.mem; seen.add(d.dev); }
+    for (const [dev, p] of this.pending) if (p.crew === c.crew && !seen.has(dev)) m += p.mem;
+    return m;
+  }
+
+  // the model's memory need: from the files origin's model description (layers x layer size)
+  async needMb(model) {
+    if (this.env.NEED_MB) return Number(this.env.NEED_MB);
+    const k = model || 'default';
+    const got = this.models.get(k);
+    if (got && Date.now() - got.at < this.cfg.MODEL_TTL_MS) return got.need_mb;
+    let need = got ? got.need_mb : 16000;
+    try {
+      if (this.env.FILES_ORIGIN) {
+        const r = await fetch(new URL('/host/model', this.env.FILES_ORIGIN), { headers: this.env.FILES_TOKEN ? { 'X-NDC-Token': this.env.FILES_TOKEN } : {} });
+        const m = await r.json();
+        if (m.layers > 0 && m.layer_bytes > 0) need = Math.ceil(m.layers * m.layer_bytes / 1e6);
+      }
+    } catch (e) {}
+    this.models.set(k, { need_mb: need, at: Date.now() });
+    return need;
+  }
+
+  // crews of a model, including ones just started that haven't reported yet (devices sent
+  // there are pending: without them every device in a burst lands in the first crew)
+  crewsOf(model) {
+    const list = [...this.crews.values()].filter((c) => c.model === model || model === 'default' || c.model === 'default');
+    for (const p of this.pending.values()) {
+      if (!list.some((c) => c.crew === p.crew)) list.push({ crew: p.crew, model, devices: [], host: null, at: p.at, shortSince: 0, forming: true });
+    }
+    return list;
+  }
+
+  async placeDevice(dev, mem, prev, model, now) {
+    const need = await this.needMb(model);
+    const full = need * this.cfg.FILL;
+    const crews = this.crewsOf(model);
+    // sent somewhere a moment ago (a merge, a burst of joins): that decision stands
+    const sent = this.pending.get(dev);
+    if (sent) return { crew: sent.crew, model, why: 'already sent to this crew' };
+    const here = crews.find((c) => c.devices.some((d) => d.dev === dev));
+    // stays where it is (or was): its crew knows it, its layers may be loaded there
+    if (here) return { crew: here.crew, model, why: 'already in this crew' };
+    const back = crews.find((c) => c.crew === prev);
+    if (back && this.memOf(back) < full * 1.5) return this.send(dev, mem, back, model, now, 'back to its crew');
+    if (!crews.length) return this.send(dev, mem, { crew: prev && /^net(-\d+)?$/.test(prev) ? prev : 'net' }, model, now, 'first crew');
+    // the forming crew closest to running first (fewest devices short of the model)
+    const forming = crews.filter((c) => this.memOf(c) < full).sort((a, b) => this.memOf(b) - this.memOf(a));
+    if (forming.length) return this.send(dev, mem, forming[0], model, now, 'joins the crew that is forming');
+    // every crew is full: start another (one more copy of the model)
+    let id;
+    do { this.seq += 1; id = `net-${this.seq}`; } while (this.crews.has(id));
+    await this.ctx.storage.put('seq', this.seq);
+    return this.send(dev, mem, { crew: id }, model, now, 'every crew is full: a new crew starts');
+  }
+
+  send(dev, mem, c, model, now, why) {
+    this.pending.set(dev, { crew: c.crew, mem, at: now });
+    return { crew: c.crew, model, why };
+  }
+
+  placeVisitor(dev, prev, model) {
+    const crews = this.crewsOf(model);
+    const here = crews.find((c) => c.devices.some((d) => d.dev === dev));
+    const load = (c) => (c.host ? c.host.inFlight : 0) + c.devices.filter((d) => d.role === 'visitor').length;
+    const ready = crews.filter((c) => c.host && c.host.ready).sort((a, b) => load(a) - load(b));
+    if (here && here.host && here.host.ready && (!ready.length || load(here) <= load(ready[0]) + 2)) return { crew: here.crew, model, why: 'already here' };
+    if (ready.length) return { crew: ready[0].crew, model, why: 'least busy ready crew' };
+    if (crews.length) return { crew: crews.sort((a, b) => this.memOf(b) - this.memOf(a))[0].crew, model, why: 'no crew ready yet: the closest' };
+    return { crew: 'net', model, why: 'first crew' };
+  }
+
+  // a crew short of memory for SHORT_MS hands its devices to the crew closest to running
+  // (two half crews become one working crew); the receiving crew is never the short one
+  consolidate(model, need, now) {
+    const crews = this.crewsOf(model);
+    if (crews.length < 2) return;
+    for (const c of crews) {
+      if (c.forming || !c.shortSince || now - c.shortSince < this.cfg.SHORT_MS || this.moves.has(c.crew)) continue;
+      const others = crews.filter((o) => o !== c && !this.moves.has(o.crew));
+      if (!others.length) continue;
+      // into the biggest other crew (a ready one if any): the merge must not shrink a working one
+      const to = others.sort((a, b) => this.memOf(b) - this.memOf(a))[0];
+      if (this.memOf(to) < this.memOf(c)) continue;     // the bigger side receives
+      const moves = c.devices.filter((d) => d.role === 'device').map((d) => ({ dev: d.dev, crew: to.crew }));
+      if (!moves.length) continue;
+      this.moves.set(c.crew, moves);
+      for (const m of moves) this.pending.set(m.dev, { crew: to.crew, mem: (c.devices.find((d) => d.dev === m.dev) || {}).mem || 0, at: now });
+      c.shortSince = 0;
+    }
+  }
+}
+
+const crewNo = (id) => (id === 'net' ? 1 : +id.split('-')[1] || 0);

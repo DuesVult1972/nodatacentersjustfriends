@@ -12,9 +12,14 @@
 //                   rtc{to,...} · records_get · records_put{epoch,data}
 //   meet -> device  welcome{dev,host,code,peers?} · host{dev,epoch} · renewed{epoch,ttl_ms}
 //                   not_host{epoch} · handover{to} · rtc{from,...} · records{data}
-//                   peer{dev,caps,code,state} (to the host only) · reload{why}
+//                   peer{dev,caps,code,state} (to the host only) · reload{why} · move{crew}
+//   (11-27 crews) device -> meet  status{ready,inFlight} (host) · role{role,mem}
+//   connect: /meet?crew=<id>&dev&code&name&role&mem  (directory picks the crew: GET /crew)
 // Binary frames are relayed: [u8 n][n bytes target dev][payload] -> target gets
 //   [u8 n][n bytes sender dev][payload].
+
+import { Directory } from './directory.js';
+export { Directory };
 
 // timings (env overrides them for the simulator/tests)
 const DEFAULTS = {
@@ -24,7 +29,12 @@ const DEFAULTS = {
   HOLD_MS: 180000,             // ...for 3 minutes before the lease moves (no flapping)
   DRAIN_MS: 120000,            // a host asked to hand over gets this long to release
   TICK_MS: 2000,
+  REPORT_MS: 5000,             // how often a crew tells the directory who is in it
 };
+
+// 11-27 (crews): pages from the Python site (/p) ask the directory from another origin
+const CORS_OK = /^https:\/\/(www\.)?nodatacentersjustfriends\.com$|^https:\/\/[a-z0-9-]+\.workers\.dev$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+const CREW_ID = /^net(-\d{1,6})?$/;
 
 // the page's own code files are plain client code (no secrets, no compute) and load without
 // the invite: some iPhones' Safari does not send the cookie on module imports (11-22)
@@ -80,8 +90,18 @@ export default {
     }
     if (path === '/meet') {
       if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
-      const id = env.MEET.idFromName('net');
-      return env.MEET.get(id).fetch(req);
+      // each crew is its own meeting point; no crew named = the first crew (older pages)
+      const crew = url.searchParams.get('crew') || 'net';
+      if (!CREW_ID.test(crew)) return new Response('bad crew', { status: 400 });
+      return env.MEET.get(env.MEET.idFromName(crew)).fetch(req);
+    }
+    if ((path === '/crew' || path === '/crews') && req.method === 'GET' && env.DIR) {
+      const res = await env.DIR.get(env.DIR.idFromName('directory')).fetch(new Request(new URL(path + url.search, 'https://dir'), req));
+      const r = new Response(res.body, res);
+      const o = req.headers.get('Origin') || '';
+      if (CORS_OK.test(o)) r.headers.set('Access-Control-Allow-Origin', o);
+      r.headers.set('Cache-Control', 'no-store');
+      return r;
     }
     const passed = await passThrough(req, env, url);
     if (passed) return passed;
@@ -107,7 +127,10 @@ export class Meet {
       this.epoch = (await ctx.storage.get('epoch')) || 0;
       this.firstCandidateAt = (await ctx.storage.get('firstCandidateAt')) || 0;
       this.challenger = (await ctx.storage.get('challenger')) || null;
+      this.crew = (await ctx.storage.get('crew')) || 'net';
     });
+    this.hostStatus = null;     // {ready, inFlight} from the host page (for the directory)
+    this.reportedAt = 0;
   }
 
   // -- connections -----------------------------------------------------------
@@ -118,6 +141,10 @@ export class Meet {
     if (!/^[A-Za-z0-9_-]{4,40}$/.test(dev)) return new Response('bad device id', { status: 400 });
     const code = (url.searchParams.get('code') || '').slice(0, 40);
     const ownerKey = url.searchParams.get('owner') || '';
+    const crew = url.searchParams.get('crew') || 'net';
+    if (CREW_ID.test(crew) && crew !== this.crew) { this.crew = crew; await this.ctx.storage.put('crew', crew); }
+    const role = url.searchParams.get('role') === 'device' ? 'device' : url.searchParams.get('role') === 'visitor' ? 'visitor' : '';
+    const mem = Math.max(0, Math.min(1e6, +url.searchParams.get('mem') || 0));
     const owner = !!ownerKey && !!this.env.OWNER_KEY && same(ownerKey, this.env.OWNER_KEY);
     for (const old of this.ctx.getWebSockets(dev)) {    // same device again: the new tab wins
       try { old.close(4000, 'replaced by a newer connection'); } catch (e) {}
@@ -125,7 +152,8 @@ export class Meet {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server, [dev]);
-    server.serializeAttachment({ dev, code, owner, caps: null, score: 0, scoreAt: 0, joined: Date.now(),
+    this.dirty = true;
+    server.serializeAttachment({ dev, code, owner, role, mem, caps: null, score: 0, scoreAt: 0, joined: Date.now(),
                                  name: (url.searchParams.get('name') || '').slice(0, 40) });
     const deployed = this.env.CODE_VERSION || '';
     if (deployed && code && code !== deployed) {
@@ -190,6 +218,18 @@ export class Meet {
         for (const t of this.ctx.getWebSockets(to)) t.send(JSON.stringify(out));
         return;
       }
+      case 'status': {               // the host: is its crew answering, how busy (11-27, crews)
+        const L = this.lease;
+        if (L && L.holder === me.dev) this.hostStatus = { ready: !!m.ready, inFlight: Math.max(0, +m.inFlight || 0), at: now };
+        return;
+      }
+      case 'role': {                 // a visitor pressed Contribute (or a device stopped)
+        me.role = m.role === 'device' ? 'device' : 'visitor';
+        me.mem = Math.max(0, Math.min(1e6, +m.mem || me.mem || 0));
+        ws.serializeAttachment(me);
+        this.dirty = true;
+        return;
+      }
       case 'records_get':
         ws.send(JSON.stringify({ op: 'records', data: (await this.ctx.storage.get('records')) || {} }));
         return;
@@ -213,6 +253,7 @@ export class Meet {
     await this.ready;
     const me = ws.deserializeAttachment();
     this.toHost({ op: 'peer', dev: me.dev, state: 'left' });
+    this.dirty = true;
     await this.tickSoon();
   }
 
@@ -336,6 +377,28 @@ export class Meet {
         await this.ctx.storage.put('challenger', null);
       }
     }
+    await this.report(now);
     if (this.ctx.getWebSockets().length) await this.ctx.storage.setAlarm(Date.now() + this.cfg.TICK_MS);
+  }
+
+  // 11-27 (crews): tell the directory who is here; it may move devices to another crew
+  async report(now) {
+    if (!this.env.DIR || (!this.dirty && now - this.reportedAt < this.cfg.REPORT_MS)) return;
+    this.dirty = false;
+    this.reportedAt = now;
+    const L = this.lease;
+    const hs = this.hostStatus && L && L.expires > now && now - this.hostStatus.at < 30000 ? this.hostStatus : null;
+    const body = { crew: this.crew, model: this.env.MODEL || 'default',
+                   devices: this.peers().map((p) => ({ dev: p.dev, role: p.role || (p.score > 0 ? 'device' : 'visitor'), mem: p.mem || 0 })),
+                   host: L && L.expires > now ? { dev: L.holder, ready: !!(hs && hs.ready), inFlight: hs ? hs.inFlight : 0 } : null };
+    try {
+      const r = await this.env.DIR.get(this.env.DIR.idFromName('directory'))
+        .fetch('https://dir/report', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
+      const { moves = [] } = await r.json();
+      for (const mv of moves) {
+        if (!CREW_ID.test(mv.crew) || mv.crew === this.crew) continue;
+        for (const w of this.ctx.getWebSockets(mv.dev)) w.send(JSON.stringify({ op: 'move', crew: mv.crew, why: 'this crew is merging into another' }));
+      }
+    } catch (e) {}
   }
 }

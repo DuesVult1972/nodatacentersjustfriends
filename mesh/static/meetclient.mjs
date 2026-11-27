@@ -94,8 +94,8 @@ function workerSocket(url) {
 
 export class MeetClient {
   constructor({ url, dev, code = '', name = '', score = 0, owner = '', ice = [], onHost, onLink, onChat, onPeer, say, WebSocketImpl,
-                retryMs = 1000, retryMaxMs = 30000 }) {
-    Object.assign(this, { url, dev, code, name, ice, onHost, onLink, onChat, onPeer, retryMs, retryMaxMs });
+                retryMs = 1000, retryMaxMs = 30000, crew = '', role = '', mem = 0 }) {
+    Object.assign(this, { url, dev, code, name, ice, onHost, onLink, onChat, onPeer, retryMs, retryMaxMs, crew, role, mem });
     this.say = say || (() => {});
     this._score = score; this.owner = owner;
     this.host = null; this.epoch = 0; this.answers = new Map(); this.closed = false;
@@ -127,6 +127,8 @@ export class MeetClient {
   _connect() {
     const q = new URLSearchParams({ dev: this.dev, code: this.code, name: this.name });
     if (this.owner) q.set('owner', this.owner);
+    if (this.crew) q.set('crew', this.crew);
+    if (this.role) { q.set('role', this.role); q.set('mem', String(Math.round(this.mem || 0))); }
     const full = `${this.url}${this.url.includes('?') ? '&' : '?'}${q}`;
     const ws = this.WS ? new this.WS(full) : workerSocket(full);
     this.ws = ws;
@@ -183,6 +185,9 @@ export class MeetClient {
       try { sessionStorage.setItem('ndc_reloaded', String(Date.now())); } catch (e) {}
       this.say('newer code on the site: reloading');
       if (globalThis.location && globalThis.location.reload) setTimeout(() => globalThis.location.reload(), 500);
+    } else if (m.op === 'move') {
+      // 11-27 (crews): the directory merges this crew into another; the page rejoins there
+      if (this.onMove) this.onMove(m);
     } else if (m.op === 'handover') {
       if (this.onHandover) this.onHandover(m); else this.release();
     }
@@ -190,6 +195,8 @@ export class MeetClient {
 
   release() { this._send({ op: 'release', epoch: this.epoch }); }
   caps(c) { this._send({ op: 'caps', caps: c }); }
+  status(s) { this._send({ op: 'status', ...s }); }
+  setRole(role, mem) { this.role = role; this.mem = mem; this._send({ op: 'role', role, mem }); }
 
   // a device (purpose 'host') or a person asking (purpose 'chat'): open a link to the host
   async linkToHost(timeoutMs = 20000, purpose = 'host') {

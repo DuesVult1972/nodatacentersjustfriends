@@ -77,7 +77,9 @@ export async function main({ code = '' } = {}) {
     try { t = t || JSON.parse(localStorage.getItem('ndc_token') || '""'); } catch (e) {}
     meetUrl = (window.NDC_MEET_URL || 'wss://ndcjf-meet.ndcjf-meet.workers.dev/meet') + '?token=' + encodeURIComponent(t);
   }
-  const c = new Contributor({ meetUrl, dev: deviceId(), name: deviceName(),
+  // 11-27 (crews): the directory sits beside the meeting point
+  const crewUrl = meetUrl.replace(/^ws/, 'http').replace(/\/meet(\?|$)/, '/crew$1');
+  const c = new Contributor({ meetUrl, crewUrl, dev: deviceId(), name: deviceName(),
                               code, owner, ice: ICE, page, hostKit, contribute: false, say,
                               log: (e) => { if (window.NDC_LOG) window.NDC_LOG.push(e); } });
   window.NDC = c;                                   // for tests and support

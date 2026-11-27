@@ -61,11 +61,11 @@ export async function browserMeasure() {
 export class Contributor {
   constructor({ meetUrl, dev, name = '', owner = '', code = '', ice = [], page, hostKit, contribute = true, selfServe = true,
                 measure = browserMeasure, say = () => {}, log = () => {}, fleetOpts = {},
-                rescoreMs = 60000, relinkMs = 3000, WebSocketImpl }) {
+                rescoreMs = 60000, relinkMs = 3000, WebSocketImpl, crewUrl = '' }) {
     this.contributing = contribute;
     this.selfServe = selfServe;
     Object.assign(this, { meetUrl, dev, name, owner, code, ice, page, hostKit, measure, say, log,
-                          fleetOpts, rescoreMs, relinkMs, WebSocketImpl });
+                          fleetOpts, rescoreMs, relinkMs, WebSocketImpl, crewUrl });
     this.role = 'joining';
     this.fleet = null;
     this.link = null;            // device: the link to the host
@@ -86,19 +86,70 @@ export class Contributor {
     this.started = Date.now();
     this.facts = await this.measure();
     this.refacts = setInterval(async () => { try { this.facts = await this.measure(); } catch (e) {} }, 10 * 60000);
-    this.meet = new MeetClient({ url: this.meetUrl, dev: this.dev, name: this.name, owner: this.owner,
-                                 code: this.code, ice: this.ice, score: this.score(), say: this.say,
-                                 WebSocketImpl: this.WebSocketImpl,
-                                 onHost: (h) => this._onHost(h),
-                                 onLink: (link, from) => this._onLink(link, from),
-                                 onChat: (link, from) => this._serveChat(link, from) });
-    this.meet.onHandover = (m) => this._handover(m);
-    await this.meet.ready;
-    this.log({ event: 'contribute_joined', dev: this.dev, score: this.meet.score, facts: this.facts });
+    await this._join(await this._findCrew());
+    this.log({ event: 'contribute_joined', dev: this.dev, crew: this.crew, score: this.meet.score, facts: this.facts });
+    // the host tells its meeting point whether its crew answers and how busy it is: the
+    // directory sends visitors to the least busy ready crew (11-27, crews)
+    this.statusTimer = setInterval(() => {
+      if (this.role === 'host' && this.fleet && this.meet) this.meet.status({ ready: !!this.fleet.coordinator, inFlight: this.fleet.inFlight });
+    }, 5000);
     // the score grows while the page stays online (a just-joined device ramps over 15 min);
     // a host that stepped down is at 0 at the meeting point until it says its score again
     this.rescore = setInterval(() => { if (!this.stopped) this.meet.score = this.score(); }, this.rescoreMs);
     return this;
+  }
+
+  // -- crews (11-27, checklist "Scaling") ---------------------------------------------
+  // memory this device offers a crew (its tested memory; no graphics chip = none)
+  memOffer() { return this.contributing && this.facts && this.facts.webgpu ? Math.round(this.facts.memoryMb || 0) : 0; }
+
+  // the directory picks the crew: a contributing device joins the crew still forming, a
+  // visitor's questions go to the least busy ready crew. No directory (older Worker, a
+  // test) = the first crew, as before crews existed.
+  async _findCrew() {
+    if (!this.crewUrl) return '';
+    let prev = '';
+    try { prev = localStorage.getItem('ndc_crew') || ''; } catch (e) {}
+    const q = new URLSearchParams({ dev: this.dev, role: this.contributing ? 'device' : 'visitor', mem: String(this.memOffer()), prev });
+    try {
+      const r = await fetch(`${this.crewUrl}${this.crewUrl.includes('?') ? '&' : '?'}${q}`, { cache: 'no-store' });
+      const j = await r.json();
+      if (j.crew) { this.log({ event: 'crew_assigned', crew: j.crew, why: j.why }); return j.crew; }
+    } catch (e) { this.log({ event: 'crew_lookup_failed', error: String(e && e.message || e) }); }
+    return prev || '';
+  }
+
+  async _join(crew) {
+    this.crew = crew;
+    if (crew && this.contributing) { try { localStorage.setItem('ndc_crew', crew); } catch (e) {} }
+    this.meet = new MeetClient({ url: this.meetUrl, dev: this.dev, name: this.name, owner: this.owner,
+                                 code: this.code, ice: this.ice, score: this.score(), say: this.say,
+                                 WebSocketImpl: this.WebSocketImpl, crew, role: this.contributing ? 'device' : 'visitor', mem: this.memOffer(),
+                                 onHost: (h) => this._onHost(h),
+                                 onLink: (link, from) => this._onLink(link, from),
+                                 onChat: (link, from) => this._serveChat(link, from) });
+    this.meet.onHandover = (m) => this._handover(m);
+    this.meet.onMove = (m) => this.moveTo(m.crew, m.why);
+    await this.meet.ready;
+  }
+
+  // leave this crew's meeting point and join another (a merge, or Contribute pressed and
+  // the directory wants this device elsewhere). Saved layers stay on the device.
+  async moveTo(crew, why = '') {
+    if (!crew || crew === this.crew || this.stopped || this.moving) return;
+    this.moving = true;
+    try {
+      this.log({ event: 'crew_move', from: this.crew, to: crew, why });
+      this.say(`moving to crew ${crew}${why ? ' (' + why + ')' : ''}`);
+      this.gen++;
+      this._dropLink(); this._dropChat(); this._stopHosting();
+      if (this.role === 'host') { try { this.meet.release(); } catch (e) {} }
+      this.role = this.contributing ? 'joining' : 'visitor';
+      this.hostDev = null;
+      try { this.meet.close(); } catch (e) {}
+      await this._join(crew);
+      if (this.onRole) this.onRole(this.role, null);
+    } finally { this.moving = false; }
   }
 
   // -- the lease moved ---------------------------------------------------------------
@@ -126,6 +177,9 @@ export class Contributor {
     if (this.contributing) return;
     this.contributing = true;
     this.started = Date.now();
+    this.meet.setRole('device', this.memOffer());
+    // the directory may want this device in a crew that is still forming
+    if (this.crewUrl) this._findCrew().then((c) => { if (c && c !== this.crew && !this.stopped) this.moveTo(c, 'joining a crew that needs devices'); });
     this.meet.score = this.score();
     const host = this.meet.host;
     if (host && host !== this.dev) { this.hostDev = host; this._becomeDevice(++this.gen); }
@@ -295,7 +349,7 @@ export class Contributor {
 
   stop() {
     this.stopped = true; this.gen++;
-    clearInterval(this.rescore); clearInterval(this.refacts);
+    clearInterval(this.rescore); clearInterval(this.refacts); clearInterval(this.statusTimer);
     this._dropLink(); this._stopHosting();
     if (this.meet) this.meet.close();
   }
