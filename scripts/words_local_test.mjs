@@ -126,6 +126,10 @@ try {
   check(textAsks === 3, `the host got text only from the plain asker (${textAsks} text questions, all from "plain")`);
   const wpsPlain = words.plain / secs.plain, wpsPrivate = words.private / secs.private;
   console.log(`      speed with ${2 * DELAY} ms round trips: plain ${wpsPlain.toFixed(2)} words/s, words-stay-local ${wpsPrivate.toFixed(2)} words/s (${(100 * (wpsPrivate / wpsPlain - 1)).toFixed(0)}%)`);
+  // chain mode is the only way (11-27): it must really have run, never fallen back
+  { const on = events.filter((e) => e.event === 'chain_on').length, off = events.filter((e) => e.event === 'chain_off');
+    console.log(`  chain mode: ${on && !off.length ? 'used, no fallback' : 'NOT USED' + (off.length ? ' (' + off[0].why + ')' : '')}`);
+    if (!on || off.length) fails++; }
   check(wpsPrivate > 0, 'measured');
 } catch (e) { console.log('FAIL ' + (e.stack || e.message)); fails++; }
 for (const c of Object.values(people)) { try { c.stop(); } catch (e) {} }

@@ -253,17 +253,27 @@ export class RemoteStage {
 // host for every device: half the internet legs. Prompt chunks (more rows than a WebRTC
 // message holds) go the star way. The reply comes from the last device, or an error from
 // whichever device failed, so the wait sits on every member's link.
-export const CHAIN_MAX_ROWS = 16;
+// 11-27 (Butch: "we should only have one way"): the chain is the only way. A prompt bigger than
+// one WebRTC message (~256 KB) goes down the chain in pieces, in order, each continuing the
+// conversation where the last stopped (positions advance), so answers stay the same.
+export const CHAIN_FRAME_BYTES = { max: 200000 };     // tests set it small to force pieces
 export class ChainStage {
   constructor(stages) {
     this.stages = stages;
     this.name = 'chain:' + stages.map((st) => st.name).join('+');
   }
   async forward(session, pos, X, n) {
-    if (n > CHAIN_MAX_ROWS) {
-      for (const st of this.stages) X = await st.forward(session, pos, X, n);
-      return X;
+    const H = X.length / n;
+    const per = Math.max(1, Math.floor(CHAIN_FRAME_BYTES.max / (H * 2)));
+    if (n <= per) return this._hop(session, pos, X, n);
+    const out = new Float32Array(n * H);
+    for (let r = 0; r < n; r += per) {
+      const k = Math.min(per, n - r);
+      out.set(await this._hop(session, pos + r, X.subarray(r * H, (r + k) * H), k), r * H);
     }
+    return out;
+  }
+  async _hop(session, pos, X, n) {
     const H = X.length / n;
     const first = this.stages[0];
     const rid = frameIds++;

@@ -159,6 +159,10 @@ try {
   fails += await chatCheck('3b. chat', 'visitor');
   if (hostNow().dev !== 'laptop') { console.log('  WRONG HOST after the host left'); fails++; }
 
+  // chain mode is the only way (11-27): it must really have run, never fallen back
+  { const on = events.filter((e) => e.event === 'chain_on').length, off = events.filter((e) => e.event === 'chain_off');
+    console.log(`  chain mode: ${on && !off.length ? 'used, no fallback' : 'NOT USED' + (off.length ? ' (' + off[0].why + ')' : '')}`);
+    if (!on || off.length) fails++; }
   console.log(fails ? `${fails} FAILED` : 'CONTRIBUTE: ALL PASS');
   exitCode = fails ? 1 : 0;
 } catch (e) {

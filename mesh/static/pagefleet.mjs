@@ -8,7 +8,7 @@
 //   fleet.add(link, name)          // a device's link (RemoteStage frames)
 //   await fleet.generate(ids, n)   // -> { ids }
 
-import { RemoteStage, PageCoordinator, localStage, encodeFrame } from './pagehost.mjs';
+import { RemoteStage, PageCoordinator, ChainStage, localStage, encodeFrame } from './pagehost.mjs';
 import { planLatency, carriesLayers, minLayers, rangesFromPlan } from './planner.mjs';
 
 // Upgrades (Butch 11-26: "we dont want the crew to keep re-planning and never launching but
@@ -22,9 +22,10 @@ export const STEP_UP_MAX_MB = 6144;   // keep in step with mesh/webbk.py and mes
 export class PageFleet {
   constructor({ model, edges, makeLocal = null, hostMs = 5, hostMax = 0, budgets = null,
                 settleMs = 1500, workers = 1, say = () => {}, log = () => {}, upgrade = UPGRADE,
-                measureOverride = null, spikeMaxMb = null, reserveGraceMs = 20000 }) {
+                measureOverride = null, spikeMaxMb = null, reserveGraceMs = 20000, chain = true }) {
     Object.assign(this, { model, edges, makeLocal, hostMs, hostMax, budgets, settleMs, workers, say, log,
-                          upgrade: { ...UPGRADE, ...upgrade }, measureOverride, spikeMaxMb, reserveGraceMs });
+                          upgrade: { ...UPGRADE, ...upgrade }, measureOverride, spikeMaxMb, reserveGraceMs, chain });
+    this.chainOffUntil = 0;            // a chain that failed: the star way for a while
     this.inFlight = 0;
     this.lastUpgrade = 0;
     this.current = null;               // { msPerToken, layers }
@@ -71,7 +72,7 @@ export class PageFleet {
   // carries layers only when the other devices can't hold the model; once they can, the
   // crew moves off it, so the host is left to coordinate.
   async add(link, name, { reserve = false } = {}) {
-    const stage = new RemoteStage(link, name);
+    const stage = new RemoteStage(link, name, (h) => this._relaySignal(name, h));
     const d = { name, link, stage, alive: true, measured: null, loaded: null, reserve };
     const old = this.devices.get(name);
     if (old) this._lost(name, 'reconnected');
@@ -107,6 +108,17 @@ export class PageFleet {
     if (!d.alive) return;
     if (this.coordinator) this._watchUpgrade(d);    // a working pool: only a clear win changes it
     else this._schedule();
+  }
+
+  // chain mode: devices open WebRTC links to each other; the host passes the two short
+  // connection messages along (like the Python host), only between devices in the chain
+  _relaySignal(from, h) {
+    if (!['offer', 'answer'].includes(h.kind) || h.purpose !== 'relay' && h.kind === 'offer') return;
+    const src = this.devices.get(from), dst = this.devices.get(h.to);
+    if (!src || !dst || src === dst || !dst.alive) return;
+    const sdp = String(h.sdp || '');
+    if (sdp.length > 20000) return;
+    try { dst.link.send(encodeFrame({ op: 'rtc', kind: h.kind, sid: String(h.sid || '').slice(0, 40), sdp, from, ...(h.purpose === 'relay' ? { purpose: 'relay' } : {}) })); } catch (e) {}
   }
 
   // the plan: without reserve devices when the others hold the model, else with them
@@ -277,8 +289,13 @@ export class PageFleet {
     }
     if (no !== this.planNo) return;                 // a newer plan took over
     this.stages = stages;
+    // the devices in a row are one chain (device to device), unless two of them couldn't link lately
+    const remote = stages.filter((st) => st instanceof RemoteStage);
+    const useChain = this.chain && remote.length >= 1 && Date.now() >= this.chainOffUntil;
+    const run = useChain ? [new ChainStage(remote), ...stages.filter((st) => !(st instanceof RemoteStage))] : stages;
     this.current = { msPerToken: plan.ms_per_token, layers: plan.layers };
-    this.coordinator = new PageCoordinator(this.edges, stages);
+    this.coordinator = new PageCoordinator(this.edges, run);
+    if (useChain) this.log({ event: 'chain_on', devices: remote.map((st) => st.name) });
     this.status = 'ready';
     this.everReady = true;
     this.log({ event: 'chat_ready', stages: names.map((n, i) => [n, ranges[i]]), host: hostStart < M.layers ? [hostStart, M.layers] : null });
@@ -307,6 +324,7 @@ export class PageFleet {
       try {
         return await co.generateIds(ids, maxTokens, { ...opts, onToken: (t) => { n++; if (onToken) onToken(t); } });
       } catch (e) {
+        this._chainFailed(co, e);
         if (attempt >= 2) throw e;
         this.log({ event: 'answer_restarted', why: String(e.message || e) });
         if (opts.onRestart) opts.onRestart();
@@ -332,9 +350,18 @@ export class PageFleet {
       this._credit(sess.crew, 1);                   // one word comes out of every step
       return out;
     } catch (e) {
+      this._chainFailed(co, e);
       if (this.coordinator === co) { this.coordinator = null; this._schedule(); }
       throw Object.assign(e, { restart: true });
     }
+  }
+
+  _chainFailed(co, e) {
+    // only when two devices couldn't link to each other (a home router in the way); a device
+    // that dropped is just a drop: re-plan, keep the chain
+    if (!co || !co.stages.some((st) => st instanceof ChainStage) || !/no chain link/.test(String(e && e.message || e))) return;
+    this.chainOffUntil = Date.now() + 600000;
+    this.log({ event: 'chain_off', why: String(e && e.message || e), minutes: 10 });
   }
 
   async endHidden(sess) {
