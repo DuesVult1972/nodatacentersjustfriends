@@ -38,7 +38,8 @@ export async function main({ code = '' } = {}) {
       fetch('/host/model').then((r) => r.json()),
       fetch('/host/tokenizer.json').then((r) => r.json()),
     ]);
-    const edges = await loadEdges('', fetch);
+    const edges = await loadEdges('', fetch, null, { model: model.model_id,
+      onProgress: (g, t) => say(`this device hosts: model edges ${Math.round(100 * g / t)}% (from Hugging Face)`) });
     const engine = page.hasWebGPU() ? page.createEngine : page.createCpuEngine;
     return { model, edges, tok: makeTokenizer(tokData), chatPrompt,
              makeLocal: (a, b) => engine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }) };

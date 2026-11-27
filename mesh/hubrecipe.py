@@ -180,6 +180,44 @@ def build_from_recipe(model_dir: str | Path, recipe: dict) -> bytes:
     return b"".join(out)
 
 
+def edges_recipe(model_dir: str | Path, meta: dict, heads: dict | None = None) -> dict:
+    """The host role's edges (mesh/hostedges.py layout) from Hugging Face: input table and
+    output layer copied (bf16), final norm widened to f32. `parts` are in output order,
+    one download each, so a page writes them straight into the blob (no second copy)."""
+    model_dir = Path(model_dir)
+    if model_dir.name not in HUB_REPOS:
+        raise Unsupported("no public copy known for this model")
+    heads = heads or _headers(model_dir)
+    names = [("model.embed_tokens.weight", 0)]
+    if not meta.get("tied"):
+        names.append(("lm_head.weight", 0))
+    names.append(("model.norm.weight", 1))
+    files = sorted({heads[n][0] for n, _ in names})
+    parts = []
+    for n, op in names:
+        f, a, b, dtype, _ = heads[n]
+        if dtype != "BF16":
+            raise Unsupported(f"{n} is {dtype}")
+        parts.append([files.index(f), a, b, op])
+    repo, rev = HUB_REPOS[model_dir.name]
+    return {"model": model_dir.name, "repo": repo, "rev": rev, "files": files, "parts": parts, "meta": meta}
+
+
+def build_edges_from_recipe(model_dir: str | Path, recipe: dict) -> bytes:
+    model_dir = Path(model_dir)
+    out = []
+    for fi, a, b, op in recipe["parts"]:
+        with open(model_dir / recipe["files"][fi], "rb") as fh:
+            fh.seek(a)
+            raw = fh.read(b - a)
+        if op == 0:
+            out.append(raw)
+        else:
+            v = np.frombuffer(raw, dtype=np.uint16).astype(np.uint32) << 16
+            out.append(v.view(np.float32).tobytes())
+    return b"".join(out)
+
+
 def write_recipes(model_dir: str | Path, out_dir: str | Path) -> int:
     model_dir = Path(model_dir)
     cfg, _ = load_config(model_dir)
@@ -188,6 +226,13 @@ def write_recipes(model_dir: str | Path, out_dir: str | Path) -> int:
     target.mkdir(parents=True, exist_ok=True)
     for layer in range(cfg.layers):
         (target / f"{layer}.json").write_text(json.dumps(layer_recipe(model_dir, layer, heads), separators=(",", ":")))
+    meta_p = Path("shards") / f"{model_dir.name}.edges.json"     # the host's edges description
+    if not meta_p.exists():
+        meta_p = Path(__file__).resolve().parent.parent / "shards" / f"{model_dir.name}.edges.json"
+    if meta_p.exists():
+        er = edges_recipe(model_dir, json.loads(meta_p.read_text()), heads)
+        er["sha256"] = sha256(build_edges_from_recipe(model_dir, er))   # the page checks every byte
+        (target / "edges.json").write_text(json.dumps(er, separators=(",", ":")))
     return cfg.layers
 
 

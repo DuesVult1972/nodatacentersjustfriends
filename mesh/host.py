@@ -69,8 +69,21 @@ def hub_recipe(state, route: str) -> bytes | None:
         return None
     model, layer = unquote(parts[2]), parts[3][:-5]
     path = Path(state.model_path)
-    if state.bits != 4 or model != path.name + ".q4" or not layer.isdigit():
+    if state.bits != 4 or model != path.name + ".q4" or not (layer.isdigit() or layer == "edges"):
         return None
+    if layer == "edges":
+        key = (model, "edges")
+        with _hub_lock:
+            if key not in _hub_cache:
+                try:
+                    from .hostedges import edges as host_edges
+                    meta, _blob = host_edges(path)
+                    r = hubrecipe.edges_recipe(path, meta)
+                    r["sha256"] = hubrecipe.sha256(hubrecipe.build_edges_from_recipe(path, r))
+                    _hub_cache[key] = json.dumps(r, separators=(",", ":")).encode()
+                except (hubrecipe.Unsupported, KeyError, OSError):
+                    _hub_cache[key] = None
+            return _hub_cache[key]
     key = (model, int(layer))
     with _hub_lock:
         if key not in _hub_cache:

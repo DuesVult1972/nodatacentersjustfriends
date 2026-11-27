@@ -11,13 +11,59 @@
 // Stages are anything with that interface: a local engine slice (localStage below) or a
 // remote device (next step: frames over a WebRTC link found through the meeting point).
 
-export async function loadEdges(base = '', fetchFn = fetch, device = null) {
-  const meta = await (await fetchFn(base + '/host/edges/meta')).json();
-  const buf = await (await fetchFn(base + '/host/edges')).arrayBuffer();
-  const u16 = (off, n) => new Uint16Array(buf.slice(off, off + n));
+// 11-26: the edges straight from Hugging Face (mesh/hubrecipe.py edges_recipe): input table
+// and output layer are the public file's bytes, the final norm is widened; written straight
+// into one buffer and checked against the SHA-256 in the recipe. Null = no public copy.
+export async function hubEdges(model, base = '', fetchFn = fetch, onProgress = null) {
+  const r = await fetchFn(`${base}/hub/${encodeURIComponent(model)}/edges.json`);
+  if (!r.ok) return null;
+  const rec = await r.json();
+  const size = rec.parts.reduce((a, [, s, e, op]) => a + (op === 1 ? (e - s) * 2 : e - s), 0);
+  const out = new Uint8Array(size);
+  let pos = 0, got = 0;
+  for (const [fi, s, e, op] of rec.parts) {
+    const url = `https://huggingface.co/${rec.repo}/resolve/${rec.rev}/${rec.files[fi]}`;
+    const resp = await fetch(url, { headers: { Range: `bytes=${s}-${e - 1}` }, referrerPolicy: 'no-referrer' });
+    if (resp.status !== 206) throw new Error('Hugging Face: HTTP ' + resp.status);
+    const tmp = op === 1 ? new Uint8Array(e - s) : null;
+    let at = 0;
+    const rd = resp.body.getReader();
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      if (at + value.byteLength > e - s) throw new Error('Hugging Face sent more than asked');
+      (tmp || out).set(value, tmp ? at : pos + at);
+      at += value.byteLength; got += value.byteLength;
+      if (onProgress) onProgress(got, size);
+    }
+    if (at !== e - s) throw new Error('Hugging Face download short');
+    if (tmp) {                         // bf16 -> f32
+      const dv = new DataView(tmp.buffer), o = new Uint32Array(out.buffer, pos, tmp.length / 2);
+      for (let k = 0; k < o.length; k++) o[k] = dv.getUint16(2 * k, true) << 16;
+      pos += tmp.length * 2;
+    } else pos += e - s;
+  }
+  if (rec.sha256) {
+    const h = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', out))).map((b) => b.toString(16).padStart(2, '0')).join('');
+    if (h !== rec.sha256) throw new Error('edges from Hugging Face failed the checksum');
+  }
+  return { meta: rec.meta, buf: out.buffer };
+}
+
+export async function loadEdges(base = '', fetchFn = fetch, device = null, { model = null, onProgress = null } = {}) {
+  let meta = null, buf = null;
+  if (model) {
+    try { const h = await hubEdges(model, base, fetchFn, onProgress); if (h) ({ meta, buf } = h); } catch (e) { meta = null; }
+  }
+  if (!buf) {                          // the host's copy (fallback)
+    meta = await (await fetchFn(base + '/host/edges/meta')).json();
+    buf = await (await fetchFn(base + '/host/edges')).arrayBuffer();
+  }
+  // views, not copies: the edges are ~1.2 GB for the 30B
+  const u16 = (off, n) => new Uint16Array(buf, off, n / 2);
   const embed = u16(...meta.embed);
   const head = meta.head ? u16(...meta.head) : embed;
-  const norm = new Float32Array(buf.slice(meta.norm[0], meta.norm[0] + meta.norm[1]));
+  const norm = new Float32Array(buf, meta.norm[0], meta.norm[1] / 4);
   const parts = { ...meta, embed, head, norm };
   if (device) {                        // the graphics chip when there is room, else plain JS
     try { return await makeGpuEdges(device, parts); } catch (e) { /* falls back */ }
