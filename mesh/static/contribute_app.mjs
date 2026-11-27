@@ -62,7 +62,23 @@ export async function main({ code = '' } = {}) {
   await c.start();
   role();
   setInterval(role, 2000);
+  // 11-26: a browser that pressed Contribute keeps contributing after a reload (new code,
+  // a crash, a move from the old site) - nobody has to touch it again
+  const q = new URLSearchParams(location.search);
+  let was = false;
+  try { was = localStorage.getItem('ndc_contributing') === '1'; } catch (e) {}
+  if (was || q.get('contribute') === '1') {
+    try { localStorage.setItem('ndc_contributing', '1'); } catch (e) {}
+    c.contribute();
+    role();
+  }
+  // a timed visit (test moves from the old site): go back when the time is up
+  const back = q.get('return'), until = +q.get('until') || 0;
+  if (back && until && /^https:\/\//.test(back)) {
+    setTimeout(() => { location.href = back; }, Math.max(0, until - Date.now()));
+  }
   $('contribute').onclick = () => {
+    try { localStorage.setItem('ndc_contributing', '1'); } catch (e) {}
     c.contribute();
     try { navigator.wakeLock && navigator.wakeLock.request('screen'); } catch (e) {}
     role();

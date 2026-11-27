@@ -387,6 +387,29 @@ document.getElementById('go').onclick=async()=>{
                 self._send(200, json.dumps({"started": started, **state.mover.status()}).encode(),
                            "application/json")
                 return
+            if self.path.split("?")[0] == "/host/test/move":
+                # 11-26 takeover test (this machine only): send named devices to the page-host
+                # site for `minutes`, after which their pages come back by themselves
+                if not public.is_local(self) or self.headers.get("X-Forwarded-For") or self.headers.get("Cf-Connecting-Ip"):
+                    self._send(403, b'{"error":"only from the host machine"}', "application/json")
+                    return
+                import time as _t
+                from urllib.parse import quote
+                n = int(self.headers.get("Content-Length") or 0)
+                req = json.loads(self.rfile.read(n) or b"{}")
+                until = int((_t.time() + 60 * float(req.get("minutes", 30))) * 1000)
+                sent = []
+                for name in req.get("names", []):
+                    peer = state.fleet.peers.get(name)
+                    if not peer:
+                        continue
+                    url = (f"{req['site']}/?token={quote(str(state.token))}&contribute=1"
+                           f"&return={quote(req['back'], safe='')}&until={until}")
+                    if state.fleet._tell(peer, {"op": "goto", "url": url}):
+                        sent.append(name)
+                print(json.dumps({"event": "test_move", "sent": sent, "until": until}), flush=True)
+                self._send(200, json.dumps({"sent": sent, "until": until}).encode(), "application/json")
+                return
             if self.path.split("?")[0] == "/host/test/hub":
                 # 11-26 speed test (this machine only): a named device builds one real layer
                 # from Hugging Face, checks it, reports the time, keeps nothing

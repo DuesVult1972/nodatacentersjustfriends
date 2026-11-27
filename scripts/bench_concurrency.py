@@ -29,6 +29,7 @@ def generated_since(m):
     return n
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 80
 LEVELS = [int(x) for x in (sys.argv[2] if len(sys.argv) > 2 else "1,2,4,8").split(",")]
+CHAIN = len(sys.argv) > 3 and sys.argv[3] == "chain"      # devices pass work straight to each other
 ctx = ssl._create_unverified_context()
 PROMPTS = ["Explain how a refrigerator keeps food cold, step by step.",
            "Write a short story about a fox who learns to share.",
@@ -51,7 +52,7 @@ for k in LEVELS:
 
     def one(i):
         try:
-            out.append(post({"prompt": PROMPTS[i % len(PROMPTS)], "max_tokens": N}))
+            out.append(post({"prompt": PROMPTS[i % len(PROMPTS)], "max_tokens": N, "chain": CHAIN}))
         except Exception as e:  # noqa: BLE001
             errs.append(str(e)[:120])
 
@@ -63,5 +64,5 @@ for k in LEVELS:
     wall = time.time() - t
     time.sleep(1)
     toks = generated_since(m)
-    print(json.dumps({"at_once": k, "wall_s": round(wall, 1), "words": toks, "total_words_per_s": round(toks / wall, 2),
+    print(json.dumps({"chain": CHAIN, "at_once": k, "wall_s": round(wall, 1), "words": toks, "total_words_per_s": round(toks / wall, 2),
                       "per_answer_words_per_s": round(toks / wall / max(1, k), 2), "errors": errs[:2]}), flush=True)

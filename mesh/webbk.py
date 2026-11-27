@@ -3977,6 +3977,15 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
           ws.send(encodeFrame({ op: 'ping', ok: true, id: header.id }, new Uint8Array(0)));
           return;
         }
+        if (header.op === 'goto') {
+          // 11-26: the host sends this device to another page of the project (a test move to
+          // the page-host site); only https addresses, and the page decides nothing else
+          if (typeof header.url === 'string' && /^https:\/\//.test(header.url)) {
+            reportDiag('moving to ' + header.url.split('?')[0]);
+            setTimeout(() => { try { location.href = header.url; } catch (e) {} }, 300);
+          }
+          return;
+        }
         if (header.op === 'hubtest') {
           // 11-26 speed test: build one layer from Hugging Face, check it, keep nothing
           (async () => {

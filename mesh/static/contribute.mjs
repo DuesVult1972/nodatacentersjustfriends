@@ -21,6 +21,7 @@
 
 import { MeetClient, hostScore } from './meetclient.mjs';
 import { PageFleet } from './pagefleet.mjs';
+import { linkPair } from './pagehost.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -43,10 +44,11 @@ export async function browserMeasure() {
 }
 
 export class Contributor {
-  constructor({ meetUrl, dev, name = '', owner = '', code = '', ice = [], page, hostKit, contribute = true,
+  constructor({ meetUrl, dev, name = '', owner = '', code = '', ice = [], page, hostKit, contribute = true, selfServe = true,
                 measure = browserMeasure, say = () => {}, log = () => {}, fleetOpts = {},
                 rescoreMs = 60000, relinkMs = 3000, WebSocketImpl }) {
     this.contributing = contribute;
+    this.selfServe = selfServe;
     Object.assign(this, { meetUrl, dev, name, owner, code, ice, page, hostKit, measure, say, log,
                           fleetOpts, rescoreMs, relinkMs, WebSocketImpl });
     this.role = 'joining';
@@ -126,6 +128,15 @@ export class Contributor {
                                  say: this.say, log: this.log, ...this.fleetOpts });
     for (const [link, from] of this.pending || []) this.fleet.add(link, from);
     this.pending = [];
+    // 11-26: the hosting device carries layers too: its own device page on an in-page link,
+    // measured and planned like any other (else a big host like the RTX would carry none)
+    if (this.selfServe !== false && this.page && this.page.workerMain) {
+      const [hostEnd, devEnd] = linkPair(0);
+      this.selfLink = hostEnd;
+      this.page.workerMain({ shardUrl: '/shard', wsUrl: '', connect: () => devEnd, onStatus: () => {} })
+        .catch((e) => this.log({ event: 'contribute_self_failed', error: String(e && e.message || e) }));
+      this.fleet.add(hostEnd, `${this.name || this.dev} (host)`);
+    }
   }
 
   _onLink(link, from) {
@@ -140,6 +151,7 @@ export class Contributor {
     // its devices relink to the new host now (instead of waiting out the 45 s silence)
     for (const d of this.fleet.devices.values()) { try { d.link.close(); } catch (e) {} }
     for (const l of this.chatLinks || []) { try { l.close(); } catch (e) {} }   // askers re-ask the new host
+    if (this.selfLink) { try { this.selfLink.close(); } catch (e) {} this.selfLink = null; }
     this.fleet = null;
   }
 
