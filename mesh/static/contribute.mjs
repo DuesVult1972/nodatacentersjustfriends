@@ -58,6 +58,36 @@ export async function browserMeasure() {
   return out;
 }
 
+// Fair share (11-27, checklist "Contribution and fairness"): the host answers a few questions
+// at once (one crew tops out near 4 at a time on the 11-26 benchmarks). Past that, questions
+// wait in line: people whose devices carry work for this crew go first, then visitors, in the
+// order they asked; nobody has more than one question running and one waiting (no one person
+// fills the crew).
+export class FairQueue {
+  constructor(slots = 4, perAsker = 2) { this.slots = slots; this.perAsker = perAsker; this.running = 0; this.waiting = []; this.mine = new Map(); }
+  get queued() { return this.waiting.length; }
+  async run(asker, priority, fn, onWait) {
+    const n = this.mine.get(asker) || 0;
+    if (n >= this.perAsker) throw new Error('your earlier question is still being answered; one at a time, please');
+    this.mine.set(asker, n + 1);
+    try {
+      if (this.running < this.slots && !this.waiting.length) this.running++;
+      else {
+        await new Promise((ok) => {
+          this.waiting.push({ priority, ok, at: Date.now(), seq: (this.seq = (this.seq || 0) + 1) });
+          this.waiting.sort((a, b) => b.priority - a.priority || a.seq - b.seq);
+          if (onWait) onWait(this.waiting.findIndex((w) => w.ok === ok) + 1);
+        });
+      }
+      try { return await fn(); } finally { this.running--; this._next(); }
+    } finally {
+      const m = (this.mine.get(asker) || 1) - 1;
+      if (m) this.mine.set(asker, m); else this.mine.delete(asker);
+    }
+  }
+  _next() { while (this.running < this.slots && this.waiting.length) { this.running++; this.waiting.shift().ok(); } }
+}
+
 export class Contributor {
   constructor({ meetUrl, dev, name = '', owner = '', code = '', ice = [], page, hostKit, contribute = true, selfServe = true,
                 measure = browserMeasure, say = () => {}, log = () => {}, fleetOpts = {},
@@ -73,6 +103,7 @@ export class Contributor {
     this.started = 0;
     this.stopped = false;
     this.gen = 0;                // bumps on every lease change: stale role loops stop
+    this.queue = new FairQueue();
     this.rttMs = 100;
   }
 
@@ -293,7 +324,7 @@ export class Contributor {
     const busy = new Set();
     link.onmessage = async (ev) => {
       let m; try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)); } catch (e) { return; }
-      if (m.op !== 'ask' || busy.has(m.id) || busy.size >= 3) return;
+      if (m.op !== 'ask' || busy.has(m.id)) return;
       busy.add(m.id);
       this.log({ event: 'chat_ask', from, id: m.id });
       try {
@@ -302,10 +333,12 @@ export class Contributor {
         const until = Date.now() + 5 * 60000;
         while ((!this.kit || !this.fleet) && this.role === 'host' && Date.now() < until) await sleep(250);
         if (!this.fleet || !this.kit) throw new Error(this.role === 'host' ? 'the host is still starting' : 'this page stopped hosting');
-        const text = await this._answer(m.messages, Math.min(+m.max_tokens || 400, 1200), {
+        // contributors (their device carries work for this crew) go first in line
+        const helps = !!(this.fleet && this.fleet.devices.has(from));
+        const text = await this.queue.run(from, helps ? 1 : 0, () => this._answer(m.messages, Math.min(+m.max_tokens || 400, 1200), {
           onText: (w) => send({ op: 'text', id: m.id, w }),
           onRestart: () => send({ op: 'restart', id: m.id }),
-        });
+        }), (pos) => send({ op: 'queued', id: m.id, position: pos }));
         send({ op: 'done', id: m.id, n: text.length });
       } catch (e) {
         send({ op: 'error', id: m.id, error: String(e && e.message || e) });
@@ -315,10 +348,10 @@ export class Contributor {
 
   _dropChat() { if (this.chatLink) { const l = this.chatLink; this.chatLink = null; l.then((x) => x.close(), () => {}); } }
 
-  async chat(messages, { maxTokens = 400, onText, onRestart, tries = 3 } = {}) {
+  async chat(messages, { maxTokens = 400, onText, onRestart, onQueued, tries = 3 } = {}) {
     for (let attempt = 1; ; attempt++) {
       try {
-        if (this.fleet && this.kit) return await this._answer(messages, maxTokens, { onText, onRestart });
+        if (this.fleet && this.kit) return await this.queue.run(this.dev, 1, () => this._answer(messages, maxTokens, { onText, onRestart }), onQueued);
         if (!this.meet.host) throw new Error('no host right now');
         if (!this.chatLink) this.chatLink = this.meet.linkToHost(20000, 'chat');
         const link = await this.chatLink;
@@ -331,6 +364,7 @@ export class Contributor {
             if (m.id !== id) return prev && prev(ev);
             if (m.op === 'text') { text += m.w; if (onText) onText(m.w, text); }
             else if (m.op === 'restart') { text = ''; if (onRestart) onRestart(); }
+            else if (m.op === 'queued') { if (onQueued) onQueued(m.position); }
             else if (m.op === 'done') { link.onmessage = prev; ok(text); }
             else if (m.op === 'error') { link.onmessage = prev; bad(new Error(m.error)); }
           };

@@ -133,6 +133,7 @@ export async function main({ code = '' } = {}) {
         maxTokens: 600,
         onText: (w, all) => { crew.textContent = all.replace(/<think>[\s\S]*?(<\/think>|$)/, '').trim() || '…'; },
         onRestart: () => { crew.textContent = '… (asking again)'; },
+        onQueued: (n) => { crew.textContent = `… (the crew is busy: you are number ${n} in line)`; },
       });
       crew.textContent = text.replace(/<think>[\s\S]*?<\/think>/, '').trim();
     } catch (e) {
