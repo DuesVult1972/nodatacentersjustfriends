@@ -1213,7 +1213,7 @@ async function loadSlice(shardUrl, opts = {}) {
       body = mine;
       saving = cache.put(cacheKey, new Response(toCache,
         { headers: { 'Content-Type': 'application/octet-stream' } }))
-        .then(() => true, (e) => {
+        .then(() => { capSaved(say); return true; }, (e) => {
           say('could not save layers on this device: ' + e.message + ' (will not try again)', 'muted');
           try { localStorage.setItem('qm_nosave', String(Date.now())); } catch (e2) {}
           return false;
@@ -3396,6 +3396,33 @@ function friendlyName(ua, touch) {
   if (/Windows/.test(ua)) return 'pc';
   return 'device';
 }
+// 11-27 (Butch's iPad held 671 MB for this site, plus 445 MB under the old home address): a
+// phone or tablet keeps at most this much model data. Lending a hand must never fill a device.
+const MOBILE_SAVE_CAP = 400e6;
+function mobileUA() {
+  const ua = navigator.userAgent || '';
+  return /iPhone|iPad|Android|Mobile/i.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua));
+}
+export function saveCap() { return mobileUA() ? MOBILE_SAVE_CAP : 0; }
+// least recently used pieces go first, until this site's storage is under the cap
+export async function capSaved(say, cap = saveCap()) {
+  if (!cap || !navigator.storage || !navigator.storage.estimate) return;
+  try {
+    if (((await navigator.storage.estimate()).usage || 0) <= cap) return;
+    const cache = await caches.open('qwenmesh-shards-v1');
+    let used = {};
+    try { used = JSON.parse(localStorage.getItem('qm_used') || '{}'); } catch (e) { used = {}; }
+    const at = (r) => used[new URL(r.url).pathname] || 0;
+    const keys = (await cache.keys()).sort((a, b) => at(a) - at(b));
+    let removed = 0;
+    for (const req of keys) {
+      if (((await navigator.storage.estimate()).usage || 0) <= cap) break;
+      await cache.delete(req); delete used[new URL(req.url).pathname]; removed += 1;
+    }
+    try { localStorage.setItem('qm_used', JSON.stringify(used)); } catch (e) {}
+    if (removed) say(`kept saved model data under ${Math.round(cap / 1e6)} MB on this device (removed ${removed} old piece${removed === 1 ? '' : 's'})`, 'muted');
+  } catch (e) { /* no Cache API or estimate here */ }
+}
 export async function pruneOldSlices(say) {
   try {
     const cache = await caches.open('qwenmesh-shards-v1');
@@ -3568,7 +3595,7 @@ export function startWorkerPage({ say, reload, onState, getLocalEngine }) {
     if (running) return;
     running = true;
     if (onState) onState('connecting');
-    pruneOldSlices(say).then(savedSlices).then(async (have) => {
+    pruneOldSlices(say).then(() => capSaved(say)).then(savedSlices).then(async (have) => {
       const q = new URLSearchParams({ token, name, dev, ua: ua.slice(0, 60) });
       // 11-26: the engine this page picked; a host that remembers this device's test
       // re-tests it only when this differs (no visible tab needed to rejoin otherwise)
@@ -3653,6 +3680,7 @@ function toHalf(v) {
 
 export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, connect }) {
   const say = onStatus || (() => {});
+  pruneOldSlices(say).then(() => capSaved(say));       // 11-27: old and over-the-cap pieces go
   const enc = new TextEncoder();
   const dec = new TextDecoder();
 
@@ -3865,6 +3893,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
         try {
           const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null;
           if (est && est.quota && est.quota - (est.usage || 0) < m.bytes * 1.2) break;    // full: keep what fits
+          if (est && saveCap() && (est.usage || 0) + m.bytes > saveCap()) break;          // 11-27: a phone keeps a little
         } catch (e) {}
         for (const tryHelpers of [true, false]) {
           let body = null;
