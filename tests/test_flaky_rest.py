@@ -23,6 +23,12 @@ class ProbationTest(unittest.TestCase):
         self.f._drops["m3"] = back.joined - 5
         self.assertFalse(self.cls._resting(self.f, back))
 
+    def test_everyone_at_once_is_the_hosts_link(self):
+        self.cls._note_drop(self.f, "m4", "M4")
+        self.cls._note_drop(self.f, "pc", "PC")
+        self.assertFalse(self.cls._resting(self.f, types.SimpleNamespace(dev="m4", name="M4", joined=time.time())))
+        self.assertFalse(self.cls._resting(self.f, types.SimpleNamespace(dev="pc", name="PC", joined=time.time())))
+
     def test_old_drops_forgotten(self):
         self.f._drops = {"m3": time.time() - 3 * 3600}
         self.assertFalse(self.cls._resting(self.f, types.SimpleNamespace(dev="m3", name="M3", joined=time.time())))

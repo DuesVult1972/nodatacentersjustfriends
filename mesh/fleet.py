@@ -59,6 +59,7 @@ CRASH_TTL = 24 * 3600   # a crash lowers the limit for a day, then it is retried
 LOAD_SETTLE_S = 60.0    # a device that dies this soon after loading failed that load
 CHECK_EVERY_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_CHECK_EVERY_S", "900"))  # repeat math check while idle
 BAD_MATH_TTL = 24 * 3600   # a device that failed the math check carries no layers for a day
+MASS_DROP_S = 10.0
 STEADY_S, DROP_MEMORY_S = 600, 7200   # a device that dropped: 10 min steady before layers (drops remembered 2 h)
 MEASURE_KEEP_S = float(os.environ.get("NODATACENTERSJUSTFRIENDS_MEASURE_KEEP_S", str(12 * 3600)))   # a device's last test stays good this long
 # 11-26 live: the RTX scored 0.9987 / 1.0 / 0.9989 / 0.983 / 0.993 on the same 47 layers;
@@ -819,7 +820,16 @@ class Fleet:
 
     def _note_drop(self, dev: str, name: str) -> None:
         self._drops = getattr(self, "_drops", {})
-        self._drops[dev] = time.time()
+        now = time.time()
+        self._drops[dev] = now
+        # several devices dropping within seconds = the host's own link (11-26: a Cloudflare
+        # tunnel blip dropped everyone at once), not the devices: nobody goes on probation
+        together = [d for d, t in self._drops.items() if now - t < MASS_DROP_S]
+        if len(together) >= 2:
+            for d in together:
+                self._drops.pop(d, None)
+            log("host_link_blip", devices=len(together), note="everyone dropped at once: no probation")
+            return
         log("device_on_probation", name=name, dev=dev, minutes=STEADY_S // 60,
             note="dropped out: layers again only after it stays connected a while")
 
