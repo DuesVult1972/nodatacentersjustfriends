@@ -9,7 +9,12 @@ Browsers can't accept incoming connections, so the first hello always needs some
 go-between. The fix is to make that go-between **many independent ones, run by strangers,
 interchangeable**, and to need it only for the first hello.
 
-## Phase 1: the crew outlives the meeting point
+## Phase 1: the crew outlives the meeting point ✅ (verified 11-27, `scripts/outage_test.mjs`)
+- Meeting point down for 60 s (four leases): visitors kept getting the same answers over the
+  crew's own links, nobody changed roles, and when it came back the same host took the lease
+  again with no re-plan.
+- Still needs the meeting point: a brand-new device joining, or a dropped one coming back,
+  during the outage. Both need a go-between to say hello, which is phase 2.
 - Devices and the host already talk over direct WebRTC links. When the meeting point drops,
   the host keeps answering and keeps its devices (the lease grace from 11-27 already covers
   a short outage).
