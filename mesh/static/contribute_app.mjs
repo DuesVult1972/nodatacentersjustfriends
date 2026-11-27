@@ -30,6 +30,8 @@ function deviceName() {
 }
 
 export async function main({ code = '' } = {}) {
+  // remember the invite on this browser (the invite page uses it to step back in by itself)
+  try { const t = new URLSearchParams(location.search).get('token'); if (t) localStorage.setItem('ndc_token', JSON.stringify(t)); } catch (e) {}
   const page = await import('/shader.js');          // the device code (same as for the Python host)
   const say = (t) => { $('status').textContent = t; };
   const hostKit = async () => {

@@ -78,7 +78,18 @@ INVITE = """<!doctype html>
 main{max-width:380px;padding:24px;text-align:center}img{width:120px;border-radius:24px}
 input{font:inherit;padding:12px;border-radius:10px;border:1px solid #cfd8d3;width:100%;margin:12px 0}
 button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:12px 18px;background:#1f7a55;color:#fff;width:100%}</style></head>
-<body><main><img src="/static/fox/hero.webp" alt=""><h1>You need an invite</h1>
+<body><script>
+// 11-26: a browser that was invited before never gets stuck here (two devices sat on this
+// screen after a test move lost the code): use the code this browser saved, once per tab
+try {
+  const saved = JSON.parse(localStorage.getItem("ndc_token") || '""');
+  const q = new URLSearchParams(location.search);
+  if (saved && !q.get("token") && !sessionStorage.getItem("ndc_autojoin")) {
+    sessionStorage.setItem("ndc_autojoin", "1");
+    location.replace(location.pathname.replace(/invite([.]html)?$/, "") + "?token=" + encodeURIComponent(saved) + location.hash);
+  }
+} catch (e) {}
+</script><main><img src="/static/fox/hero.webp" alt=""><h1>You need an invite</h1>
 <p>This is a small, invite-only test. Type the code a friend gave you.</p>
 <form onsubmit="event.preventDefault(); location.href='/?token=' + encodeURIComponent(document.getElementById('c').value.trim())">
 <input id="c" placeholder="invite code" autofocus aria-label="Invite code"><button>Join</button></form></main></body></html>

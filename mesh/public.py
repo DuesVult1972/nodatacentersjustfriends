@@ -135,6 +135,17 @@ background:#f47a27;color:#202020;box-shadow:4px 4px 0 #202020;cursor:pointer}
 <button type="submit">Join</button></form>%%WRONG%%
 <p class="note">Or open the invite link your friend sent you.</p></div>
 <script>
+// 11-26: a browser that was invited before never gets stuck here (two devices sat on this
+// screen after a test move lost the code): use the code this browser saved, once per tab
+try {
+  const saved = JSON.parse(localStorage.getItem("ndc_token") || '""');
+  const q = new URLSearchParams(location.search);
+  if (saved && !q.get("token") && !sessionStorage.getItem("ndc_autojoin")) {
+    sessionStorage.setItem("ndc_autojoin", "1");
+    location.replace(location.pathname.replace(/invite([.]html)?$/, "") + "?token=" + encodeURIComponent(saved) + location.hash);
+  }
+} catch (e) {}
+
 // dashes go in by themselves (Butch 11-21): after each finished code word, for a
 // space, and before the number; capitals become small letters. No code word is
 // the start of another, so a finished word is never ambiguous.
