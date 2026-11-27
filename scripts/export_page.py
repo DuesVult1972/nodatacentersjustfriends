@@ -81,7 +81,7 @@ PAGE = """<!doctype html>
       <p class="small"><b>Treat a public crew like a postcard.</b> The devices carrying layers get your question as numbers that a
       skilled person could turn back into words. Don't ask a public
       crew anything private: use a friends-only crew for that (below). Devices that link with yours also see your
-      internet address, as in any peer-to-peer app. The meeting point only sees who is connected and how much memory
+      internet address, as in any peer-to-peer app: use a VPN if you want to hide it. The meeting point only sees who is connected and how much memory
       each device offers.</p>
       <p class="small" id="wordsnote"></p>
     </details>
