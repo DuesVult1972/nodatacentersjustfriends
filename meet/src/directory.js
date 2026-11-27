@@ -59,7 +59,7 @@ export class Directory {
                   host: r.host && typeof r.host === 'object' ? { dev: String(r.host.dev || ''), ready: !!r.host.ready, inFlight: +r.host.inFlight || 0,
                                                                    phase: String(r.host.phase || '').slice(0, 120) } : null,
                   gear: r.host && Array.isArray(r.host.gear) ? r.host.gear.slice(0, 40) : [],
-                  shortSince: old.shortSince || 0 };
+                  shortSince: old.shortSince || 0, since: old.since || now };
       for (const d of devices) { const p = this.pending.get(d.dev); if (p && p.crew === r.crew) this.pending.delete(d.dev); }
       this.crews.set(r.crew, c);
       const need = await this.needMb(c.model);
@@ -200,6 +200,14 @@ export class Directory {
       const best = crews.slice().sort((a, b) => (b.host && b.host.ready ? 1 : 0) - (a.host && a.host.ready ? 1 : 0) || this.memOf(b) - this.memOf(a))[0];
       return this.send(dev, 0, best, model, now, 'helps a crew (passing files, checking math)', tier);
     }
+    // 11-27 (live: two half crews, neither able to load): while no crew answers yet, every device
+    // joins the biggest crew, whatever the memory figures say (they are rough: a device's tested
+    // memory is more than the layers it really holds). New crews only start once one runs.
+    const anyReady = crews.some((c) => c.host && c.host.ready);
+    if (!anyReady && crews.length) {
+      const biggest = crews.slice().sort((a, b) => this.memOf(b) - this.memOf(a) || crewNo(a.crew) - crewNo(b.crew))[0];
+      return this.send(dev, mem, biggest, model, now, 'no crew answers yet: everyone pools together', tier);
+    }
     // the forming crew closest to running first (fewest devices short of the model). Speed
     // pools (11-27): a crew of its own speed first (fast with fast, slow with slow), but never
     // waiting for one: with few devices everyone pools together
@@ -239,6 +247,18 @@ export class Directory {
   consolidate(model, need, now) {
     const crews = this.crewsOf(model);
     if (crews.length < 2) return;
+    // nothing answers anywhere: fold every other crew into the biggest one after a minute
+    if (!crews.some((c) => c.host && c.host.ready)) {
+      const to = crews.slice().sort((a, b) => this.memOf(b) - this.memOf(a) || crewNo(a.crew) - crewNo(b.crew))[0];
+      for (const c of crews) {
+        if (c === to || c.forming || this.moves.has(c.crew) || now - (c.since || (c.since = now)) < 60000) continue;
+        const moves = c.devices.filter((d) => d.role === 'device').map((d) => ({ dev: d.dev, crew: to.crew }));
+        if (!moves.length) continue;
+        this.moves.set(c.crew, moves);
+        for (const m of moves) this.pending.set(m.dev, { crew: to.crew, mem: (c.devices.find((d) => d.dev === m.dev) || {}).mem || 0, at: now });
+      }
+      return;
+    }
     for (const c of crews) {
       if (c.forming || !c.shortSince || now - c.shortSince < this.cfg.SHORT_MS || this.moves.has(c.crew)) continue;
       const others = crews.filter((o) => o !== c && !this.moves.has(o.crew));

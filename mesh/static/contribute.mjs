@@ -171,6 +171,8 @@ export class Contributor {
     // the host tells its meeting point whether its crew answers and how busy it is: the
     // directory sends visitors to the least busy ready crew (11-27, crews)
     this.statusTimer = setInterval(() => {
+      // 11-27: a host still loading its kit says so (it used to be silent until its crew existed)
+      if (this.role === 'host' && !this.fleet && this.meet) { this.meet.status({ ready: false, inFlight: 0, phase: 'the host is loading the model’s first and last layer' }); return; }
       if (this.role !== 'host' || !this.fleet || !this.meet) return;
       // with the work each device did since the last status (contribution credit, 11-27)
       const { work, served } = this.fleet.takeWork();

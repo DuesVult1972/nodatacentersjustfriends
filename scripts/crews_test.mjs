@@ -36,10 +36,17 @@ const crews = async () => (await (await fetch(`${BASE}/crews?${TOK}`)).json()).c
 try {
   const a = await join('devone1', 'device', 700, 10);
   const b = await join('devtwo2', 'device', 700, 5);
+  // 11-27: while no crew answers, everyone pools into one; the first crew answers before more join
+  const early = await (await fetch(`${BASE}/crew?${TOK}&dev=earlyone&role=device&mem=700`)).json();
+  check(early.crew === a.crew, `while no crew answers yet, a newcomer joins it even though it looks full (${early.why})`);
+  await sleep(1500);
+  const firstUp = setInterval(() => a.m.status({ ready: true, inFlight: 0 }), 300);
+  await sleep(1500);
   const c = await join('devthree', 'device', 700, 10);
   const d = await join('devfour4', 'device', 700, 5);
+  clearInterval(firstUp);
   console.log('     ', [a, b, c, d].map((p) => `${p.dev}->${p.crew} (${p.why})`).join('; '));
-  check(a.crew === b.crew && c.crew === d.crew && a.crew !== c.crew, 'four devices, model needs 1000 MB (+25%): two crews of two');
+  check(a.crew === b.crew && c.crew === d.crew && a.crew !== c.crew, 'once a crew answers, a full one stays full: the next two start a second crew');
   await sleep(2500);
   check(a.m.isHost && c.m.isHost, 'each crew elected its own host');
   // hosts say their crews answer; crew A is busier
@@ -49,7 +56,7 @@ try {
   check(v1.crew === c.crew, `a visitor goes to the less busy ready crew (${v1.crew})`);
   let list = await crews();
   console.log('     ', JSON.stringify(list.map((x) => [x.crew, x.devices, x.visitors, x.mem_mb, x.host && x.host.ready])));
-  check(list.length === 2 && list.every((x) => x.devices === 2 && x.mem_mb === 1400), 'the directory sees both crews, 1400 MB each');
+  check(list.length === 2 && list.every((x) => x.devices === 2 && x.mem_mb >= 1400), 'the directory sees both crews, 1400 MB or more each (one has a newcomer on its way)');
   clearInterval(beat);
   // contribution credit (11-27): the host counts each device's words; only the host is believed
   a.m.status({ ready: true, inFlight: 0, work: { devone1: { words: 10, layer_words: 120 }, devtwo2: { words: 10, layer_words: 80 } }, served: 10 });
