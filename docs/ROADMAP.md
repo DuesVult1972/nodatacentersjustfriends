@@ -3,7 +3,7 @@
 **Mission:** give anyone access to frontier-class AI through a self-organizing network of
 consumer devices, without dependence on centralized data centers.
 
-This is the whole product, not a list to finish before publishing. Status as of 2026-11-27 (evening):
+This is the whole product, not a list to finish before publishing. Status as of 2026-11-27 (night, after the old host retired):
 ✅ working on real devices · 🟡 partly there (what's missing is noted) · ⬜ not started.
 
 ## 1. Core infrastructure
@@ -59,7 +59,7 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - 🟡 Contributors first: contributors go first in line at their crew's host (11-27); credit is now counted, but doesn't buy faster crews yet
 - ⬜ Proportionate performance for slower contributors
 - ⬜ Combine one person's devices into one contribution
-- 🟡 Weaker devices get other useful work: seeding files, checking math (Python host only; page host: PARITY.md)
+- ✅ Weaker devices get other useful work: keeping layer pieces for others, checking math (`parity_test`, `mathcheck_test`)
 - ✅ Hardware with no net benefit carries nothing
 - 🟡 Prevent contribution spoofing: devices can't credit themselves (only the lease holder's count is accepted); a dishonest host could still inflate counts
 - ✅ No one user monopolizes a crew (one running + one waiting each)
@@ -70,24 +70,27 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - ✅ Recover from host failure (lease moves; graceful handover)
 - ✅ Redistribute interrupted work
 - 🟡 Preserve conversation state: answers restart from the beginning on a new chain
-- 🟡 Detect unstable devices: probation after drops (Python host only; page host: see PARITY.md)
+- ✅ Detect unstable devices: probation after drops, mass drops exempt (`parity_test`)
 - ✅ Fluctuating bandwidth and availability (background tabs, reconnects, deploys)
-- 🟡 No single point of failure: the meeting point is one service
+- 🟡 No single point of failure: a crew keeps answering through a meeting-point outage (`outage_test`); the meeting point is still one service
+- ✅ Devices that can't link directly (home networks) link through the meeting point (`RELAY=1 contribute_test`)
+- ✅ A meeting point left on old code by a deploy restarts itself on the new code (version stamp)
+- 🟡 Memory limits: computers climb to their real limit (`climb_test`); spill detection built, not deployed (a 16 GB Mac 'held' 48 GB)
 
 ## 6. Intelligence
 - ✅ Original model quality (answers match the reference exactly)
-- 🟡 Scout: fast local assistant (Qwen3-1.7B) (Python host only)
-- 🟡 Clarifying questions, follow-ups, parallel jobs (Python host's Deep Brief; not in the page host yet)
+- ⬜ Scout: fast local assistant. OFF since the old host retired: no public 4-bit Qwen3-1.7B in the packing devices read (the community AWQ copies use zero points); routing and on-device Scout code are built
+- 🟡 Deep Brief in the page: plan, waves of 4 parts at once, one brief, changes (`pageapp_test` with a stand-in crew); not yet run on the live crew
 - ⬜ New information during a running job
 - 🟡 Persistent conversation context (per session)
-- 🟡 Web research, files, tools (Python host only)
+- ⬜ Web research, files, tools: gone with the old host (browsers can't fetch other sites; needs the meeting point to fetch)
 - ✅ Scout never stands in for the crew
 
 ## 7. User experience
 - ✅ Frictionless onboarding (a link and one button)
 - ✅ One conversation interface
 - ✅ Automatic background resource management
-- 🟡 Productive during long jobs (place in line shown; jobs board on the Python host)
+- 🟡 Productive during long jobs: place in line, jobs keep running while you browse other chats (the app's jobs board runs in the page)
 - 🟡 Beautiful answers (Markdown, tables, code); charts not yet
 - 🟡 Job progress shown
 - ✅ Live network visualization: `/network` page (crews, memory vs need, who's answering, words written) (11-27)
@@ -97,8 +100,8 @@ This is the whole product, not a list to finish before publishing. Status as of 
 
 ## 8. Security and privacy
 - 🟡 Protect conversations from untrusted workers: computers keep their words (first and last layer on the asker's device, 11-27); phones next; devices still see the numbers in the middle ([PRIVACY.md](PRIVACY.md))
-- 🟡 Computational integrity: spot checks (Python host only; page host has none yet: PARITY.md, next build)
-- 🟡 Detect malicious participants: math-check bans (Python host only: PARITY.md)
+- ✅ Computational integrity: math checks against another device, bulk-aware measure, checks shaped like real chain traffic (`mathcheck_test`)
+- ✅ Detect malicious participants: bans for a day kept by the meeting point; cheaters hiding inside the chain found by leaving devices out (`mathcheck_test`)
 - ✅ Sandboxed worker execution (browser sandbox)
 - ✅ Model weight integrity (SHA-256 per layer)
 - 🟡 Protect contributor identities and locations: the page says plainly that linked devices see your internet address (11-27); hiding it needs a relay (TURN) server
@@ -115,9 +118,8 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - ✅ Public roadmap (this file)
 - ✅ Easy onboarding for developers: [CONTRIBUTING.md](../CONTRIBUTING.md), every test runs on one computer (11-27)
 
-## The page host must catch up
-Everything the Python host does that the page host doesn't is listed in [PARITY.md](PARITY.md).
-The page host replaces the Python host only when that list is empty.
+## The old host is retired
+The Python host was retired on 11-27 (the page host runs the site). What it did that the page host still doesn't is in [PARITY.md](PARITY.md).
 
 ## Decisions to settle before outside developers join
 1. **Scaling:** crews + directory (built 11-27). Next: one directory per model/region, and moving devices from idle crews to busy ones.

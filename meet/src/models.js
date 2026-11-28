@@ -16,3 +16,13 @@ export function crewSlug(m) {
   return 'm_' + String(m).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 28);
 }
 export const CREW_ID = /^[a-z][a-z0-9_]{0,31}(-\d{1,6})?$/;
+
+// 11-27 (live: a meeting point kept running old code for hours after deploys, because pages
+// stayed connected; relayed links and new messages never reached it): the front of the site
+// always runs the newest code, so it stamps the version on every request it hands a Durable
+// Object; an object older than the stamp closes its sockets and restarts on the new code.
+export const stamp = (req, env) => { const h = new Headers(req.headers); h.set('X-NDC-Front', env.CODE_VERSION || ''); return new Request(req, { headers: h }); };
+export function stale(req, env) {
+  const front = req.headers.get('X-NDC-Front');
+  return !!(front && env.CODE_VERSION && front !== env.CODE_VERSION);
+}

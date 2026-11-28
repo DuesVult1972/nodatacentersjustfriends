@@ -1,4 +1,4 @@
-import { originFor, crewSlug, CREW_ID } from './models.js';
+import { originFor, crewSlug, CREW_ID, stale } from './models.js';
 // The directory (11-27, checklist "Scaling": many crews per model, users spread across them).
 // One small Durable Object that knows every crew and decides:
 //   - which crew a contributing device joins: the crew still forming (not yet enough memory
@@ -45,6 +45,7 @@ export class Directory {
   }
 
   async fetch(req) {
+    if (stale(req, this.env)) this.ctx.abort('stale code: restarting on the new version');   // 11-27, see index.js stamp
     await this.ready;
     const url = new URL(req.url);
     const now = Date.now();

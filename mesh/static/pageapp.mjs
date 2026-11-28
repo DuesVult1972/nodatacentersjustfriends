@@ -123,9 +123,10 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       const info = await (await fetch('/scout/local/info?kind=computer', { cache: 'no-store' })).json();
       if (!info.available) throw new Error(info.why || 'no Scout here');
       return page.startLocalScout({ info, say: () => {} });
-    })().catch((e) => { scoutP = null; throw e; });
+    })().catch((e) => { scoutP = null; scoutDown = true; throw e; });
     return scoutP;
   };
+  let scoutDown = mobile || !navigator.gpu;
 
   // -- jobs ------------------------------------------------------------------------------
   const JOBS = new Map();
@@ -282,7 +283,9 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       const b = body(), j = newJob(b.mode || 'heavy');
       runJob(j, b);
       await sleep(10);
-      return json({ id: j.id, model: j.model || crewModel(), status: j.status, note: '', queue_position: j.queue_position });
+      // say who really answers: with no Scout here, quick questions go to the crew (11-27 audit)
+      const note = b.mode === 'light' && scoutDown ? 'The crew answered this one (Scout isn’t available right now)' : '';
+      return json({ id: j.id, model: j.model || crewModel(), status: j.status, note, queue_position: j.queue_position });
     }
     let m = path.match(/^\/jobs\/([a-z0-9]+)(\/(cancel|revise))?$/);
     if (m) {

@@ -18,7 +18,7 @@
 // Binary frames are relayed: [u8 n][n bytes target dev][payload] -> target gets
 //   [u8 n][n bytes sender dev][payload].
 
-import { models, modelKey, originFor, crewSlug, CREW_ID } from './models.js';
+import { models, modelKey, originFor, crewSlug, CREW_ID, stamp, stale } from './models.js';
 import { Directory } from './directory.js';
 export { Directory };
 
@@ -149,15 +149,15 @@ export default {
       // each crew is its own meeting point; no crew named = the first crew (older pages)
       const crew = url.searchParams.get('crew') || crewSlug(modelKey(env, url.searchParams.get('model')));
       if (!CREW_ID.test(crew)) return new Response('bad crew', { status: 400 });
-      return env.MEET.get(env.MEET.idFromName(crew)).fetch(req);
+      return env.MEET.get(env.MEET.idFromName(crew)).fetch(stamp(req, env));
     }
     if (path === '/diag' && env.DIR) {                 // 11-27: pages report what they're doing
-      return env.DIR.get(env.DIR.idFromName(dirName('default'))).fetch(new Request('https://dir/diag', { method: req.method, body: req.method === 'POST' ? await req.text() : undefined }));
+      return env.DIR.get(env.DIR.idFromName(dirName('default'))).fetch(stamp(new Request('https://dir/diag', { method: req.method, body: req.method === 'POST' ? await req.text() : undefined }), env));
     }
     if ((path === '/crew' || path === '/crews' || path === '/stats') && req.method === 'GET' && env.DIR) {
       const model = modelKey(env, url.searchParams.get('model'));
       const q = new URLSearchParams(url.search); q.set('model', model); q.delete('token');
-      const res = await env.DIR.get(env.DIR.idFromName(dirName(model))).fetch(new Request(new URL(path + '?' + q, 'https://dir'), req));
+      const res = await env.DIR.get(env.DIR.idFromName(dirName(model))).fetch(stamp(new Request(new URL(path + '?' + q, 'https://dir'), req), env));
       const r = new Response(res.body, res);
       const o = req.headers.get('Origin') || '';
       if (CORS_OK.test(o)) r.headers.set('Access-Control-Allow-Origin', o);
@@ -215,6 +215,10 @@ export class Meet {
 
   // -- connections -----------------------------------------------------------
   async fetch(req) {
+    if (stale(req, this.env)) {
+      for (const w of this.ctx.getWebSockets()) { try { w.close(1012, 'the meeting point is restarting on new code'); } catch (e) {} }
+      this.ctx.abort('stale code: restarting on the new version');
+    }
     await this.ready;
     const url = new URL(req.url);
     const dev = (url.searchParams.get('dev') || '').slice(0, 40);

@@ -56,7 +56,7 @@ class Browser {
     };
     await this.send('Runtime.enable');
     await this.send('Page.enable');
-    await this.send('Page.navigate', { url: `${SITE}/?token=${INVITE}` });
+    await this.send('Page.navigate', { url: `${SITE}/lite.html?token=${INVITE}` });   // 11-27: the bare page (the front door is the friends app now)
   }
   send(method, params = {}) {
     return new Promise((r) => { const id = ++this.id; this.pending.set(id, r); this.ws.send(JSON.stringify({ id, method, params })); });
