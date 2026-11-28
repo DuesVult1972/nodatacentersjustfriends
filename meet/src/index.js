@@ -116,7 +116,7 @@ const OURS_PREFIX = ['/static/', '/hub/', '/install/'];
 const ours = (path) => OURS_EXACT.has(path) || OURS_PREFIX.some((p) => path.startsWith(p)) || FILES_GET.includes(path) || FILES_POST.includes(path);
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     const path = url.pathname;
     // 11-27 (old host retired): open pages of the old app ask "has the code changed?" when they
@@ -158,6 +158,21 @@ export default {
       const model = modelKey(env, url.searchParams.get('model'));
       const q = new URLSearchParams(url.search); q.set('model', model); q.delete('token');
       const res = await env.DIR.get(env.DIR.idFromName(dirName(model))).fetch(stamp(new Request(new URL(path + '?' + q, 'https://dir'), req), env));
+      // 11-27: pages ask for /crews every few seconds; each crew's meeting point gets a stamped
+      // nudge, so one left on old code by a deploy restarts within seconds (connected pages
+      // never make it a new request on their own)
+      if (path === '/crews' && res.ok) {
+        const text = await res.text();
+        try {
+          const nudge = (JSON.parse(text).crews || []).map((c) => env.MEET.get(env.MEET.idFromName(c.crew)).fetch(stamp(new Request('https://meet/nudge'), env)).catch(() => {}));
+          if (ctx && ctx.waitUntil) ctx.waitUntil(Promise.all(nudge));
+        } catch (e) {}
+        const r2 = new Response(text, res);
+        const o2 = req.headers.get('Origin') || '';
+        if (CORS_OK.test(o2)) r2.headers.set('Access-Control-Allow-Origin', o2);
+        r2.headers.set('Cache-Control', 'no-store');
+        return r2;
+      }
       const r = new Response(res.body, res);
       const o = req.headers.get('Origin') || '';
       if (CORS_OK.test(o)) r.headers.set('Access-Control-Allow-Origin', o);
@@ -221,6 +236,7 @@ export class Meet {
     }
     await this.ready;
     const url = new URL(req.url);
+    if (url.pathname === '/nudge') return new Response('ok');      // a version check only
     const dev = (url.searchParams.get('dev') || '').slice(0, 40);
     if (!/^[A-Za-z0-9_-]{4,40}$/.test(dev)) return new Response('bad device id', { status: 400 });
     const code = (url.searchParams.get('code') || '').slice(0, 40);
