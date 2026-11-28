@@ -244,7 +244,7 @@ export class Meet {
                                  name: (url.searchParams.get('name') || '').slice(0, 40) });
     const deployed = this.env.CODE_VERSION || '';
     if (deployed && code && code !== deployed) {
-      server.send(JSON.stringify({ op: 'reload', why: 'the site has newer code' }));
+      server.send(JSON.stringify({ op: 'reload', why: 'the site has newer code', code: deployed }));
     }
     server.send(JSON.stringify({ op: 'welcome', dev, code: deployed, host: this.hostInfo() }));
     this.toHost({ op: 'peer', dev, code, owner, state: 'joined', name: server.deserializeAttachment().name });
@@ -469,7 +469,7 @@ export class Meet {
       for (const ws of this.ctx.getWebSockets()) {
         const a = ws.deserializeAttachment() || {};
         if (a.code && a.code !== deployed && a.toldReload !== deployed) {
-          try { ws.send(JSON.stringify({ op: 'reload', why: 'the site has newer code' })); } catch (e) {}
+          try { ws.send(JSON.stringify({ op: 'reload', why: 'the site has newer code', code: deployed })); } catch (e) {}
           ws.serializeAttachment({ ...a, toldReload: deployed });
         }
       }

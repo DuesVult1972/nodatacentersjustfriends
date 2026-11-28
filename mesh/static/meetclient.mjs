@@ -209,13 +209,16 @@ export class MeetClient {
     } else if (m.op === 'peer') {
       if (this.onPeer) this.onPeer(m);
     } else if (m.op === 'reload') {
-      // the site has newer code: this page reloads itself (no setup on anyone's machine)
-      // (at most once in 10 minutes per tab: a page served stale code must not loop)
+      // the site has newer code: this page reloads itself (no setup on anyone's machine).
+      // 11-27 (Butch: "sick of reloading tabs"): once per new version, not once per 10 minutes
+      // (a manual reload used to block the next deploy's reload). A page that reloaded for a
+      // version and still got old code (a cache) doesn't loop: it stays until the next version.
       if (this.onReload) return this.onReload(m);
-      let last = 0;
-      try { last = +sessionStorage.getItem('ndc_reloaded') || 0; } catch (e) {}
-      if (Date.now() - last < 600000) { this.say('newer code on the site (reloaded recently; staying)'); return; }
-      try { sessionStorage.setItem('ndc_reloaded', String(Date.now())); } catch (e) {}
+      let last = '', at = 0;
+      try { last = sessionStorage.getItem('ndc_reloaded_for') || ''; at = +sessionStorage.getItem('ndc_reloaded') || 0; } catch (e) {}
+      const target = m.code || 'unknown';
+      if (last === target || Date.now() - at < 20000) { this.say('newer code on the site (already reloaded for it; staying)'); return; }
+      try { sessionStorage.setItem('ndc_reloaded_for', target); sessionStorage.setItem('ndc_reloaded', String(Date.now())); } catch (e) {}
       this.say('newer code on the site: reloading');
       if (globalThis.location && globalThis.location.reload) setTimeout(() => globalThis.location.reload(), 500);
     } else if (m.op === 'move') {
