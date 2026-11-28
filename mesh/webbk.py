@@ -2436,7 +2436,7 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
     if (old && Date.now() - old.t < 24 * 3600e3) cap = Math.min(cap, old.mb);
   } catch (e) {}
   const bufs = [];
-  let ok = 0, stop = 'ceiling', bestPerGb = Infinity;
+  let ok = 0, stop = 'ceiling', bestPerGb = Infinity, noise = null;
   const t0 = performance.now();
   try {
     while (ok + SPIKE_STEP_MB <= cap) {
@@ -2454,8 +2454,11 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
         continue;
       }
       device.pushErrorScope('out-of-memory');
-      const b = device.createBuffer({ size: SPIKE_STEP_MB * 1048576, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-      const e = device.createCommandEncoder(); e.clearBuffer(b); device.queue.submit([e.finish()]);   // make it real
+      const b = device.createBuffer({ size: SPIKE_STEP_MB * 1048576, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+      // make it real with data that can't be compressed (11-27: zeros compress to nothing on a
+      // Mac, so a 16 GB Mac "held" 48 GB and never slowed down)
+      if (!noise) { noise = new Uint8Array(SPIKE_STEP_MB * 1048576); for (let i = 0; i < noise.length; i += 65536) crypto.getRandomValues(noise.subarray(i, i + 65536)); }
+      device.queue.writeBuffer(b, 0, noise);
       // a step the GPU never confirms ends the test with what was proven
       const done = await Promise.race([device.queue.onSubmittedWorkDone().then(() => true), sleepMs(15000).then(() => false)]);
       if (!done) { b.destroy(); stop = 'stalled'; try { device.popErrorScope().catch(() => {}); } catch (e) {} break; }
@@ -2469,7 +2472,8 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
       // worse than the best seen, the memory is spilling: give back the last 1 GB and stop.
       if (ok % 1024 === 0 && ok >= 2048) {
         const enc = device.createCommandEncoder();
-        for (const x of bufs) enc.clearBuffer(x);
+        // touch everything held by copying (keeps the random data: zeros would compress again)
+        for (let k = 1; k < bufs.length; k++) enc.copyBufferToBuffer(bufs[k - 1], 0, bufs[k], 0, SPIKE_STEP_MB * 1048576);
         const ts = performance.now();
         device.queue.submit([enc.finish()]);
         const swept = await Promise.race([device.queue.onSubmittedWorkDone().then(() => true), sleepMs(20000).then(() => false)]);
