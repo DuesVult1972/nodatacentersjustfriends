@@ -1,7 +1,8 @@
 NO DATA CENTERS, JUST FRIENDS - MASTER CHECKLIST
-Status as of Nov 27, 2026 (late). Score: 40 done, 34 partly, 10 open.
+Status as of Nov 27, 2026 (night). Score: 46 done, 29 partly, 12 open.
+The old Python host is retired: the site runs entirely on Cloudflare + people's browsers.
 [DONE] works  [PARTLY] what's missing is noted  [OPEN] not started
-Statuses now say "Python host only" where the new page host doesn't have it yet.
+Audit and bloat plan: docs/AUDIT_2026-11-27.md
 
 1. CORE INFRASTRUCTURE
 ----------------------
@@ -61,7 +62,7 @@ Statuses now say "Python host only" where the new page host doesn't have it yet.
   [PARTLY] Contributors first: contributors go first in line at their crew's host (11-27); credit is now counted, but doesn't buy faster crews yet
   [OPEN] Proportionate performance for slower contributors
   [OPEN] Combine one person's devices into one contribution
-  [PARTLY] Weaker devices get other useful work: seeding files, checking math (Python host only; page host: PARITY.md)
+  [DONE] Weaker devices get other useful work: keeping layer pieces for others, checking math (parity_test, mathcheck_test)
   [DONE] Hardware with no net benefit carries nothing
   [PARTLY] Prevent contribution spoofing: devices can't credit themselves (only the lease holder's count is accepted); a dishonest host could still inflate counts
   [DONE] No one user monopolizes a crew (one running + one waiting each)
@@ -73,18 +74,21 @@ Statuses now say "Python host only" where the new page host doesn't have it yet.
   [DONE] Recover from host failure (lease moves; graceful handover)
   [DONE] Redistribute interrupted work
   [PARTLY] Preserve conversation state: answers restart from the beginning on a new chain
-  [PARTLY] Detect unstable devices: probation after drops (Python host only; page host: see PARITY.md)
+  [DONE] Detect unstable devices: probation after drops, mass drops exempt (parity_test)
   [DONE] Fluctuating bandwidth and availability (background tabs, reconnects, deploys)
-  [PARTLY] No single point of failure: the meeting point is one service
+  [PARTLY] No single point of failure: a crew keeps answering through a meeting-point outage (outage_test); the meeting point is still one service
+  [DONE] Devices that can't link directly (home networks) link through the meeting point (RELAY=1 contribute_test)
+  [DONE] A meeting point left on old code by a deploy restarts itself on the new code (version stamp)
+  [PARTLY] Memory limits: computers climb to their real limit (climb_test); spill detection built, not deployed (a 16 GB Mac 'held' 48 GB)
 
 6. INTELLIGENCE
 ---------------
   [DONE] Original model quality (answers match the reference exactly)
-  [PARTLY] Scout: fast local assistant (Qwen3-1.7B) (Python host only)
-  [PARTLY] Clarifying questions, follow-ups, parallel jobs (Python host's Deep Brief; not in the page host yet)
+  [OPEN] Scout: fast local assistant. OFF since the old host retired: no public 4-bit Qwen3-1.7B in the packing devices read (the community AWQ copies use zero points); routing and on-device Scout code are built
+  [PARTLY] Deep Brief in the page: plan, waves of 4 parts at once, one brief, changes (pageapp_test with a stand-in crew); not yet run on the live crew
   [OPEN] New information during a running job
   [PARTLY] Persistent conversation context (per session)
-  [PARTLY] Web research, files, tools (Python host only)
+  [OPEN] Web research, files, tools: gone with the old host (browsers can't fetch other sites; needs the meeting point to fetch)
   [DONE] Scout never stands in for the crew
 
 7. USER EXPERIENCE
@@ -92,7 +96,7 @@ Statuses now say "Python host only" where the new page host doesn't have it yet.
   [DONE] Frictionless onboarding (a link and one button)
   [DONE] One conversation interface
   [DONE] Automatic background resource management
-  [PARTLY] Productive during long jobs (place in line shown; jobs board on the Python host)
+  [PARTLY] Productive during long jobs: place in line, jobs keep running while you browse other chats (the app's jobs board runs in the page)
   [PARTLY] Beautiful answers (Markdown, tables, code); charts not yet
   [PARTLY] Job progress shown
   [DONE] Live network visualization: /network page (crews, memory vs need, who's answering, words written) (11-27)
@@ -103,8 +107,8 @@ Statuses now say "Python host only" where the new page host doesn't have it yet.
 8. SECURITY AND PRIVACY
 -----------------------
   [PARTLY] Protect conversations from untrusted workers: computers keep their words (first and last layer on the asker's device, 11-27); phones next; devices still see the numbers in the middle (PRIVACY.md)
-  [PARTLY] Computational integrity: spot checks (Python host only; page host has none yet: PARITY.md, next build)
-  [PARTLY] Detect malicious participants: math-check bans (Python host only: PARITY.md)
+  [DONE] Computational integrity: math checks against another device, bulk-aware measure, checks shaped like real chain traffic (mathcheck_test)
+  [DONE] Detect malicious participants: bans for a day kept by the meeting point; cheaters hiding inside the chain found by leaving devices out (mathcheck_test)
   [DONE] Sandboxed worker execution (browser sandbox)
   [DONE] Model weight integrity (SHA-256 per layer)
   [PARTLY] Protect contributor identities and locations: the page says plainly that linked devices see your internet address (11-27); hiding it needs a relay (TURN) server
@@ -121,19 +125,3 @@ Statuses now say "Python host only" where the new page host doesn't have it yet.
   [DONE] Transparent limitations (this file)
   [DONE] Public roadmap (this file)
   [DONE] Easy onboarding for developers: CONTRIBUTING.md, every test runs on one computer (11-27)
-
-WHAT THE NEW PAGE HOST STILL LACKS (the old host has it) - see docs/PARITY.md
-------------------------------------------------------------------------
-  [OPEN] Math checks (spot-check device math, recheck near misses, bench liars): A stranger's device could return garbage or tamper with answers; nothing would catch it -> Port next (security)
-  [OPEN] Bans for devices caught cheating: Same -> With math checks
-  [OPEN] Probation (a device that dropped needs 10 min steady before carrying again): A flaky phone keeps breaking the chain -> Port
-  [OPEN] Helpers seed + check (weak devices keep layer pieces for others, check math) (#180/#181): Weak devices sit idle; every load comes from Hugging Face -> Port
-  [OPEN] Device tests remembered 12 h (no re-test on every rejoin): Rejoins are slower and riskier on phones -> Port
-  [PARTLY] Learned memory limits on the host side (strikes, shared lessons for identical devices): Phones get offered loads that crashed them before -> Port
-  [OPEN] Standby seats (spare devices ready to step in): A drop means a full re-plan instead of a swap -> Port
-  [PARTLY] Chain mode (device to device, half the internet trips): Speed with 3+ devices; the base for private words with no extra trip -> Building
-  [PARTLY] Output layer on the graphics chip at the host: Speed -> Done, needs a live check
-  [OPEN] Scout (small model: instant simple answers): Quick questions wait for the crew -> Port after the security items
-  [OPEN] Deep Brief, jobs board, follow-ups, web research, files: The big-task features -> Port (checklist §6)
-  [OPEN] Device signatures / identify: Better first guesses for unknown devices -> Later
-  [PARTLY] Internet emulation for tests (`wan_ms`): Honest speed numbers in tests -> Fine for now
