@@ -1,5 +1,5 @@
 NO DATA CENTERS, JUST FRIENDS - MASTER CHECKLIST
-Status as of Nov 27, 2026 (night). Score: 46 done, 29 partly, 12 open.
+Status as of Nov 27, 2026 (night). Score: 46 done, 31 partly, 10 open.
 The old Python host is retired: the site runs entirely on Cloudflare + people's browsers.
 [DONE] works  [PARTLY] what's missing is noted  [OPEN] not started
 Audit and bloat plan: docs/AUDIT_2026-11-27.md
@@ -25,9 +25,9 @@ Audit and bloat plan: docs/AUDIT_2026-11-27.md
 
   Model diversity
   [PARTLY] Model registry: one directory per model (11-27); crew names and the files origin still assume one model per site
-  [OPEN] Run different models at once
+  [PARTLY] Run different models at once: crews, files and directory per model; two models at once pass locally (models_test); only one model is served live
   [OPEN] Deploy models by demand
-  [OPEN] Users choose their model
+  [PARTLY] Users choose their model: picker in the bare page; not yet in the friends app
   [OPEN] Reclaim resources from inactive models
 
   Model replication
@@ -79,7 +79,7 @@ Audit and bloat plan: docs/AUDIT_2026-11-27.md
   [PARTLY] No single point of failure: a crew keeps answering through a meeting-point outage (outage_test); the meeting point is still one service
   [DONE] Devices that can't link directly (home networks) link through the meeting point (RELAY=1 contribute_test)
   [DONE] A meeting point left on old code by a deploy restarts itself on the new code (version stamp)
-  [PARTLY] Memory limits: computers climb to their real limit (climb_test); spill detection built, not deployed (a 16 GB Mac 'held' 48 GB)
+  [PARTLY] Memory limits: computers climb to their real limit (climb_test); spill detection live (live: RTX 18 GB, Mac 10 GB, where they really are)
 
 6. INTELLIGENCE
 ---------------
@@ -106,7 +106,7 @@ Audit and bloat plan: docs/AUDIT_2026-11-27.md
 
 8. SECURITY AND PRIVACY
 -----------------------
-  [PARTLY] Protect conversations from untrusted workers: computers keep their words (first and last layer on the asker's device, 11-27); phones next; devices still see the numbers in the middle (PRIVACY.md)
+  [PARTLY] Protect conversations from untrusted workers: computers keep their words (first and last layer on the asker's device, straight to the chain, 11-27); phones opt in (4-bit copy + exact rows); devices still see the numbers in the middle (PRIVACY.md)
   [DONE] Computational integrity: math checks against another device, bulk-aware measure, checks shaped like real chain traffic (mathcheck_test)
   [DONE] Detect malicious participants: bans for a day kept by the meeting point; cheaters hiding inside the chain found by leaving devices out (mathcheck_test)
   [DONE] Sandboxed worker execution (browser sandbox)
@@ -120,7 +120,7 @@ Audit and bloat plan: docs/AUDIT_2026-11-27.md
   [PARTLY] Working public demo (invite-only test)
   [DONE] Reproducible benchmarks (scripts/bench_concurrency.py)
   [DONE] Architecture and protocols documented (ARCHITECTURE.md)
-  [PARTLY] Modular codebase (two host designs side by side during the move)
+  [PARTLY] Modular codebase: one host design live (the page host); the retired Python host is still in the repo as the test file server (bloat plan in AUDIT_2026-11-27.md)
   [OPEN] License (owner's decision)
   [DONE] Transparent limitations (this file)
   [DONE] Public roadmap (this file)

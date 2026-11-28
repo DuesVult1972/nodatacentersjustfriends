@@ -24,9 +24,9 @@ This is the whole product, not a list to finish before publishing. Status as of 
 
 **Model diversity**
 - 🟡 Model registry: one directory per model (11-27); crew names and the files origin still assume one model per site
-- ⬜ Run different models at once
+- 🟡 Run different models at once: crews, files and directory per model; two models at once pass locally (`models_test`); only one model is served live
 - ⬜ Deploy models by demand
-- ⬜ Users choose their model
+- 🟡 Users choose their model: picker in the bare page; not yet in the friends app
 - ⬜ Reclaim resources from inactive models
 
 **Model replication**
@@ -75,7 +75,7 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - 🟡 No single point of failure: a crew keeps answering through a meeting-point outage (`outage_test`); the meeting point is still one service
 - ✅ Devices that can't link directly (home networks) link through the meeting point (`RELAY=1 contribute_test`)
 - ✅ A meeting point left on old code by a deploy restarts itself on the new code (version stamp)
-- 🟡 Memory limits: computers climb to their real limit (`climb_test`); spill detection built, not deployed (a 16 GB Mac 'held' 48 GB)
+- 🟡 Memory limits: computers climb to their real limit (`climb_test`); spill detection live (live: RTX 18 GB, Mac 10 GB, where they really are)
 
 ## 6. Intelligence
 - ✅ Original model quality (answers match the reference exactly)
@@ -99,7 +99,7 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - 🟡 Scout personality and branding (fox art, name)
 
 ## 8. Security and privacy
-- 🟡 Protect conversations from untrusted workers: computers keep their words (first and last layer on the asker's device, 11-27); phones next; devices still see the numbers in the middle ([PRIVACY.md](PRIVACY.md))
+- 🟡 Protect conversations from untrusted workers: computers keep their words (first and last layer on the asker's device, straight to the chain, 11-27); phones opt in (4-bit copy + exact rows); devices still see the numbers in the middle ([PRIVACY.md](PRIVACY.md))
 - ✅ Computational integrity: math checks against another device, bulk-aware measure, checks shaped like real chain traffic (`mathcheck_test`)
 - ✅ Detect malicious participants: bans for a day kept by the meeting point; cheaters hiding inside the chain found by leaving devices out (`mathcheck_test`)
 - ✅ Sandboxed worker execution (browser sandbox)
@@ -112,7 +112,7 @@ This is the whole product, not a list to finish before publishing. Status as of 
 - 🟡 Working public demo (invite-only test)
 - ✅ Reproducible benchmarks (`scripts/bench_concurrency.py`)
 - ✅ Architecture and protocols documented ([ARCHITECTURE.md](ARCHITECTURE.md))
-- 🟡 Modular codebase (two host designs side by side during the move)
+- 🟡 Modular codebase: one host design live (the page host); the retired Python host is still in the repo as the test file server (bloat plan in AUDIT_2026-11-27.md)
 - ⬜ License (owner's decision)
 - ✅ Transparent limitations (this file)
 - ✅ Public roadmap (this file)
