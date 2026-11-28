@@ -50,6 +50,19 @@ export function crewSlug(m) {
   return 'm_' + String(m).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 28);
 }
 
+// binary frames as text for relayed links (the meeting point's socket carries JSON)
+function toB64(d) {
+  const u = d instanceof Uint8Array ? d : d instanceof ArrayBuffer ? new Uint8Array(d) : new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+  let s = '';
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function fromB64(t) {
+  const bin = atob(t), u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u.buffer;
+}
+
 export const SOCKET_WORKER = `
 let ws = null, timer = null, beat = Date.now(), want = null;
 const stop = () => { clearInterval(timer); timer = null; };
@@ -105,6 +118,8 @@ export class MeetClient {
     this.say = say || (() => {});
     this._score = score; this.owner = owner;
     this.host = null; this.epoch = 0; this.answers = new Map(); this.closed = false;
+    this.relays = new Map(); this.relayOk = new Map();   // links relayed through the meeting point
+    this.relayOnly = !!globalThis.NDC_RELAY_ONLY;        // tests: as if no direct link could open
     this.WS = WebSocketImpl || null;
     this.tries = 0;
     let first;
@@ -151,6 +166,7 @@ export class MeetClient {
     ws.onerror = () => {};
     ws.onmessage = (e) => { if (ws === this.ws) this._on(JSON.parse(e.data)); };
     ws.onclose = (e) => {
+      for (const l of [...this.relays.values()]) l._shut();     // relayed links ride on this socket
       if (ws !== this.ws || this.closed) return;
       if (e && e.code === 4000) { this.closed = true; clearInterval(this.renewTimer); this.say('this device opened the site in another tab'); return; }
       const wait = Math.min(this.retryMaxMs, this.retryMs * 2 ** Math.min(this.tries++, 6)) * (0.75 + Math.random() * 0.5);
@@ -181,6 +197,15 @@ export class MeetClient {
     } else if (m.op === 'rtc') {
       if (m.kind === 'answer') { const w = this.answers.get(m.sid); if (w) w(m.sdp); }
       else if (m.kind === 'offer') this._accept(m).catch((e) => this.say('link from ' + m.from + ' failed: ' + e.message));
+    } else if (m.op === 'relay') {
+      const l = this.relays.get(m.sid); if (l) l._recv(m);
+    } else if (m.op === 'relay_ok') {
+      const w = this.relayOk.get(m.sid); if (w) w();
+    } else if (m.op === 'relay_open') {
+      if (!this.isHost || !['host', 'chat'].includes(m.purpose)) return;
+      const link = this._relayLink(m.from, m.sid);
+      this._send({ op: 'relay_ok', to: m.from, sid: m.sid });
+      const f = m.purpose === 'chat' ? this.onChat : this.onLink; if (f) f(link, m.from);
     } else if (m.op === 'peer') {
       if (this.onPeer) this.onPeer(m);
     } else if (m.op === 'reload') {
@@ -209,10 +234,64 @@ export class MeetClient {
   status(s) { this._send({ op: 'status', ...s }); }
   setRole(role, mem, tier = this.tier) { this.role = role; this.mem = mem; this.tier = tier; this._send({ op: 'role', role, mem, tier }); }
 
-  // a device (purpose 'host') or a person asking (purpose 'chat'): open a link to the host
+  // 11-27 (live: a PC and an iPhone could never open a direct link to a Mac host; some home
+  // networks block it): a link relayed through the meeting point, as messages on the socket
+  // both pages already have. Same shape as a direct link; slower, but it always connects.
+  _relayLink(to, sid) {
+    const self = this;
+    const link = { readyState: 1, binaryType: 'arraybuffer', onmessage: null, onopen: null, onclose: null, onerror: null,
+      listeners: { message: [], close: [] }, relay: true,
+      addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); },
+      removeEventListener(t, f) { const l = this.listeners[t]; if (l) { const i = l.indexOf(f); if (i >= 0) l.splice(i, 1); } },
+      send(d) {
+        if (link.readyState !== 1) throw new Error('relay closed');
+        const bin = typeof d !== 'string';
+        self._send({ op: 'relay', to, sid, b: bin ? 1 : 0, d: bin ? toB64(d) : d });
+      },
+      close() { if (link.readyState !== 1) return; self._send({ op: 'relay', to, sid, close: 1 }); shut(); } };
+    const shut = () => {
+      if (link.readyState === 3) return;
+      link.readyState = 3; self.relays.delete(sid);
+      if (link.onclose) link.onclose({}); for (const f of link.listeners.close) f({});
+    };
+    link._recv = (m) => {
+      if (m.close) return shut();
+      const ev = { data: m.b ? fromB64(m.d) : m.d };
+      if (link.onmessage) link.onmessage(ev); for (const f of link.listeners.message) f(ev);
+    };
+    link._shut = shut;
+    this.relays.set(sid, link);
+    return link;
+  }
+
+  async _relayToHost(to, purpose, timeoutMs) {
+    const sid = `r${this.dev}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    const link = this._relayLink(to, sid);
+    await new Promise((ok, bad) => {
+      const t = setTimeout(() => { this.relayOk.delete(sid); link._shut(); bad(new Error('the host did not accept a relayed link')); }, timeoutMs);
+      this.relayOk.set(sid, () => { clearTimeout(t); this.relayOk.delete(sid); ok(); });
+      this._send({ op: 'relay_open', to, sid, purpose });
+    });
+    link.host = to; link.epoch = this.epoch;
+    this.say(`linked to the host through the meeting point (a direct link couldn't open)`);
+    return link;
+  }
+
+  // a device (purpose 'host') or a person asking (purpose 'chat'): open a link to the host,
+  // direct if the networks allow it, else relayed through the meeting point
   async linkToHost(timeoutMs = 20000, purpose = 'host') {
     if (!this.host || this.isHost) throw new Error('no host to link to');
     const to = this.host;
+    if (this.relayOnly || this.direct === false) return this._relayToHost(to, purpose, timeoutMs);
+    try { return await this._linkDirect(to, Math.min(timeoutMs, this.directMs || 10000), purpose); }
+    catch (e) {
+      if (!this.host || this.host !== to) throw e;
+      this.direct = this.directFails = (this.directFails || 0) + 1 >= 2 ? false : this.direct;   // twice failed: relay from now on
+      return this._relayToHost(to, purpose, timeoutMs);
+    }
+  }
+
+  async _linkDirect(to, timeoutMs, purpose) {
     const pc = new RTCPeerConnection({ iceServers: this.ice });
     const dc = pc.createDataChannel(purpose, { ordered: true });
     const link = dcLink(dc, pc);

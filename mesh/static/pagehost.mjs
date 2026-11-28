@@ -471,6 +471,16 @@ export class RemoteStage {
   }
   async forward(session, pos, X, n) {
     const H = X.length / n;
+    // a relayed link (through the meeting point) carries ~1 MB a message: long prompts go in pieces
+    const per = this.link.relay ? Math.max(1, Math.floor(300000 / (H * 2))) : n;
+    if (n > per) {
+      const out = new Float32Array(n * H);
+      for (let r = 0; r < n; r += per) {
+        const k = Math.min(per, n - r);
+        out.set(await this.forward(session, pos + r, X.subarray(r * H, (r + k) * H), k), r * H);
+      }
+      return out;
+    }
     const f16 = toF16(X);
     const { blob } = await this.call({ op: 'forward', session, start_pos: pos, n, hidden: H, wire: 'f16' },
                                      new Uint8Array(f16.buffer));

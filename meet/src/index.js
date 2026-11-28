@@ -305,6 +305,15 @@ export class Meet {
         for (const t of this.ctx.getWebSockets(to)) t.send(JSON.stringify(out));
         return;
       }
+      case 'relay': case 'relay_open': case 'relay_ok': {   // 11-27: links relayed through here when a direct one can't open
+        const to = String(m.to || '').slice(0, 40);
+        if (!to || !/^[A-Za-z0-9_.:-]{1,80}$/.test(String(m.sid || '')) || (typeof m.d === 'string' && m.d.length > 1400000)) return;
+        const out = { ...m, from: me.dev };
+        delete out.to;
+        const msg = JSON.stringify(out);
+        for (const t of this.ctx.getWebSockets(to)) t.send(msg);
+        return;
+      }
       case 'ban': {                  // 11-27: the host caught a device's math wrong; every later host knows
         const L = this.lease;
         if (!L || L.holder !== me.dev || !/^[A-Za-z0-9_-]{4,40}$/.test(m.dev || '') || m.dev === me.dev) return;

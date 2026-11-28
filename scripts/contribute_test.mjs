@@ -19,6 +19,8 @@ const ROOT = new URL('..', import.meta.url).pathname;
 const require = createRequire(ROOT + 'scripts/package.json');
 const { RTCPeerConnection } = await import(require.resolve('node-datachannel/polyfill'));
 globalThis.RTCPeerConnection = RTCPeerConnection;
+// RELAY=1: as if no direct link could open (some home networks): everything goes through the meeting point
+if (process.env.RELAY) globalThis.NDC_RELAY_ONLY = true;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 globalThis.window = globalThis;
 globalThis.location = new URL(ORIGIN + '/worker');
@@ -121,6 +123,11 @@ try {
   await join('phone-a'); for (let i = 0; i < 400 && !measured(1); i++) await sleep(250);
   await join('phone-b'); for (let i = 0; i < 400 && !measured(2); i++) await sleep(250);
   fails += await ask(`1. laptop + 2 phones (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
+  if (process.env.RELAY) {   // 11-27: the links really went through the meeting point
+    const relayed = ['phone-a', 'phone-b'].every((n) => people[n].link && people[n].link.relay);
+    console.log(`  relayed links: ${relayed ? 'yes, both phones link to the host through the meeting point' : 'NO'}`);
+    if (!relayed) fails++;
+  }
   people.visitor = new Contributor({ meetUrl: MEET, crewUrl: CREW, dev: 'visitor', name: 'visitor', page, hostKit, contribute: false,
     measure: async () => ({ webgpu: true, memoryMb: 32768, msPerLayer: 2, uploadMbps: 50 }),   // strong, but only chatting
     log: (e) => { e.who = 'visitor'; e.t = Date.now(); events.push(e); } });
