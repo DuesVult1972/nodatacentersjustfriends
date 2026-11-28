@@ -2421,9 +2421,38 @@ export async function gpuScore(device) {
 // size again for a day.
 const SPIKE_STEP_MB = 64;
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+// 11-28 (Butch: "accurate ways to spike test for memory... no guessing"): browsers don't report free
+// graphics memory, and reserving memory proves nothing (a 16 GB Mac "held" 48 GB in 4 seconds:
+// macOS hands out memory it doesn't have, compressing or swapping it). So the test proves the
+// memory itself, the same way on every device: each block is filled with random data marked with
+// its number; every 1 GB the GPU adds up EVERY byte held and the page checks each block's total
+// against the known answer (memory that isn't really holding the data can't pass), and that full
+// read is timed: it is what generating every word does, so when memory spills to disk the read
+// slows sharply and the test stops there, keeping only what read back fast.
+const SUM_WG = 256, SUM_GROUPS = 1024;
+const SUM_SRC = `
+@group(0) @binding(0) var<storage, read> src: array<u32>;
+@group(0) @binding(1) var<storage, read_write> out: array<u32>;
+var<workgroup> part: array<u32, ${SUM_WG}>;
+@compute @workgroup_size(${SUM_WG})
+fn main(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) g: vec3<u32>) {
+  let n = arrayLength(&src);
+  var s: u32 = 0u;
+  var i = g.x * ${SUM_WG}u + l.x;
+  loop { if (i >= n) { break; } s = s + src[i]; i = i + ${SUM_WG * SUM_GROUPS}u; }
+  part[l.x] = s;
+  workgroupBarrier();
+  var k = ${SUM_WG / 2}u;
+  loop { if (k == 0u) { break; } if (l.x < k) { part[l.x] = part[l.x] + part[l.x + k]; } workgroupBarrier(); k = k / 2u; }
+  if (l.x == 0u) { out[g.x] = part[0]; }
+}`;
+const u32sum = (u) => { let s = 0; for (let i = 0; i < u.length; i++) s = (s + u[i]) >>> 0; return s; };
+const mark = (k) => (Math.imul(k + 1, 0x9e3779b1) >>> 0);
+
 export async function memorySpike(device, ceilingMb, say, stepMb) {
   say = say || (() => {});
   const SPIKE_STEP_MB = stepMb || 64;   // 11-25: smaller steps for small layers
+  const STEP = SPIKE_STEP_MB * 1048576;
   let cap = ceilingMb;
   try {
     const killed = +localStorage.getItem('qm_spike') || 0;          // killed mid-test last time
@@ -2435,56 +2464,92 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
     const old = JSON.parse(localStorage.getItem('qm_spike_cap') || 'null');
     if (old && Date.now() - old.t < 24 * 3600e3) cap = Math.min(cap, old.mb);
   } catch (e) {}
+  // the random data every block holds (its first word is replaced by the block's own mark)
+  const noise = new Uint8Array(STEP);
+  for (let i = 0; i < noise.length; i += 65536) crypto.getRandomValues(noise.subarray(i, i + 65536));
+  const nu = new Uint32Array(noise.buffer);
+  const base = (u32sum(nu) - nu[0]) >>> 0;
+  const want = (k) => (base + mark(k)) >>> 0;
   const bufs = [];
-  let ok = 0, stop = 'ceiling', bestPerGb = Infinity, noise = null;
+  let ok = 0, stop = 'ceiling', bestPerGb = Infinity, lastPerGb = 0;
   const t0 = performance.now();
+  let pipe = null, outBuf = null, readBuf = null;
+  if (device) {
+    pipe = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code: SUM_SRC }), entryPoint: 'main' } });
+  }
+  // read back everything held: [ms per GB, all blocks correct]
+  const sweep = async () => {
+    const n = bufs.length;
+    if (!device) {
+      const ts = performance.now();
+      let good = true;
+      for (let k = 0; k < n; k++) { if (u32sum(new Uint32Array(bufs[k].buffer)) !== want(k)) good = false; if (k % 8 === 7) await yieldNow(); }
+      return [(performance.now() - ts) / (n * SPIKE_STEP_MB / 1024), good];
+    }
+    const outBytes = n * SUM_GROUPS * 4;
+    if (!outBuf || outBuf.size < outBytes) {
+      if (outBuf) { outBuf.destroy(); readBuf.destroy(); }
+      const size = Math.max(outBytes, 64 * SUM_GROUPS * 4) * 2;
+      outBuf = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      readBuf = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    }
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(pipe);
+    for (let k = 0; k < n; k++) {
+      pass.setBindGroup(0, device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [
+        { binding: 0, resource: { buffer: bufs[k] } },
+        { binding: 1, resource: { buffer: outBuf, offset: k * SUM_GROUPS * 4, size: SUM_GROUPS * 4 } }] }));
+      pass.dispatchWorkgroups(SUM_GROUPS);
+    }
+    pass.end();
+    enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, outBytes);
+    const ts = performance.now();
+    device.queue.submit([enc.finish()]);
+    const read = readBuf.mapAsync(GPUMapMode.READ, 0, outBytes).then(() => true);
+    if (!(await Promise.race([read, sleepMs(30000).then(() => false)]))) return [Infinity, false];
+    const ms = performance.now() - ts;
+    const parts = new Uint32Array(readBuf.getMappedRange(0, outBytes).slice(0));
+    readBuf.unmap();
+    let good = true;
+    for (let k = 0; k < n; k++) if (u32sum(parts.subarray(k * SUM_GROUPS, (k + 1) * SUM_GROUPS)) !== want(k)) { good = false; break; }
+    return [ms / (n * SPIKE_STEP_MB / 1024), good];
+  };
+  const CHECK_MB = device ? 1024 : 256;
   try {
     while (ok + SPIKE_STEP_MB <= cap) {
-      // a hidden tab gets its GPU work held back: wait until it is visible again
-      // 11-26: no waiting for the screen: a background tab's GPU runs at full speed
       try { localStorage.setItem('qm_spike', String(ok + SPIKE_STEP_MB)); } catch (e) {}
+      const k = bufs.length;
       if (!device) {
-        // no WebGPU (WebGL or CPU engine): the layers live in page memory, so test
-        // that. Filling the bytes makes the memory real. (11-25: these devices had
-        // no memory test at all and their limits were learned by crashing loads.)
+        // no WebGPU (WebGL or CPU engine): the layers live in page memory, so test that
         let b = null;
-        try { b = new Uint8Array(SPIKE_STEP_MB * 1048576); b.fill(1); } catch (e) { stop = 'out of memory'; break; }
+        try { b = new Uint8Array(STEP); b.set(noise); new Uint32Array(b.buffer)[0] = mark(k); } catch (e) { stop = 'out of memory'; break; }
         bufs.push(b); ok += SPIKE_STEP_MB;
         await yieldNow();
-        continue;
+      } else {
+        device.pushErrorScope('out-of-memory');
+        const b = device.createBuffer({ size: STEP, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+        device.queue.writeBuffer(b, 0, noise);
+        device.queue.writeBuffer(b, 0, new Uint32Array([mark(k)]));
+        // a step the GPU never confirms ends the test with what was proven
+        const done = await Promise.race([device.queue.onSubmittedWorkDone().then(() => true), sleepMs(15000).then(() => false)]);
+        if (!done) { b.destroy(); stop = 'stalled'; try { device.popErrorScope().catch(() => {}); } catch (e) {} break; }
+        const err = await device.popErrorScope();
+        if (err) { b.destroy(); stop = 'out of memory'; break; }
+        bufs.push(b); ok += SPIKE_STEP_MB;
       }
-      device.pushErrorScope('out-of-memory');
-      const b = device.createBuffer({ size: SPIKE_STEP_MB * 1048576, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
-      // make it real with data that can't be compressed (11-27: zeros compress to nothing on a
-      // Mac, so a 16 GB Mac "held" 48 GB and never slowed down)
-      if (!noise) { noise = new Uint8Array(SPIKE_STEP_MB * 1048576); for (let i = 0; i < noise.length; i += 65536) crypto.getRandomValues(noise.subarray(i, i + 65536)); }
-      device.queue.writeBuffer(b, 0, noise);
-      // a step the GPU never confirms ends the test with what was proven
-      const done = await Promise.race([device.queue.onSubmittedWorkDone().then(() => true), sleepMs(15000).then(() => false)]);
-      if (!done) { b.destroy(); stop = 'stalled'; try { device.popErrorScope().catch(() => {}); } catch (e) {} break; }
-      const err = await device.popErrorScope();
-      if (err) { b.destroy(); stop = 'out of memory'; break; }
-      bufs.push(b); ok += SPIKE_STEP_MB;
-      if (ok % 256 === 0) say(`memory test: ${ok} of ${cap} MB ok`, 'muted');   // 11-27: the target too (the app's ring fills)
-      // 11-27 (live: a 16 GB Mac "held" 48 GB, a 16 GB RTX 32 GB): past its real memory a GPU
-      // quietly borrows system memory or swap, so allocations keep succeeding. Every 1 GB, touch
-      // everything held and time it: real GPU memory stays fast; once the rate per GB gets 3x
-      // worse than the best seen, the memory is spilling: give back the last 1 GB and stop.
-      if (ok % 1024 === 0 && ok >= 2048) {
-        const enc = device.createCommandEncoder();
-        // touch everything held by copying (keeps the random data: zeros would compress again)
-        for (let k = 1; k < bufs.length; k++) enc.copyBufferToBuffer(bufs[k - 1], 0, bufs[k], 0, SPIKE_STEP_MB * 1048576);
-        const ts = performance.now();
-        device.queue.submit([enc.finish()]);
-        const swept = await Promise.race([device.queue.onSubmittedWorkDone().then(() => true), sleepMs(20000).then(() => false)]);
-        const perGb = (performance.now() - ts) / (ok / 1024);
-        bestPerGb = Math.min(bestPerGb, perGb);
-        if (!swept || (ok >= 3072 && perGb > 3 * bestPerGb && perGb > 2)) {
-          const back = Math.min(bufs.length, Math.round(1024 / SPIKE_STEP_MB));
-          for (let k = 0; k < back; k++) { try { bufs.pop().destroy(); } catch (e) {} }
+      if (ok % 256 === 0) say(`memory test: ${ok} of ${cap} MB ok`, 'muted');   // the app's ring fills
+      if (ok % CHECK_MB === 0 || ok + SPIKE_STEP_MB > cap) {
+        const [perGb, good] = await sweep();
+        if (good && perGb < Infinity) { lastPerGb = perGb; if (ok >= CHECK_MB * 2 || ok + SPIKE_STEP_MB > cap) bestPerGb = Math.min(bestPerGb, perGb); }
+        const slow = bestPerGb < Infinity && perGb > 3 * bestPerGb && perGb > 2;
+        if (!good || slow) {
+          // give back the last check's worth: that's where it stopped holding up
+          const back = Math.min(bufs.length, Math.round(CHECK_MB / SPIKE_STEP_MB));
+          for (let j = 0; j < back; j++) { const x = bufs.pop(); try { if (x.destroy) x.destroy(); } catch (e) {} }
           ok -= back * SPIKE_STEP_MB;
-          stop = 'slowed (memory spilling past the GPU)';
-          say(`memory test: slowed at ${ok + back * SPIKE_STEP_MB} MB (${perGb.toFixed(1)} ms per GB vs ${bestPerGb.toFixed(1)}): keeping ${ok} MB`, 'muted');
+          stop = !good ? 'memory did not hold its data' : 'slowed (memory spilling past the GPU)';
+          say(`memory test: ${!good ? 'data did not read back' : `reading slowed to ${perGb.toFixed(1)} ms per GB (best ${bestPerGb.toFixed(1)})`} at ${ok + back * SPIKE_STEP_MB} MB: keeping ${ok} MB`, 'muted');
           break;
         }
       }
@@ -2492,10 +2557,12 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
   } finally {
     for (const b of bufs) if (b.destroy) b.destroy();
     bufs.length = 0;
+    if (outBuf) { try { outBuf.destroy(); readBuf.destroy(); } catch (e) {} }
     try { localStorage.removeItem('qm_spike'); } catch (e) {}
   }
-  say(`memory test: ${ok} MB held (${stop})`, 'ok');
-  return { tested_mb: ok, ceiling_mb: cap, stop, ms: Math.round(performance.now() - t0) };
+  say(`memory test: ${ok} MB held, every byte read back (${stop})`, 'ok');
+  return { tested_mb: ok, ceiling_mb: cap, stop, verified: true, read_ms_per_gb: +(lastPerGb || 0).toFixed(2),
+           best_read_ms_per_gb: bestPerGb < Infinity ? +bestPerGb.toFixed(2) : null, ms: Math.round(performance.now() - t0) };
 }
 
 // Time one layer of a model with dims d on this GPU (ms): the matvecs a layer
@@ -2601,14 +2668,6 @@ export async function probeDevice(d) {
         if (best && best.tested_mb > ceiling) ceiling = Math.min(d.spike_max_mb || STEP_UP_MAX_MB, STEP_UP_MAX_MB, best.tested_mb);
       } catch (e) {}
     }
-    // 11-28 (live: a 16 GB Mac "held" 48 GB even with random data: on Apple and Intel graphics the
-    // GPU shares the computer's memory and a browser's test can't see where it really ends). Those
-    // stop at 65% of the memory the browser reports (a 16 GB Mac: ~10.4 GB, where it really
-    // slowed when the test did catch it). Cards with their own memory keep the slowdown check.
-    try {
-      const vend = String((adapter.info && adapter.info.vendor) || '').toLowerCase();
-      if (/apple|intel/.test(vend) && navigator.deviceMemory > 0) ceiling = Math.min(ceiling, Math.floor(navigator.deviceMemory * 1024 * 0.65));
-    } catch (e) {}
     // 11-25 (Decision #180): the host says what a real share of this model needs.
     // A device whose ceiling is already below it can never carry layers, so the
     // spike only proves enough for one layer (helper jobs: checking, seeding)
