@@ -110,7 +110,7 @@ function same(a, b) {               // constant-time compare
 // 11-27 (Butch: "point domain"): on the main domain the new page answers at the address and
 // for everything it needs; every other path still goes to the old host behind the tunnel, so
 // pages already open on the old site keep working until they reload onto the new one
-const OURS_EXACT = new Set(['/', '/index.html', '/invite', '/invite.html', '/network', '/network.html', '/shader.js', '/healthz',
+const OURS_EXACT = new Set(['/', '/index.html', '/invite', '/invite.html', '/network', '/network.html', '/shader.js', '/healthz', '/diag',
                             '/meet', '/crew', '/crews', '/stats', '/models', '/scout/tokenizer.js']);
 const OURS_PREFIX = ['/static/', '/hub/', '/install/'];
 const ours = (path) => OURS_EXACT.has(path) || OURS_PREFIX.some((p) => path.startsWith(p)) || FILES_GET.includes(path) || FILES_POST.includes(path);
@@ -150,6 +150,9 @@ export default {
       const crew = url.searchParams.get('crew') || crewSlug(modelKey(env, url.searchParams.get('model')));
       if (!CREW_ID.test(crew)) return new Response('bad crew', { status: 400 });
       return env.MEET.get(env.MEET.idFromName(crew)).fetch(req);
+    }
+    if (path === '/diag' && env.DIR) {                 // 11-27: pages report what they're doing
+      return env.DIR.get(env.DIR.idFromName(dirName('default'))).fetch(new Request('https://dir/diag', { method: req.method, body: req.method === 'POST' ? await req.text() : undefined }));
     }
     if ((path === '/crew' || path === '/crews' || path === '/stats') && req.method === 'GET' && env.DIR) {
       const model = modelKey(env, url.searchParams.get('model'));

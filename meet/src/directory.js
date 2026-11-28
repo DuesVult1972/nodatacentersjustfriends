@@ -82,6 +82,18 @@ export class Directory {
       const out = role === 'device' ? await this.placeDevice(dev, mem, prev, model, now, tier) : this.placeVisitor(dev, prev, model);
       return Response.json(out);
     }
+    // 11-27: what each page is doing (its last events), so a stuck device can be diagnosed
+    // without access to it. Kept in memory for 15 minutes; never stored.
+    if (url.pathname === '/diag' && req.method === 'POST') {
+      const r = await req.json().catch(() => null);
+      if (r && /^[A-Za-z0-9_-]{4,40}$/.test(r.dev || '')) {
+        this.diag = this.diag || new Map();
+        this.diag.set(r.dev, { at: now, name: String(r.name || '').slice(0, 40), state: r.state || {}, events: (Array.isArray(r.events) ? r.events : []).slice(-40) });
+        for (const [k, v] of this.diag) if (now - v.at > 900000) this.diag.delete(k);
+      }
+      return Response.json({ ok: true });
+    }
+    if (url.pathname === '/diag') return Response.json({ pages: Object.fromEntries(this.diag || new Map()) });
     if (url.pathname === '/stats') {
       const dev = (url.searchParams.get('dev') || '').slice(0, 40);
       if (!/^[A-Za-z0-9_-]{4,40}$/.test(dev)) return Response.json({ error: 'bad device id' }, { status: 400 });

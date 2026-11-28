@@ -76,6 +76,18 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
                               log: (e) => { (window.NDC_LOG = window.NDC_LOG || []).push(e); if (window.NDC_LOG.length > 500) window.NDC_LOG.shift(); } });
   if (!c.start) throw new Error('bad contributor');
   window.NDC = c;
+  // 11-27: every 15 s this page tells the meeting point its last events (role, host, links),
+  // so a device that's stuck can be diagnosed from anywhere
+  const diag = () => {
+    try {
+      const L = window.NDC_LOG || [];
+      fetch('/diag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dev: c.dev, name: c.name,
+        state: { role: c.role, host: c.meet && c.meet.host, crew: c.crew, contributing: c.contributing, fleet: c.fleet ? c.fleet.status : null,
+                 link: !!c.link, ua: UA.slice(0, 80), code },
+        events: L.slice(-40).map((e) => { const o = { ...e }; delete o.facts; return JSON.stringify(o).slice(0, 300); }) }) }).catch(() => {});
+    } catch (e) {}
+  };
+  setInterval(diag, 15000); setTimeout(diag, 3000);
   await c.start();
 
   // -- Contribute my device: the app's setup screen reads the device's own messages ----------
@@ -89,7 +101,8 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   }, 2000);
   window.NDC_PAGEHOST = {
     startWorkerPage({ say: s }) {
-      uiSay = s; c.say = s;
+      uiSay = (t) => { (window.NDC_LOG = window.NDC_LOG || []).push({ event: 'say', t: String(t).slice(0, 160) }); s(t); };
+      c.say = uiSay; s = uiSay;
       ls.set('ndc_contributing', '1');
       c.contribute();
       s('connected to coordinator');
