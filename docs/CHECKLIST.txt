@@ -1,127 +1,127 @@
-NO DATA CENTERS, JUST FRIENDS - MASTER CHECKLIST
-Status as of Nov 27, 2026 (night). Score: 46 done, 31 partly, 10 open.
-The old Python host is retired: the site runs entirely on Cloudflare + people's browsers.
-[DONE] works  [PARTLY] what's missing is noted  [OPEN] not started
+NO DATA CENTERS, JUST FRIENDS - MASTER CHECKLIST (strict)
+Status as of Nov 28, 2026. Rule (Butch 11-28): an item is DONE only if it is 100% built, tested and working on the live site today. Anything partial is NOT DONE, with what's missing.
+Score: 41 done, 46 not done (of 87).
+
 Audit and bloat plan: docs/AUDIT_2026-11-27.md
 
 1. CORE INFRASTRUCTURE
 ----------------------
-  [PARTLY] Genuine distributed frontier-class inference: the 30B model runs split across home devices; 235B not yet run
-  [DONE] Operation across the public internet (WebRTC between homes, Cloudflare meeting point)
-  [DONE] Cross-platform browser computation (WebGPU, WebGL and CPU paths)
-  [DONE] Heterogeneous hardware (RTX PC and Apple M3/M4 in one crew; phones as helpers)
-  [DONE] Automatic hardware benchmarking (memory test, speed per layer, round trip)
-  [DONE] Automatic model partitioning and distribution (planner + Hugging Face direct download)
-  [PARTLY] No permanent central coordinator: the host role moves between browsers; the meeting point and directory are still one Cloudflare service
-  [DONE] Automatic device discovery and assignment (directory places devices in crews)
+  [NOT DONE] Genuine distributed frontier-class inference: the 30B model runs split across home devices; 235B not yet run -- NOW: the live crew is not answering right now (private askers get no words); 235B never run
+  [DONE]     Operation across the public internet (WebRTC between homes, Cloudflare meeting point)
+  [DONE]     Cross-platform browser computation (WebGPU, WebGL and CPU paths)
+  [DONE]     Heterogeneous hardware (RTX PC and Apple M3/M4 in one crew; phones as helpers)
+  [DONE]     Automatic hardware benchmarking (memory test, speed per layer, round trip)
+  [DONE]     Automatic model partitioning and distribution (planner + Hugging Face direct download)
+  [NOT DONE] No permanent central coordinator: the host role moves between browsers; the meeting point and directory are still one Cloudflare service
+  [DONE]     Automatic device discovery and assignment (directory places devices in crews)
 
 2. SCALING
 ----------
 
   Model size
-  [PARTLY] 30B done; 70B / 235B / 1T+ need more memory per crew (crews already size themselves to the model)
-  [DONE] Crews assembled from the model's memory need
-  [PARTLY] MoE done (Qwen3-30B-A3B); dense models need their own recipes
+  [NOT DONE] 30B done; 70B / 235B / 1T+ need more memory per crew (crews already size themselves to the model)
+  [DONE]     Crews assembled from the model's memory need
+  [NOT DONE] MoE done (Qwen3-30B-A3B); dense models need their own recipes
 
   Model diversity
-  [PARTLY] Model registry: one directory per model (11-27); crew names and the files origin still assume one model per site
-  [PARTLY] Run different models at once: crews, files and directory per model; two models at once pass locally (models_test); only one model is served live
-  [OPEN] Deploy models by demand
-  [PARTLY] Users choose their model: picker in the bare page; not yet in the friends app
-  [OPEN] Reclaim resources from inactive models
+  [NOT DONE] Model registry: one directory per model (11-27); crew names and the files origin still assume one model per site
+  [NOT DONE] Run different models at once: crews, files and directory per model; two models at once pass locally (models_test); only one model is served live
+  [NOT DONE] Deploy models by demand
+  [NOT DONE] Users choose their model: picker in the bare page; not yet in the friends app
+  [NOT DONE] Reclaim resources from inactive models
 
   Model replication
-  [DONE] Multiple independent crews of the same model (directory, 11-27)
-  [DONE] New crews start automatically when the existing ones are full
-  [DONE] Visitors go to the least busy ready crew
-  [DONE] Crews left short of memory merge
-  [DONE] Downloaded weights reused (saved on the device, checked, shared between devices)
+  [DONE]     Multiple independent crews of the same model (directory, 11-27)
+  [DONE]     New crews start automatically when the existing ones are full
+  [DONE]     Visitors go to the least busy ready crew
+  [DONE]     Crews left short of memory merge
+  [DONE]     Downloaded weights reused (saved on the device, checked, shared between devices)
 
   Network capacity
-  [PARTLY] Scale to 100,000+ devices: one directory per model (11-27); splitting by region not built
-  [PARTLY] Thousands of crews and users: the design allows it; tested with a handful
-  [PARTLY] Redistribute hardware by demand: merges, and visitors go to the least busy crew; moving devices between models waits for a second model
-  [OPEN] Decentralized scheduling at scale
+  [NOT DONE] Scale to 100,000+ devices: one directory per model (11-27); splitting by region not built
+  [NOT DONE] Thousands of crews and users: the design allows it; tested with a handful
+  [NOT DONE] Redistribute hardware by demand: merges, and visitors go to the least busy crew; moving devices between models waits for a second model
+  [NOT DONE] Decentralized scheduling at scale
 
 3. PERFORMANCE
 --------------
-  [PARTLY] Usable speed: ~4 words/s for one person, ~9 in total per crew (30B)
-  [DONE] Concurrent answers and batching
-  [PARTLY] Minimize idle computation (hidden tabs work; idle crews don't pick up other work)
-  [PARTLY] Network latency: chain mode and plans weigh round trips; still one hop per device per word
-  [DONE] Slow devices kept off fast crews (they carry nothing, or seed and check math instead)
-  [PARTLY] Throughput grows with compute: yes across crews; not within a crew past ~4 answers
-  [DONE] Efficient model loading (byte ranges from Hugging Face, saved layers, no re-download)
-  [OPEN] Cache and reuse conversation context across questions
-  [PARTLY] Optimize time to the user's goal (Scout answers small questions, crew jobs for big ones)
+  [NOT DONE] Usable speed: ~4 words/s for one person, ~9 in total per crew (30B) -- NOW: crew too slow / not answering live today
+  [DONE]     Concurrent answers and batching
+  [NOT DONE] Minimize idle computation (hidden tabs work; idle crews don't pick up other work)
+  [NOT DONE] Network latency: chain mode and plans weigh round trips; still one hop per device per word
+  [DONE]     Slow devices kept off fast crews (they carry nothing, or seed and check math instead)
+  [NOT DONE] Throughput grows with compute: yes across crews; not within a crew past ~4 answers
+  [DONE]     Efficient model loading (byte ranges from Hugging Face, saved layers, no re-download)
+  [NOT DONE] Cache and reuse conversation context across questions
+  [NOT DONE] Optimize time to the user's goal (Scout answers small questions, crew jobs for big ones)
 
 4. CONTRIBUTION AND FAIRNESS
 ----------------------------
-  [PARTLY] Verified useful computation: math spot checks; credit counted by the host that ran the chain, never by the device (11-27)
-  [DONE] Devices pooled by capability (memory test, speed, crews)
-  [PARTLY] Contributors first: contributors go first in line at their crew's host (11-27); credit is now counted, but doesn't buy faster crews yet
-  [OPEN] Proportionate performance for slower contributors
-  [OPEN] Combine one person's devices into one contribution
-  [DONE] Weaker devices get other useful work: keeping layer pieces for others, checking math (parity_test, mathcheck_test)
-  [DONE] Hardware with no net benefit carries nothing
-  [PARTLY] Prevent contribution spoofing: devices can't credit themselves (only the lease holder's count is accepted); a dishonest host could still inflate counts
-  [DONE] No one user monopolizes a crew (one running + one waiting each)
-  [DONE] Frontier access regardless of hardware (visitors can ask)
+  [NOT DONE] Verified useful computation: math spot checks; credit counted by the host that ran the chain, never by the device (11-27)
+  [DONE]     Devices pooled by capability (memory test, speed, crews)
+  [NOT DONE] Contributors first: contributors go first in line at their crew's host (11-27); credit is now counted, but doesn't buy faster crews yet
+  [NOT DONE] Proportionate performance for slower contributors
+  [NOT DONE] Combine one person's devices into one contribution
+  [DONE]     Weaker devices get other useful work: keeping layer pieces for others, checking math (parity_test, mathcheck_test)
+  [DONE]     Hardware with no net benefit carries nothing
+  [NOT DONE] Prevent contribution spoofing: devices can't credit themselves (only the lease holder's count is accepted); a dishonest host could still inflate counts
+  [NOT DONE] No one user monopolizes a crew (one running + one waiting each) -- NOW: a Deep Brief can still hold every slot (audit item 1, your call)
+  [NOT DONE] Frontier access regardless of hardware (visitors can ask) -- NOW: blocked by the live empty-answer bug
 
 5. RESILIENCE
 -------------
-  [DONE] Recover from worker disconnections (re-plan; answers restart)
-  [DONE] Recover from host failure (lease moves; graceful handover)
-  [DONE] Redistribute interrupted work
-  [PARTLY] Preserve conversation state: answers restart from the beginning on a new chain
-  [DONE] Detect unstable devices: probation after drops, mass drops exempt (parity_test)
-  [DONE] Fluctuating bandwidth and availability (background tabs, reconnects, deploys)
-  [PARTLY] No single point of failure: a crew keeps answering through a meeting-point outage (outage_test); the meeting point is still one service
-  [DONE] Devices that can't link directly (home networks) link through the meeting point (RELAY=1 contribute_test)
-  [DONE] A meeting point left on old code by a deploy restarts itself on the new code (version stamp)
-  [PARTLY] Memory limits: computers climb to their real limit (climb_test); spill detection live (live: RTX 18 GB, Mac 10 GB, where they really are)
+  [DONE]     Recover from worker disconnections (re-plan; answers restart)
+  [DONE]     Recover from host failure (lease moves; graceful handover)
+  [DONE]     Redistribute interrupted work
+  [NOT DONE] Preserve conversation state: answers restart from the beginning on a new chain
+  [DONE]     Detect unstable devices: probation after drops, mass drops exempt (parity_test)
+  [DONE]     Fluctuating bandwidth and availability (background tabs, reconnects, deploys)
+  [NOT DONE] No single point of failure: a crew keeps answering through a meeting-point outage (outage_test); the meeting point is still one service -- NOW: today's Cloudflare limit took the whole site down
+  [DONE]     Devices that can't link directly (home networks) link through the meeting point (RELAY=1 contribute_test)
+  [DONE]     A meeting point left on old code by a deploy restarts itself on the new code (version stamp)
+  [DONE]     Memory limits: computers climb to their real limit (climb_test); spill detection live (live: RTX 18 GB, Mac 10 GB, where they really are)
 
 6. INTELLIGENCE
 ---------------
-  [DONE] Original model quality (answers match the reference exactly)
-  [OPEN] Scout: fast local assistant. OFF since the old host retired: no public 4-bit Qwen3-1.7B in the packing devices read (the community AWQ copies use zero points); routing and on-device Scout code are built
-  [PARTLY] Deep Brief in the page: plan, waves of 4 parts at once, one brief, changes (pageapp_test with a stand-in crew); not yet run on the live crew
-  [OPEN] New information during a running job
-  [PARTLY] Persistent conversation context (per session)
-  [OPEN] Web research, files, tools: gone with the old host (browsers can't fetch other sites; needs the meeting point to fetch)
-  [DONE] Scout never stands in for the crew
+  [NOT DONE] Original model quality (answers match the reference exactly) -- NOW: exact in tests; the live crew returns no words right now
+  [NOT DONE] Scout: fast local assistant. OFF since the old host retired: no public 4-bit Qwen3-1.7B in the packing devices read (the community AWQ copies use zero points); routing and on-device Scout code are built -- NOW: works on computers with a graphics chip (live check passed); phones get no Scout yet
+  [NOT DONE] Deep Brief in the page: plan, waves of 4 parts at once, one brief, changes (pageapp_test with a stand-in crew); not yet run on the live crew
+  [NOT DONE] New information during a running job
+  [NOT DONE] Persistent conversation context (per session)
+  [NOT DONE] Web research, files, tools: gone with the old host (browsers can't fetch other sites; needs the meeting point to fetch)
+  [DONE]     Scout never stands in for the crew
 
 7. USER EXPERIENCE
 ------------------
-  [DONE] Frictionless onboarding (a link and one button)
-  [DONE] One conversation interface
-  [DONE] Automatic background resource management
-  [PARTLY] Productive during long jobs: place in line, jobs keep running while you browse other chats (the app's jobs board runs in the page)
-  [PARTLY] Beautiful answers (Markdown, tables, code); charts not yet
-  [PARTLY] Job progress shown
-  [DONE] Live network visualization: /network page (crews, memory vs need, who's answering, words written) (11-27)
-  [DONE] Notifications when an answer finishes in a background tab (11-27; iPhones only for installed web apps)
-  [DONE] Contribution statistics: "this device has helped write N words" on the page, stored by the directory (11-27)
-  [PARTLY] Scout personality and branding (fox art, name)
+  [DONE]     Frictionless onboarding (a link and one button)
+  [DONE]     One conversation interface
+  [DONE]     Automatic background resource management
+  [NOT DONE] Productive during long jobs: place in line, jobs keep running while you browse other chats (the app's jobs board runs in the page)
+  [NOT DONE] Beautiful answers (Markdown, tables, code); charts not yet
+  [NOT DONE] Job progress shown
+  [DONE]     Live network visualization: /network page (crews, memory vs need, who's answering, words written) (11-27)
+  [DONE]     Notifications when an answer finishes in a background tab (11-27; iPhones only for installed web apps)
+  [DONE]     Contribution statistics: "this device has helped write N words" on the page, stored by the directory (11-27)
+  [NOT DONE] Scout personality and branding (fox art, name)
 
 8. SECURITY AND PRIVACY
 -----------------------
-  [PARTLY] Protect conversations from untrusted workers: computers keep their words (first and last layer on the asker's device, straight to the chain, 11-27); phones opt in (4-bit copy + exact rows); devices still see the numbers in the middle (PRIVACY.md)
-  [DONE] Computational integrity: math checks against another device, bulk-aware measure, checks shaped like real chain traffic (mathcheck_test)
-  [DONE] Detect malicious participants: bans for a day kept by the meeting point; cheaters hiding inside the chain found by leaving devices out (mathcheck_test)
-  [DONE] Sandboxed worker execution (browser sandbox)
-  [DONE] Model weight integrity (SHA-256 per layer)
-  [PARTLY] Protect contributor identities and locations: the page says plainly that linked devices see your internet address (11-27); hiding it needs a relay (TURN) server
-  [DONE] Contributor control: lend all, half or a quarter of the device; close the tab to stop (11-27)
+  [NOT DONE] Protect conversations from untrusted workers: computers keep their words (first and last layer on the asker's device, straight to the chain, 11-27); phones opt in (4-bit copy + exact rows); devices still see the numbers in the middle (PRIVACY.md)
+  [DONE]     Computational integrity: math checks against another device, bulk-aware measure, checks shaped like real chain traffic (mathcheck_test)
+  [DONE]     Detect malicious participants: bans for a day kept by the meeting point; cheaters hiding inside the chain found by leaving devices out (mathcheck_test)
+  [DONE]     Sandboxed worker execution (browser sandbox)
+  [DONE]     Model weight integrity (SHA-256 per layer)
+  [NOT DONE] Protect contributor identities and locations: the page says plainly that linked devices see your internet address (11-27); hiding it needs a relay (TURN) server
+  [DONE]     Contributor control: lend all, half or a quarter of the device; close the tab to stop (11-27)
 
 9. OPEN SOURCE AND ADOPTION
 ---------------------------
-  [DONE] Clear mission and README
-  [PARTLY] Working public demo (invite-only test)
-  [DONE] Reproducible benchmarks (scripts/bench_concurrency.py)
-  [DONE] Architecture and protocols documented (ARCHITECTURE.md)
-  [PARTLY] Modular codebase: one host design live (the page host); the retired Python host is still in the repo as the test file server (bloat plan in AUDIT_2026-11-27.md)
-  [OPEN] License (owner's decision)
-  [DONE] Transparent limitations (this file)
-  [DONE] Public roadmap (this file)
-  [DONE] Easy onboarding for developers: CONTRIBUTING.md, every test runs on one computer (11-27)
+  [NOT DONE] Clear mission and README -- NOW: README still describes the retired Python host (the new /about page is current)
+  [NOT DONE] Working public demo (invite-only test)
+  [NOT DONE] Reproducible benchmarks (scripts/bench_concurrency.py) -- NOW: the benchmark script targets the retired Python host
+  [DONE]     Architecture and protocols documented (ARCHITECTURE.md)
+  [NOT DONE] Modular codebase: one host design live (the page host); the retired Python host is still in the repo as the test file server (bloat plan in AUDIT_2026-11-27.md)
+  [NOT DONE] License (owner's decision)
+  [DONE]     Transparent limitations (this file)
+  [DONE]     Public roadmap (this file)
+  [NOT DONE] Easy onboarding for developers: CONTRIBUTING.md, every test runs on one computer (11-27) -- NOW: CONTRIBUTING still points tests at the retired Python host
