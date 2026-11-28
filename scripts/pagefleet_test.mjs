@@ -23,8 +23,11 @@ try { Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'node
 const dir = mkdtempSync(tmpdir() + '/pf-');
 writeFileSync(`${dir}/shader.mjs`, await (await realFetch(ORIGIN + '/shader.js')).text());
 const page = await import(`${dir}/shader.mjs`); unlinkSync(`${dir}/shader.mjs`);
-const { loadEdges, linkPair, CHAIN_FRAME_BYTES } = await import(ROOT + 'mesh/static/pagehost.mjs');
+const { loadEdges, linkPair, CHAIN_FRAME_BYTES, REMOTE_FRAME_BYTES } = await import(ROOT + 'mesh/static/pagehost.mjs');
 CHAIN_FRAME_BYTES.max = 8 * 1024 * 2;     // 8 rows a message: every prompt goes down the chain in pieces
+REMOTE_FRAME_BYTES.max = 8 * 1024 * 2;    // and through the host the same way (11-28: a big frame failed live)
+// a link that refuses big messages, like a real WebRTC channel (~256 KB): here anything over 8 rows
+const FRAME_CAP = 8 * 1024 * 2 + 4096;
 const { PageFleet } = await import(ROOT + 'mesh/static/pagefleet.mjs');
 const tokMod = await import(ROOT + 'mesh/static/scout_tok.js');
 const tok = tokMod.makeTokenizer(await (await realFetch(ORIGIN + '/host/tokenizer.json')).json());
@@ -43,6 +46,10 @@ const fleet = new PageFleet({ model, edges, budgets, hostMax: 4, workers: 3, set
 const links = {};
 for (const name of ['dev-a', 'dev-b', 'dev-c']) {
   const [hostEnd, devEnd] = linkPair(5);
+  for (const end of [hostEnd, devEnd]) {   // refuse big messages, like a real WebRTC channel
+    const send = end.send;
+    end.send = (d) => { if (d && d.byteLength > FRAME_CAP) throw new Error(`message of ${d.byteLength} bytes is larger than the max message size`); return send(d); };
+  }
   page.workerMain({ shardUrl: '/shard', wsUrl: '', connect: () => devEnd, onStatus: () => {} });
   links[name] = hostEnd;
   await fleet.add(hostEnd, name);   // one at a time: the simulated pages share one localStorage
@@ -61,6 +68,10 @@ async function ask(label) {
 let fails = 0;
 await fleet.ready();
 fails += await ask('3 devices');
+// 11-28: the way through the host (when devices can't link to each other), with every message capped
+fleet.chain = false; fleet.coordinator = null; fleet._schedule(); await fleet.ready();
+fails += await ask('through the host, messages capped (prompts in pieces)');
+fleet.chain = true; fleet.coordinator = null; fleet._schedule(); await fleet.ready();
 // chain mode (11-27): the answers above went device to device, never fell back
 const chainOn = events.some((e) => e.event === 'chain_on'), chainOff = events.filter((e) => e.event === 'chain_off');
 console.log(`chain mode: ${chainOn && !chainOff.length ? 'used, no fallback' : 'NOT USED' + (chainOff.length ? ' (' + chainOff[0].why + ')' : '')}`);

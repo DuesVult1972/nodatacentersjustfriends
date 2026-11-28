@@ -18,6 +18,17 @@ export async function hubEdges(model, base = '', fetchFn = fetch, onProgress = n
   const r = await fetchFn(`${base}/hub/${encodeURIComponent(model)}/edges.json`);
   if (!r.ok) return null;
   const rec = await r.json();
+  // 11-28: kept on the device after the first download (checked against the recipe's checksum
+  // when saved), so a host that restarts is ready in seconds, not minutes
+  const key = `/edges/${encodeURIComponent(model)}/${rec.sha256 || 'nosha'}`;
+  let cache = null;
+  try { cache = await caches.open('ndcjf-edges-v1'); } catch (e) {}
+  if (cache && rec.sha256) {
+    try {
+      const hit = await cache.match(key);
+      if (hit) { const buf = await hit.arrayBuffer(); if (onProgress) onProgress(buf.byteLength, buf.byteLength); return { meta: rec.meta, buf }; }
+    } catch (e) {}
+  }
   const size = rec.parts.reduce((a, [, s, e, op]) => a + (op === 1 ? (e - s) * 2 : e - s), 0);
   const out = new Uint8Array(size);
   let pos = 0, got = 0;
@@ -46,6 +57,7 @@ export async function hubEdges(model, base = '', fetchFn = fetch, onProgress = n
   if (rec.sha256) {
     const h = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', out))).map((b) => b.toString(16).padStart(2, '0')).join('');
     if (h !== rec.sha256) throw new Error('edges from Hugging Face failed the checksum');
+    if (cache) { try { await cache.put(key, new Response(out)); } catch (e) { /* no room: downloads again next time */ } }
   }
   return { meta: rec.meta, buf: out.buffer };
 }
@@ -424,7 +436,8 @@ export function fromF16(u16) {
   return out;
 }
 
-let frameIds = 1;      // unique across every device link: a chain's reply can come back on any of them
+let frameIds = 1;
+export const REMOTE_FRAME_BYTES = { max: 200000 };   // tests set it small to force pieces      // unique across every device link: a chain's reply can come back on any of them
 
 export class RemoteStage {
   // link: WebSocket-shaped (send(ArrayBuffer), onmessage, readyState): a WebRTC channel
@@ -471,8 +484,10 @@ export class RemoteStage {
   }
   async forward(session, pos, X, n) {
     const H = X.length / n;
-    // a relayed link (through the meeting point) carries ~1 MB a message: long prompts go in pieces
-    const per = this.link.relay ? Math.max(1, Math.floor(300000 / (H * 2))) : n;
+    // 11-28 (live: "trying to send message larger than max message size" on a Deep Brief
+    // prompt): every link has a message cap (WebRTC ~256 KB, the relay ~1 MB), so long prompts
+    // always go in pieces, each continuing where the last stopped
+    const per = Math.max(1, Math.floor(REMOTE_FRAME_BYTES.max / (H * 2)));
     if (n > per) {
       const out = new Float32Array(n * H);
       for (let r = 0; r < n; r += per) {
