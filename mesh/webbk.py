@@ -2702,8 +2702,10 @@ export async function probeDevice(d) {
     const budgetMb = d.budget_mb || Math.max(0, Math.floor(mem.tested_mb * share) - reserve);
     // 11-26: kept on this device so its own hosting score uses real numbers (contribute.mjs)
     try { localStorage.setItem('qm_probe', JSON.stringify({ ms_per_layer: +msPerLayer.toFixed(2), tested_mb: mem.tested_mb, stop: mem.stop, budget_mb: budgetMb, t: Date.now() })); } catch (e) {}
+    // 11-28 (Butch: "my Mac has to keep re-downloading layers every time"): which layers this
+    // device has saved, so the plan can hand it the same ones again
     return { ms_per_layer: +msPerLayer.toFixed(2), budget_mb: budgetMb, mem, ident, sig_key: ident && ident.key, scout_local: scoutLocal,
-             kind: ios ? 'ios' : 'desktop', probe_ms: Math.round(performance.now() - t0) };
+             kind: ios ? 'ios' : 'desktop', probe_ms: Math.round(performance.now() - t0), saved: await savedSlices() };
   } finally {
     device.destroy();
   }

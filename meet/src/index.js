@@ -60,6 +60,10 @@ async function passThrough(req, env, url) {
   // 11-27 (backup): the main model's small files are served from here first; the old host only
   // if they're missing (another model, or not exported)
   const main = !url.searchParams.get('model') || url.searchParams.get('model') === 'default';
+  // 11-28: Scout (the small model a capable device runs itself) from the site's own copy, cut
+  // by scripts/make_scout.py into pieces under 25 MiB and stitched back here
+  const scoutRes = await scoutFile(req, url, env);
+  if (scoutRes) return scoutRes;
   // a layer's manifest (size, checksum, layout), saved from the old host: one layer at a time
   if (req.method === 'GET' && url.pathname === '/shard' && url.searchParams.get('meta') === '1' && env.ASSETS) {
     const a = +url.searchParams.get('start'), b = +url.searchParams.get('end');
@@ -88,6 +92,45 @@ async function passThrough(req, env, url) {
   if (env.FILES_TOKEN) h.set('X-NDC-Token', env.FILES_TOKEN);
   const res = await fetch(to, { method: req.method, headers: h, body: req.method === 'POST' ? req.body : undefined });
   return new Response(res.body, { status: res.status, headers: res.headers });
+}
+
+const SCOUT_MODEL = 'Qwen3-1.7B';
+async function scoutFile(req, url, env) {
+  if (req.method !== 'GET' || !env.ASSETS) return null;
+  const asset = (p) => env.ASSETS.fetch(new Request(new URL(p, url.origin), { method: 'GET' }));
+  const asJson = (r) => { const o = new Response(r.body, r); o.headers.set('Content-Type', 'application/json'); o.headers.set('Cache-Control', 'no-store'); return o; };
+  if (url.pathname === '/scout/local/info') {
+    const r = await asset('/scout/info.json');
+    return r.ok ? asJson(r) : null;
+  }
+  const m = url.searchParams.get('model');
+  if (m !== SCOUT_MODEL) return null;
+  let kind = null, meta = null;
+  if (url.pathname === '/shard/head') { kind = 'head'; meta = '/scout/head.json'; }
+  else if (url.pathname === '/shard') {
+    const a = +url.searchParams.get('start'), b = +url.searchParams.get('end');
+    if (!(Number.isInteger(a) && b === a + 1 && a >= 0 && a < 200)) return new Response('Scout comes one layer at a time', { status: 400 });
+    kind = `layer${a}`; meta = `/scout/layers/${a}.json`;
+  }
+  if (!kind) return null;
+  const mr = await asset(meta);
+  if (!mr.ok) return null;
+  if (url.searchParams.get('meta') === '1') return asJson(mr);
+  const man = await mr.json();
+  // stream the pieces in order, one at a time
+  const n = man.parts;
+  const { readable, writable } = new FixedLengthStream(man.bytes);
+  (async () => {
+    try {
+      for (let i = 0; i < n; i++) {
+        const r = await asset(`/scout/parts/${kind}.${String(i).padStart(2, '0')}.bin`);
+        if (!r.ok) throw new Error('missing piece ' + i);
+        await r.body.pipeTo(writable, { preventClose: true });
+      }
+      await writable.close();
+    } catch (e) { try { await writable.abort(e); } catch (e2) {} }
+  })();
+  return new Response(readable, { headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' } });
 }
 
 function token(req, url) {

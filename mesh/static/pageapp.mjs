@@ -122,6 +122,19 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       if (mobile || !navigator.gpu) throw new Error('no Scout on this device');
       const info = await (await fetch('/scout/local/info?kind=computer', { cache: 'no-store' })).json();
       if (!info.available) throw new Error(info.why || 'no Scout here');
+      // 11-28: only with room proven by the memory test (every byte read back); a contributing
+      // device already proved it and set the room aside from the crew
+      let prior = null;
+      try { prior = JSON.parse(localStorage.getItem('qm_scout_local') || 'null'); } catch (e) {}
+      if (!(prior && prior.ok && prior.need_mb >= info.need_mb)) {
+        const ad = await navigator.gpu.requestAdapter();
+        if (!ad) throw new Error('no graphics chip for Scout');
+        const dev = await ad.requestDevice({ requiredLimits: { maxBufferSize: ad.limits.maxBufferSize, maxStorageBufferBindingSize: ad.limits.maxStorageBufferBindingSize } });
+        try {
+          const r = await page.memorySpike(dev, info.need_mb, () => {});
+          if (r.tested_mb < info.need_mb) throw new Error(`Scout needs ${info.need_mb} MB; this device held ${r.tested_mb} MB`);
+        } finally { dev.destroy(); }
+      }
       return page.startLocalScout({ info, say: () => {} });
     })().catch((e) => { scoutP = null; scoutDown = true; throw e; });
     return scoutP;

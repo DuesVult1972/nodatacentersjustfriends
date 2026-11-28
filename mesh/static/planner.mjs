@@ -72,6 +72,28 @@ export function rangesFromPlan(plan, order) {
   return { names, ranges, hostStart: start };
 }
 
+// 11-28 (Butch: "my Mac has to keep re-downloading layers every time we reload"): the plan says how
+// MANY layers each device carries; which ones is free. Pick the order of devices that reuses the
+// most layers they already hold (saved on the device, or loaded right now), so a reload or a new
+// device joining doesn't reshuffle everyone. have: name -> Set of layer numbers.
+export function stickyOrder(plan, order, have) {
+  const carry = order.filter((n) => (plan.layers[n] || 0) > 0);
+  const rest = order.filter((n) => !((plan.layers[n] || 0) > 0));
+  const score = (seq) => {
+    let s = 0, at = 0;
+    for (const n of seq) { const k = plan.layers[n], h = have.get(n); if (h) for (let L = at; L < at + k; L++) if (h.has(L)) s++; at += k; }
+    return s;
+  };
+  if (carry.length > 7) return order;               // 5,040 orders at most; past that keep it as is
+  let best = carry, bestScore = score(carry);
+  const permute = (left, seq) => {
+    if (!left.length) { const sc = score(seq); if (sc > bestScore) { best = seq.slice(); bestScore = sc; } return; }
+    for (let i = 0; i < left.length; i++) permute(left.slice(0, i).concat(left.slice(i + 1)), seq.concat([left[i]]));
+  };
+  permute(carry, []);
+  return best.concat(rest);
+}
+
 // tuples (number, ...picks) compared like Python
 function lt(a, b) {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {

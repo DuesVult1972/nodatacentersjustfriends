@@ -306,6 +306,15 @@ def main() -> None:
         shutil.copy(hf / "edges_meta.json", OUT / "host" / "edges" / "meta")
         shutil.copy(hf / "tokenizer.json", OUT / "scout" / "tokenizer.json")
         shutil.copy(hf / "scout_tokenizer.js", OUT / "scout" / "tokenizer.js")
+    # 11-28: Scout itself (scripts/make_scout.py), the site's fallback copy: devices share it
+    # with each other first
+    sf = ROOT / "scout_files"
+    if (sf / "info.json").exists():
+        (OUT / "scout").mkdir(parents=True, exist_ok=True)
+        for f in ("info.json", "head.json"):
+            shutil.copy(sf / f, OUT / "scout" / f)
+        shutil.copytree(sf / "layers", OUT / "scout" / "layers")
+        shutil.copytree(sf / "parts", OUT / "scout" / "parts")
     # 11-26: recipes for building layers from Hugging Face's copy (mesh/hubrecipe.py)
     from mesh import hubrecipe
     for name in hubrecipe.HUB_REPOS:

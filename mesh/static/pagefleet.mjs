@@ -9,7 +9,7 @@
 //   await fleet.generate(ids, n)   // -> { ids }
 
 import { RemoteStage, PageCoordinator, ChainStage, localStage, encodeFrame } from './pagehost.mjs';
-import { planLatency, carriesLayers, minLayers, rangesFromPlan } from './planner.mjs';
+import { planLatency, carriesLayers, minLayers, rangesFromPlan, stickyOrder } from './planner.mjs';
 
 // Upgrades (Butch 11-26: "we dont want the crew to keep re-planning and never launching but
 // we do want to account for fast devices when they come online"): a device that joins a
@@ -149,6 +149,7 @@ export class PageFleet {
         pings.push(performance.now() - t);
       }
       d.storageMb = +r.storage_mb || 0;
+      d.saved = Array.isArray(r.saved) ? r.saved.slice(0, 2000) : [];
       d.measured = { ms_per_layer: +r.ms_per_layer, budget_mb: +(r.budget_mb ?? 400), kind: r.kind,
                      round_trip_ms: Math.round((Math.min(...pings) + 2) * 10) / 10, mem: r.mem || null };
       d.probeArgs = { op: 'probe', hidden: M.hidden, heads: M.heads, kv_heads: M.kv_heads, head_dim: M.head_dim,
@@ -262,7 +263,7 @@ export class PageFleet {
     const frees = cand.freesReserve && this.usesReserve() && g > -this.upgrade.freeCost;
     if (g < this.upgrade.gain && !frees) return;   // still a clear win (or frees the host)?
     const M = this.model;
-    const { names, ranges } = rangesFromPlan(cand.plan, cand.devs.map((d) => d.name));
+    const { names, ranges } = rangesFromPlan(cand.plan, stickyOrder(cand.plan, cand.devs.map((d) => d.name), this._held()));
     this.upgrading = true;
     this.log({ event: 'upgrade_start', from_ms: this.current.msPerToken, to_ms: cand.plan.ms_per_token, layers: cand.plan.layers });
     // 1. devices not serving now download their new slices while the old chain answers
@@ -368,10 +369,25 @@ export class PageFleet {
     const wait = this.reserveGraceMs - (Date.now() - this.born);
     if (live.every((d) => d.reserve) && wait > 0) { this.status = 'waiting for devices'; clearTimeout(this.timer); this.timer = setTimeout(() => this._schedule(), wait); return; }
     const { devs, plan } = this._planFor(live);
-    const { names, ranges, hostStart } = rangesFromPlan(plan, devs.map((d) => d.name));
+    const { names, ranges, hostStart } = rangesFromPlan(plan, stickyOrder(plan, devs.map((d) => d.name), this._held()));
     this.log({ event: 'plan', layers: plan.layers, host_layers: plan.host_layers, ms_per_token: plan.ms_per_token });
     this.status = 'loading layers';
     await this._apply(plan, names, ranges);
+  }
+
+  // which layers of this model each device holds: saved on it (reported when measured) or loaded now
+  _held() {
+    const M = this.model, out = new Map();
+    for (const d of this.devices.values()) {
+      const h = new Set();
+      for (const k of d.saved || []) {
+        const m = /^(.*):(\d+)-(\d+)$/.exec(k);
+        if (m && (m[1] === M.model_id || m[1] === M.shard_model)) for (let L = +m[2]; L < +m[3]; L++) h.add(L);
+      }
+      if (d.loaded) for (let L = d.loaded[0]; L < d.loaded[1]; L++) h.add(L);
+      out.set(d.name, h);
+    }
+    return out;
   }
 
   async _apply(plan, names, ranges) {
