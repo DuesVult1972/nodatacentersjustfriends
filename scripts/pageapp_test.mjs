@@ -55,5 +55,11 @@ check(st.crew.available === true && st.counts.online === 2, 'status reflects the
 const c2 = await post('/jobs', { mode: 'heavy', messages: [{ role: 'user', content: 'long' }] });
 await post('/jobs/' + c2.id + '/cancel', {});
 check((await get('/jobs/' + c2.id)).status === 'cancelled', 'a job can be cancelled');
+// Contribute: the device's status messages reach the app (11-27: a self-calling wrapper overflowed)
+const heard = [];
+window.NDC_PAGEHOST.startWorkerPage({ say: (t) => heard.push(t) });
+let ok = true;
+try { fakeC.say('speed: 3.9 ms per layer'); } catch (e) { ok = false; console.log('      ' + e.message); }
+check(ok && heard.includes('speed: 3.9 ms per layer') && heard.includes('connected to coordinator'), 'Contribute: device messages reach the app (no loop)');
 console.log(fails ? `${fails} FAILED` : 'PAGE APP JOBS: ALL PASS');
 process.exit(fails ? 1 : 0);
