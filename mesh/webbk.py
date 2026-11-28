@@ -2516,8 +2516,14 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
     return [ms / (n * SPIKE_STEP_MB / 1024), good];
   };
   const CHECK_MB = device ? 1024 : 256;
+  // 11-28 (live: the Mac fell back to WebGL2 after this test): at its real limit a Mac's
+  // graphics chip may drop the whole connection instead of saying "out of memory". That IS the
+  // limit: keep what the last full read proved, less one check, and stop.
+  let lost = null, verified = 0;
+  if (device && device.lost) device.lost.then((i) => { lost = (i && i.message) || 'lost'; });
   try {
     while (ok + SPIKE_STEP_MB <= cap) {
+      if (lost) throw new Error('graphics chip connection lost: ' + lost);
       try { localStorage.setItem('qm_spike', String(ok + SPIKE_STEP_MB)); } catch (e) {}
       const k = bufs.length;
       if (!device) {
@@ -2542,6 +2548,7 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
       if (ok % CHECK_MB === 0 || ok + SPIKE_STEP_MB > cap) {
         const [perGb, good] = await sweep();
         if (good && perGb < Infinity) { lastPerGb = perGb; if (ok >= CHECK_MB * 2 || ok + SPIKE_STEP_MB > cap) bestPerGb = Math.min(bestPerGb, perGb); }
+        if (lost) throw new Error('graphics chip connection lost: ' + lost);
         const slow = bestPerGb < Infinity && perGb > 3 * bestPerGb && perGb > 2;
         if (!good || slow) {
           // give back the last check's worth: that's where it stopped holding up
@@ -2552,8 +2559,15 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
           say(`memory test: ${!good ? 'data did not read back' : `reading slowed to ${perGb.toFixed(1)} ms per GB (best ${bestPerGb.toFixed(1)})`} at ${ok + back * SPIKE_STEP_MB} MB: keeping ${ok} MB`, 'muted');
           break;
         }
+        verified = ok;
       }
     }
+  } catch (e) {
+    const was = ok;
+    ok = Math.max(0, verified - CHECK_MB);
+    stop = 'the graphics chip gave up (its limit)';
+    say(`memory test: the graphics chip gave up at ${was} MB (${String(e.message || e).slice(0, 80)}): keeping ${ok} MB`, 'muted');
+    reportDiag(`memory test: gave up at ${was} MB: ${String(e.message || e).slice(0, 160)}`);
   } finally {
     for (const b of bufs) if (b.destroy) b.destroy();
     bufs.length = 0;
@@ -2675,7 +2689,12 @@ export async function probeDevice(d) {
     const below = d.need_mb && ceiling < d.need_mb;
     const target = below ? Math.min(ceiling, Math.ceil((d.layer_mb || 64) * 1.3 / 0.8 / 64) * 64) : ceiling;
     if (below && d.say) d.say(`a real share of this model needs ${d.need_mb} MB; this device tops out near ${ceiling} MB, so it will help by seeding and checking`, 'muted');
-    const mem = await memorySpike(device, target, d.say);
+    // 11-28: on its own connection to the graphics chip, so hitting the limit can't take down
+    // the one the probe (and the engine after it) uses
+    let mem;
+    const spikeDev = await adapter.requestDevice({ requiredLimits: { maxBufferSize: lim0.maxBufferSize,
+      maxStorageBufferBindingSize: lim0.maxStorageBufferBindingSize } });
+    try { mem = await memorySpike(spikeDev, target, d.say); } finally { try { spikeDev.destroy(); } catch (e) {} }
     if (below) mem.below_share = true;
     // Scout on this device (automatic, 11-21): if it holds Scout's whole small
     // model with room to spare and runs it fast enough, it will run Scout itself;
@@ -3375,6 +3394,8 @@ export async function probeCpu(d) {
 
 function reportDiag(msg) {
   if (typeof location === 'undefined') return;   // not a browser page (tests)
+  // 11-28: /diag/report went to the retired old host; the page's own diagnostics carry it now
+  try { (globalThis.NDC_LOG ||= []).push({ event: 'diag', msg: String(msg).slice(0, 240) }); } catch (e) {}
   const name = new URLSearchParams(location.search).get('name') || 'device';
   try {
     fetch('/diag/report?msg=' + encodeURIComponent(msg) + '&name=' +

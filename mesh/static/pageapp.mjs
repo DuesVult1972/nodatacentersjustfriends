@@ -131,7 +131,9 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
         if (!ad) throw new Error('no graphics chip for Scout');
         const dev = await ad.requestDevice({ requiredLimits: { maxBufferSize: ad.limits.maxBufferSize, maxStorageBufferBindingSize: ad.limits.maxStorageBufferBindingSize } });
         try {
-          const r = await page.memorySpike(dev, info.need_mb, () => {});
+          // the test counts in 64 MB steps: ask for a whole number of steps at or above the need
+          const want = Math.ceil(info.need_mb / 64) * 64;
+          const r = await page.memorySpike(dev, want, () => {});
           if (r.tested_mb < info.need_mb) throw new Error(`Scout needs ${info.need_mb} MB; this device held ${r.tested_mb} MB`);
         } finally { dev.destroy(); }
       }

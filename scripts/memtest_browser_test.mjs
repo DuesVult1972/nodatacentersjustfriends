@@ -15,7 +15,8 @@ window.run = async (mb, broken, gpu) => {
   localStorage.clear();
   const ad = gpu ? await navigator.gpu.requestAdapter() : null;
   const dev = ad ? await ad.requestDevice({ requiredLimits: { maxBufferSize: ad.limits.maxBufferSize, maxStorageBufferBindingSize: ad.limits.maxStorageBufferBindingSize } }) : null;
-  if (broken && dev) { const w = dev.queue.writeBuffer.bind(dev.queue); let n = 0; dev.queue.writeBuffer = (b, o, d, ...r) => { if (d.byteLength > 1000 && ++n === 20) return; return w(b, o, d, ...r); }; }
+  if (broken === 'lose' && dev) { const w = dev.queue.writeBuffer.bind(dev.queue); let n = 0; dev.queue.writeBuffer = (b, o, d, ...r) => { if (d.byteLength > 1000 && ++n === 40) dev.destroy(); return w(b, o, d, ...r); }; }
+  else if (broken && dev) { const w = dev.queue.writeBuffer.bind(dev.queue); let n = 0; dev.queue.writeBuffer = (b, o, d, ...r) => { if (d.byteLength > 1000 && ++n === 20) return; return w(b, o, d, ...r); }; }
   const said = []; const r = await memorySpike(dev, mb, (t) => said.push(t));
   return { ...r, said: said.filter((t) => !/ of /.test(t)) };
 };
@@ -40,6 +41,7 @@ try {
   const check = (label, r, okIf) => { const ok = okIf(r); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}: ${JSON.stringify(r)}`); };
   check('GPU, honest, 2 GB', await ev('run(2048, false, true)'), (r) => r.tested_mb === 2048 && r.verified && r.stop === 'ceiling');
   check('GPU, memory that drops data', await ev('run(2048, true, true)'), (r) => r.tested_mb < 2048 && /did not hold/.test(r.stop));
+  check('GPU connection dropped at the limit (counts as the limit)', await ev("run(4096, 'lose', true)"), (r) => r.tested_mb === 1024 && /gave up/.test(r.stop));
   check('page memory, honest, 512 MB', await ev('run(512, false, false)'), (r) => r.tested_mb === 512 && r.verified);
   ws.close();
 } finally {
