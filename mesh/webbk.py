@@ -3947,9 +3947,13 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
           if (tryHelpers) { const got = await fromSeeds(m, key).catch(() => null); body = got && got.stream; }
           if (!body) {
             if (tryHelpers) continue;
-            const resp = await fetch(url);
-            if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
-            body = resp.body;
+            // 11-27 (the old host retired): Hugging Face's copy first, the site's /shard only if none
+            body = await hubStream(m).catch(() => null);
+            if (!body) {
+              const resp = await fetch(url);
+              if (!resp.ok) throw new Error('shard download: HTTP ' + resp.status);
+              body = resp.body;
+            }
           }
           try {
             await cache.put(key, new Response(body, { headers: { 'Content-Type': 'application/octet-stream' } }));

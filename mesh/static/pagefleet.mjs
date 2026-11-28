@@ -25,7 +25,7 @@ export const STEP_UP_MAX_MB = 49152;  // 11-27: a backstop; the climb stops wher
 // layers one at a time and compares. Near the line: a strike and a recheck with other rows;
 // far off, or three near misses: banned for a day, by every host (the meeting point keeps it).
 export const CHECK = { firstMs: 30000, everyMs: 900000, cos: 0.99, rel: 0.15, nearCos: 0.95, nearRel: 0.35,
-                       strikes: 3, recheckMs: 60000, banMs: 864e5, rows: 4, timeoutMs: 900000 };
+                       strikes: 3, recheckMs: 60000, banMs: 864e5, rows: 4, timeoutMs: 900000, maxMb: 1500 };
 // 11-27: the model's hidden numbers have a few giants (the same few positions, every row);
 // cosine over everything is decided by them, so a device scrambling a third of the rest still
 // scored 0.999. The bulk (everything but the top 1% by size) is compared on its own too, and
@@ -515,9 +515,8 @@ export class PageFleet {
     const members = chain.stages.map((st) => [...this.devices.values()].find((d) => d.stage === st)).filter(Boolean);
     if (!members.length) return null;
     const a = Math.min(...members.map((d) => d.loaded[0])), b = Math.max(...members.map((d) => d.loaded[1]));
-    const outside = [...this.devices.values()].filter((o) => o.alive && o.measured && o.measured.budget_mb > 0 && !members.includes(o) && !this.isBanned(o.name));
-    const checker = outside.find((o) => o.reserve) || outside[0];
-    if (!checker) { this.log({ event: 'chain_check_skipped', why: 'no device outside the chain to check with' }); return null; }
+    const checker = this._checkerFor({ name: '' }, a, b);
+    if (!checker || members.includes(checker)) { this.log({ event: 'chain_check_skipped', why: 'no idle device can rebuild the chain cheaply' }); return null; }
     const session = `ph${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     let y;
     try { y = await chain.forward(session, 0, x0, n); } finally { await chain.reset(session).catch(() => {}); }
@@ -553,11 +552,18 @@ export class PageFleet {
     } finally { this.suspect = null; this.hunting = false; }
   }
 
-  _checkerFor(d) {
-    const ok = (o) => o !== d && o.alive && o.measured && o.measured.budget_mb > 0 && !this.isBanned(o.name);
-    const all = [...this.devices.values()].filter(ok);
-    const busy = (o) => this.stages.includes(o.stage);
-    return all.find((o) => o.reserve) || all.find((o) => !busy(o)) || all.find(busy) || null;
+  // 11-27 (live: the host's own device, carrying 23 layers, was picked to recompute another
+  // device's 25 layers, ~8.8 GB from Hugging Face; a question waited behind it for minutes):
+  // a checker is never a device carrying layers, and a check is skipped when rebuilding the
+  // slice would download more than CHECK.maxMb that the checker doesn't already keep.
+  _checkerFor(d, a = d.loaded && d.loaded[0], b = d.loaded && d.loaded[1]) {
+    const idle = (o) => o !== d && o.alive && o.measured && o.measured.budget_mb > 0 && !this.isBanned(o.name) && !this.stages.includes(o.stage);
+    const cheap = (o) => {
+      const missing = [...Array(Math.max(0, b - a)).keys()].filter((i) => !((this.seeds && this.seeds.get(a + i)) || new Set()).has(o.name)).length;
+      return missing * this.model.layer_bytes / 1e6 <= this.check.maxMb;
+    };
+    const all = [...this.devices.values()].filter(idle);
+    return all.filter(cheap).find((o) => o.reserve) || all.find(cheap) || null;
   }
 
   async _recompute(checker, d, x, n, H) {
@@ -569,7 +575,7 @@ export class PageFleet {
 
   async _checkOne(d, x, y, n, H) {
     const checker = this._checkerFor(d);
-    if (!checker) { this.log({ event: 'math_check_skipped', name: d.name, why: 'no other device to check with' }); return null; }
+    if (!checker) { this.log({ event: 'math_check_skipped', name: d.name, why: 'no idle device can rebuild this slice cheaply' }); return null; }
     let want = await this._recompute(checker, d, x, n, H);
     let v = verdict(y, want), by = checker.name;
     const pass = (q) => q.cos !== null && q.rel !== null && q.cos >= this.check.cos && q.rel <= this.check.rel;

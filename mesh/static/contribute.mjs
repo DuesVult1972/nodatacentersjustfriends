@@ -366,7 +366,9 @@ export class Contributor {
     if (this.selfServe !== false && this.page && this.page.workerMain) {
       const [hostEnd, devEnd] = linkPair(0);
       this.selfLink = hostEnd;
-      this.page.workerMain({ shardUrl: '/shard', wsUrl: '', connect: () => devEnd, onStatus: () => {} })
+      // its troubles show in the log (11-27: a stuck share was invisible)
+      this.page.workerMain({ shardUrl: '/shard', wsUrl: '', connect: () => devEnd,
+                             onStatus: (t) => { if (/error|fail|lost|stopped|out of memory|check/i.test(String(t))) this.log({ event: 'host_device', t: String(t).slice(0, 160) }); } })
         .catch((e) => this.log({ event: 'contribute_self_failed', error: String(e && e.message || e) }));
       this.fleet.add(hostEnd, `${this.name || this.dev} (host)`, { reserve: true });
     }
