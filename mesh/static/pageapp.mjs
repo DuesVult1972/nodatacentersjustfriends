@@ -100,9 +100,12 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     if (c.role !== 'host') announced = false;
   }, 2000);
   window.NDC_PAGEHOST = {
-    startWorkerPage({ say: s }) {
-      uiSay = (t) => { (window.NDC_LOG = window.NDC_LOG || []).push({ event: 'say', t: String(t).slice(0, 160) }); s(t); };
-      c.say = uiSay; s = uiSay;
+    startWorkerPage({ say: appSay }) {
+      // the app's own say, wrapped once (11-27: a wrapper that called itself overflowed the stack
+      // on every device message and broke every device's link)
+      uiSay = (t) => { (window.NDC_LOG = window.NDC_LOG || []).push({ event: 'say', t: String(t).slice(0, 160) }); appSay(t); };
+      c.say = uiSay;
+      const s = uiSay;
       ls.set('ndc_contributing', '1');
       c.contribute();
       s('connected to coordinator');
