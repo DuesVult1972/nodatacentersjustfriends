@@ -2529,7 +2529,7 @@ export async function timeLayerOn(device, d) {
     return total * 1.12;
 }
 
-const STEP_UP_MAX_MB = 6144;
+const STEP_UP_MAX_MB = 16384;   // 11-27: 16 GB cards (in step with pagefleet.mjs)
 export async function probeDevice(d) {
   const t0 = performance.now();
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');

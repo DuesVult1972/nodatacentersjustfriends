@@ -17,7 +17,7 @@ import { planLatency, carriesLayers, minLayers, rangesFromPlan } from './planner
 // online a while, and the last upgrade wasn't recent. The new device downloads its slice
 // while the current chain keeps answering; the swap happens between answers.
 export const UPGRADE = { gain: 0.15, holdMs: 120000, everyMs: 600000, freeCost: 0.25 };
-export const STEP_UP_MAX_MB = 6144;   // keep in step with mesh/webbk.py and mesh/fleet.py
+export const STEP_UP_MAX_MB = 16384;  // 11-27: 16 GB cards (6 GB held an RTX to ~17 layers); keep in step with mesh/webbk.py
 
 // Math checks (11-27, docs/PARITY.md; the Python host's mesh/mathcheck.py rules): while the crew
 // is idle, realistic rows go through each device's slice in a session that looks like any
@@ -325,15 +325,19 @@ export class PageFleet {
     this.stepped = this.stepped || new Map();
     for (const d of this.devices.values()) {
       const m = d.measured, mem = m && m.mem;
+      // 11-27: while the crew is short, keep doubling until the device stops at a real limit
+      // (out of memory, not our ceiling); a step that didn't help ends it for an hour
+      const last = this.stepped.get(d.name) || { at: 0, flat: false };
       if (!d.alive || !m || m.kind !== 'desktop' || !mem || mem.stop !== 'ceiling' || !mem.tested_mb
-          || mem.tested_mb >= STEP_UP_MAX_MB || d.loaded || Date.now() - (this.stepped.get(d.name) || 0) < 3600e3) continue;
-      this.stepped.set(d.name, Date.now());
+          || mem.tested_mb >= STEP_UP_MAX_MB || d.loaded || (last.flat && Date.now() - last.at < 3600e3)) continue;
       try {
-        const want = Math.min(STEP_UP_MAX_MB, Math.floor(mem.tested_mb * 1.6));
+        const want = Math.min(STEP_UP_MAX_MB, Math.floor(mem.tested_mb * 2));
         const { header: r } = await d.stage.call({ ...d.probeArgs, ceiling_mb: want }, undefined, 120000);
-        this.log({ event: 'device_stepped_up', name: d.name, was_mb: m.budget_mb, now_mb: r.budget_mb });
-        if (+r.budget_mb > m.budget_mb) { d.measured = { ...m, budget_mb: +r.budget_mb, mem: r.mem || mem }; raised = true; }
-      } catch (e) { this.log({ event: 'step_up_failed', name: d.name, error: String(e.message || e) }); }
+        this.log({ event: 'device_stepped_up', name: d.name, was_mb: m.budget_mb, now_mb: r.budget_mb, held_mb: r.mem && r.mem.tested_mb });
+        const up = +r.budget_mb > m.budget_mb;
+        this.stepped.set(d.name, { at: Date.now(), flat: !up });
+        if (up) { d.measured = { ...m, budget_mb: +r.budget_mb, mem: r.mem || mem }; raised = true; if (r.mem && r.mem.tested_mb) rememberTest(d.name, r.mem.tested_mb); }
+      } catch (e) { this.stepped.set(d.name, { at: Date.now(), flat: true }); this.log({ event: 'step_up_failed', name: d.name, error: String(e.message || e) }); }
     }
     return raised;
   }
