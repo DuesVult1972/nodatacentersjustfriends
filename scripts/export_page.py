@@ -290,6 +290,8 @@ def main() -> None:
     (OUT / "lite.html").write_text(PAGE.replace("%%CODE%%", code))  # the bare page (tests, fallback)
     (OUT / "invite.html").write_text(INVITE)
     (OUT / "network.html").write_text(NETWORK)
+    from mesh.about_page import about_page          # 11-28: the README for visitors, at /about
+    (OUT / "about.html").write_text(about_page())
     (OUT / "shader.js").write_text(shader_js(code))
     for m in MODULES:
         shutil.copy(STATIC / m, OUT / "static" / m)

@@ -45,7 +45,11 @@ html[data-theme="frontier"][data-bg="fog"]   { --cream: #ebede7; --paper: #f8f9f
 html[data-theme="frontier"][data-bg="sage"] body, html[data-theme="frontier"][data-bg="mint"] body,
 html[data-theme="frontier"][data-bg="sky"] body, html[data-theme="frontier"][data-bg="fog"] body {
   background-image: radial-gradient(rgba(30, 60, 40, .06) 1px, transparent 1px); }
-/* "why" next to the name, and its bubble */
+/* "why" next to the name, and its bubble. 11-28 (Butch): it sits under "Centers,", beside "Just Friends" */
+.brand { display: flex; flex-direction: column; align-items: flex-start; flex: none; }
+.brand .mark { padding: 0 4px; }
+.brand2 { display: flex; align-items: center; gap: 6px; }
+.brand .why-btn { padding: 2px 7px; font-size: 11px; box-shadow: 1px 1px 0 var(--ink); }
 .why-btn { font: 800 12px/1 var(--sans); border: 2px solid var(--ink); background: var(--white); border-radius: 999px;
   padding: 5px 9px; cursor: pointer; box-shadow: 2px 2px 0 var(--ink); }
 #why-pop { position: fixed; z-index: 12; left: 12px; right: 12px; max-width: 460px; background: var(--card);
@@ -1957,8 +1961,9 @@ APP_PAGE = (r"""<!doctype html>
 <body>
 <header class="top"><div class="demo" style="display:none">DEMO DATA — devices, regions, answers and counts on this page are made up</div><div class="wrap">
   <button class="menu-btn" id="menu-btn" onclick="openDrawer()" aria-label="Chats and projects" aria-controls="drawer" aria-expanded="false"><i></i><i></i><i></i></button>
-  <button class="mark" id="home-btn" onclick="go('home')" aria-label="Home">No Data Centers,<br><b>Just Friends</b></button>
-  <button class="why-btn" id="why-btn" onclick="toggleWhy()" aria-expanded="false" aria-controls="why-pop">why?</button>
+  <div class="brand"><button class="mark" id="home-btn" onclick="go('home')" aria-label="Home">No Data Centers,</button>
+  <div class="brand2"><button class="mark" onclick="go('home')" tabindex="-1" aria-hidden="true"><b>Just Friends</b></button>
+  <button class="why-btn" id="why-btn" onclick="toggleWhy()" aria-expanded="false" aria-controls="why-pop">why?</button></div></div>
   <div class="spacer"></div>
   <span class="pulse" id="pulse" aria-live="polite" role="button" tabindex="0" title="See the devices in the crew" onclick="go('gear')" onkeydown="if(event.key==='Enter')go('gear')"><i></i>…</span>
   <button class="btn small" id="new-btn" onclick="go('chat/' + newChat().id)" aria-label="New chat">+ New</button>
@@ -1979,7 +1984,7 @@ APP_PAGE = (r"""<!doctype html>
     <li><b>Your chats stay on your device.</b> A question passes through friends’ devices only while it’s being answered.</li>
     <li><b>Nobody owns it.</b> Any device can help, and the network finds the fastest friends nearby.</li>
     <li><b>Why the wait sometimes:</b> big jobs take turns on friends’ devices. While you wait, Scout helps you shape a better question.</li>
-  </ul></div>
+  </ul><p style="margin:10px 0 0"><a href="/about" style="font-weight:800;color:var(--ink)">How it works, who can see what, and where it stands →</a></p></div>
 <div id="drawer-back" hidden onclick="closeDrawer()"></div>
 <aside id="drawer" aria-label="Chats and projects" hidden><div class="dhead"><b>Your chats</b><button class="x" onclick="closeDrawer()" aria-label="Close">×</button></div>
   <div class="row"><button class="btn small" onclick="go('chat/' + newChat().id)">+ New chat</button><button class="btn alt small" onclick="go('chats'); setTimeout(() => startNewProject(), 50)">+ New project</button></div>
