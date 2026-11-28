@@ -658,10 +658,10 @@ export async function makeGpuEdges(device, { vocab, hidden: H, eps, embed, head,
   const abg = device.createBindGroup({ layout: am.getBindGroupLayout(0), entries: [
     { binding: 0, resource: { buffer: logits } }, { binding: 1, resource: { buffer: bestBuf } },
     { binding: 2, resource: { buffer: au } }] });
-  return {
-    ...cpu,
-    gpu: true,
-    async next(h) {
+  // 11-28 (live: "Buffer already has an outstanding map pending"): a Deep Brief runs several
+  // answers at once and they share this one output layer and its buffers, so they take turns
+  let turn = Promise.resolve();
+  const pick = async (h) => {
       let ss = 0;
       for (let i = 0; i < H; i++) ss += h[i] * h[i];
       const inv = 1 / Math.sqrt(ss / H + eps);
@@ -686,6 +686,14 @@ export async function makeGpuEdges(device, { vocab, hidden: H, eps, embed, head,
         if (v > bv || (v === bv && i < bi)) { bv = v; bi = i; }
       }
       return bi;
+  };
+  return {
+    ...cpu,
+    gpu: true,
+    next(h) {
+      const run = turn.then(() => pick(h));
+      turn = run.catch(() => {});
+      return run;
     },
   };
 }
