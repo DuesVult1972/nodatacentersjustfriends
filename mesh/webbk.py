@@ -2601,6 +2601,14 @@ export async function probeDevice(d) {
         if (best && best.tested_mb > ceiling) ceiling = Math.min(d.spike_max_mb || STEP_UP_MAX_MB, STEP_UP_MAX_MB, best.tested_mb);
       } catch (e) {}
     }
+    // 11-28 (live: a 16 GB Mac "held" 48 GB even with random data: on Apple and Intel graphics the
+    // GPU shares the computer's memory and a browser's test can't see where it really ends). Those
+    // stop at 65% of the memory the browser reports (a 16 GB Mac: ~10.4 GB, where it really
+    // slowed when the test did catch it). Cards with their own memory keep the slowdown check.
+    try {
+      const vend = String((adapter.info && adapter.info.vendor) || '').toLowerCase();
+      if (/apple|intel/.test(vend) && navigator.deviceMemory > 0) ceiling = Math.min(ceiling, Math.floor(navigator.deviceMemory * 1024 * 0.65));
+    } catch (e) {}
     // 11-25 (Decision #180): the host says what a real share of this model needs.
     // A device whose ceiling is already below it can never carry layers, so the
     // spike only proves enough for one layer (helper jobs: checking, seeding)
