@@ -286,6 +286,7 @@ body[data-view="chat"] footer.composer .wrap { max-width: 1120px; }
 .track li.now { background: var(--mustard); color: var(--ink); }
 details.why summary { cursor: pointer; font-weight: 700; font-size: 14px; }
 details.why p { margin: 6px 0 0; font-size: 14px; color: var(--muted); }
+#homebox { padding-bottom: 170px; }
 footer.composer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; padding: 20px 0 12px;
   background: linear-gradient(transparent, var(--bg) 26%); }
 form.ask { display: flex; gap: 8px; background: var(--white); border: var(--bw) solid var(--ink);
@@ -648,22 +649,43 @@ window.addEventListener('hashchange', route);
 // ---- home ---------------------------------------------------------------------
 function paintHome() {
   const box = $('#homebox'); if (!box || VIEW !== 'home') return;
-  const recent = chatsSorted().slice(0, 5), projs = Object.values(DB.projects).sort((a, b) => b.created - a.created);
+  // 11-28 (Butch: projects were pushed down behind the "Tell Scout" box by older chats):
+  // projects first, then the 4 newest chats; the page keeps room below for the box
+  const recent = chatsSorted().slice(0, 4), projs = Object.values(DB.projects).sort((a, b) => b.created - a.created);
   box.innerHTML = '';
+  const hp = el('h2', 'sec', box, 'Projects');
+  const np = el('button', 'btn alt small', hp, '+ New project'); np.id = 'home-newproj'; np.onclick = () => { go('chats'); setTimeout(() => startNewProject(), 50); };
+  const pl = el('div', 'list', box);
+  if (!projs.length) el('div', 'empty', pl, 'Projects keep related chats together, with notes Scout passes to the crew.');
+  for (const p of projs) projRow(pl, p);
   const h = el('h2', 'sec', box, 'Recent chats');
   const all = el('button', 'link', h, recent.length ? 'see all' : ''); all.onclick = () => go('chats');
   const list = el('div', 'list', box);
   if (!recent.length) el('div', 'empty', list, 'No chats yet. Type below and we’ll start one.');
   for (const c of recent) chatItem(list, c, false);
-  const hp = el('h2', 'sec', box, 'Projects');
-  const np = el('button', 'btn alt small', hp, '+ New project'); np.id = 'home-newproj'; np.onclick = () => { go('chats'); setTimeout(() => startNewProject(), 50); };
-  const pl = el('div', 'list', box);
-  if (!projs.length) el('div', 'empty', pl, 'Projects keep related chats together, with notes Scout passes to the crew.');
-  for (const p of projs) {
-    const it = el('div', 'item', pl), o = el('button', 'open', it);
-    el('b', '', o, '📁 ' + p.name); el('span', 'note', o, chatsSorted(p.id).length + ' chat' + (chatsSorted(p.id).length === 1 ? '' : 's'));
-    o.onclick = () => { OPENPROJ = p.id; go('chats'); };
-  }
+}
+function projRow(parent, p) {
+// 11-28 (Butch: "projects needs the same swipe... as the chats have and 3 dots"): the same
+  // iOS-style row as a chat: swipe left (or tap ⋯) for New chat / Edit / Delete
+  const it = el('div', 'item swipe projrow', parent); it.style.flex = '1';
+  const tray = el('div', 'tray', it);
+  const nb = el('button', 't-move', tray, '+ Chat'); nb.type = 'button'; nb.onclick = () => go('chat/' + newChat(p.id).id);
+  const eb = el('button', 't-ren', tray, 'Edit'); eb.type = 'button'; eb.onclick = () => { EDIT = { kind: 'edit-proj', id: p.id }; paintChats(); };
+  const db = el('button', 't-del', tray, 'Delete'); db.type = 'button'; db.onclick = () => deleteProject(p.id);
+  for (const b of tray.children) b.tabIndex = -1;
+  const face = el('div', 'face', it);
+  const o = el('button', 'open', face); el('b', '', o, '📁 ' + p.name);
+  const bits = [];
+  const n = chatsSorted(p.id).length; bits.push(`${n} chat${n === 1 ? '' : 's'}`);
+  if (p.note) bits.push('has notes for the crew');
+  if ((p.memory || []).length) bits.push(`remembers ${p.memory.length} thing${p.memory.length === 1 ? '' : 's'}`);
+  el('span', 'note', o, bits.join(' · '));
+  o.onclick = () => { if (it.classList.contains('opened')) { closeSwipes(); return; } go('chat/' + newChat(p.id).id); };
+  const more = el('button', 'more', face, '⋯'); more.type = 'button'; more.setAttribute('aria-label', 'Options for ' + p.name);
+  more.setAttribute('aria-expanded', 'false');
+  more.onclick = () => { const was = it.classList.contains('opened'); closeSwipes(); if (!was) openSwipe(it); };
+  wireSwipe(it, face);
+  return it;
 }
 // ---- chats + projects ------------------------------------------------------------
 let OPENPROJ = null, EDIT = null;   // EDIT = {kind, id} for an inline rename / confirm
@@ -863,26 +885,7 @@ function paintChats() {
       f.onsubmit = (ev) => { ev.preventDefault(); p.name = inp.value.trim().slice(0, 40) || p.name; p.note = note.value.trim().slice(0, 600); EDIT = null; save(); paintChats(); };
       sec.removeChild(head); sec.prepend(f); continue;
     }
-    // 11-28 (Butch: "projects needs the same swipe... as the chats have and 3 dots"): the same
-    // iOS-style row as a chat: swipe left (or tap ⋯) for New chat / Edit / Delete
-    const it = el('div', 'item swipe projrow', head); it.style.flex = '1';
-    const tray = el('div', 'tray', it);
-    const nb = el('button', 't-move', tray, '+ Chat'); nb.type = 'button'; nb.onclick = () => go('chat/' + newChat(p.id).id);
-    const eb = el('button', 't-ren', tray, 'Edit'); eb.type = 'button'; eb.onclick = () => { EDIT = { kind: 'edit-proj', id: p.id }; paintChats(); };
-    const db = el('button', 't-del', tray, 'Delete'); db.type = 'button'; db.onclick = () => deleteProject(p.id);
-    for (const b of tray.children) b.tabIndex = -1;
-    const face = el('div', 'face', it);
-    const o = el('button', 'open', face); el('b', '', o, '📁 ' + p.name);
-    const bits = [];
-    const n = chatsSorted(p.id).length; bits.push(`${n} chat${n === 1 ? '' : 's'}`);
-    if (p.note) bits.push('has notes for the crew');
-    if ((p.memory || []).length) bits.push(`remembers ${p.memory.length} thing${p.memory.length === 1 ? '' : 's'}`);
-    el('span', 'note', o, bits.join(' · '));
-    o.onclick = () => { if (it.classList.contains('opened')) { closeSwipes(); return; } go('chat/' + newChat(p.id).id); };
-    const more = el('button', 'more', face, '⋯'); more.type = 'button'; more.setAttribute('aria-label', 'Options for ' + p.name);
-    more.setAttribute('aria-expanded', 'false');
-    more.onclick = () => { const was = it.classList.contains('opened'); closeSwipes(); if (!was) openSwipe(it); };
-    wireSwipe(it, face);
+    projRow(head, p);
     const list = el('div', 'list', sec);
     const cs = chatsSorted(p.id);
     if (!cs.length) el('div', 'empty', list, 'No chats in this project yet.');
