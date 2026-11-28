@@ -17,7 +17,7 @@ import { planLatency, carriesLayers, minLayers, rangesFromPlan } from './planner
 // online a while, and the last upgrade wasn't recent. The new device downloads its slice
 // while the current chain keeps answering; the swap happens between answers.
 export const UPGRADE = { gain: 0.15, holdMs: 120000, everyMs: 600000, freeCost: 0.25 };
-export const STEP_UP_MAX_MB = 16384;  // 11-27: 16 GB cards (6 GB held an RTX to ~17 layers); keep in step with mesh/webbk.py
+export const STEP_UP_MAX_MB = 49152;  // 11-27: a backstop; the climb stops where the GPU says out of memory (keep in step with mesh/webbk.py)
 
 // Math checks (11-27, docs/PARITY.md; the Python host's mesh/mathcheck.py rules): while the crew
 // is idle, realistic rows go through each device's slice in a session that looks like any
@@ -49,12 +49,12 @@ const TESTS_KEY = 'ndc_tests', TEST_TTL_MS = 12 * 3600e3;
 function rememberedTest(dev) {
   try { const t = JSON.parse(globalThis.localStorage.getItem(TESTS_KEY) || '{}')[dev]; return t && Date.now() - t.at < TEST_TTL_MS ? t : null; } catch (e) { return null; }
 }
-function rememberTest(dev, testedMb) {
+function rememberTest(dev, testedMb, kind = '') {
   try {
     const all = JSON.parse(globalThis.localStorage.getItem(TESTS_KEY) || '{}');
     for (const [k, v] of Object.entries(all)) if (Date.now() - v.at > TEST_TTL_MS) delete all[k];
     const old = all[dev];
-    all[dev] = { tested_mb: old && Date.now() - old.at < TEST_TTL_MS ? Math.max(old.tested_mb, testedMb) : testedMb, at: Date.now() };
+    all[dev] = { tested_mb: old && Date.now() - old.at < TEST_TTL_MS ? Math.max(old.tested_mb, testedMb) : testedMb, at: Date.now(), kind: kind || (old && old.kind) || '' };
     globalThis.localStorage.setItem(TESTS_KEY, JSON.stringify(all));
   } catch (e) {}
 }
@@ -131,8 +131,9 @@ export class PageFleet {
     const M = this.model;
     // 11-27 (the Python host's rule): a device tested in the last 12 h is not pushed past what
     // it already proved (the memory test is what kills phones)
+    // (phones and tablets only: computers climb, and start from their own best, 11-27)
     const known = rememberedTest(name);
-    const spikeMax = known ? Math.min(this.spikeMaxMb || 16384, known.tested_mb) : this.spikeMaxMb;
+    const spikeMax = known && known.kind !== 'desktop' ? Math.min(this.spikeMaxMb || 16384, known.tested_mb) : this.spikeMaxMb;
     try {
       const layerMb = Math.floor(M.layer_bytes / 1e6) + 1;
       const { header: r } = await stage.call({
@@ -155,13 +156,17 @@ export class PageFleet {
         need_mb: Math.ceil(minLayers(M.layers) * M.layer_bytes / 1e6 / 0.8), spike_max_mb: this.spikeMaxMb };
       if (this.measureOverride) Object.assign(d.measured, this.measureOverride(name, d.measured) || {});
       d.since = Date.now();
-      if (r.mem && r.mem.tested_mb > 0) rememberTest(name, r.mem.tested_mb);
+      if (r.mem && r.mem.tested_mb > 0) rememberTest(name, r.mem.tested_mb, r.kind);
       this.log({ event: 'device_measured', name, ...d.measured, ...(known ? { remembered_mb: known.tested_mb } : {}) });
     } catch (e) {
       this.log({ event: 'probe_failed', name, error: String(e.message || e) });
       d.measured = { ms_per_layer: 1e6, budget_mb: 0, kind: 'no-gpu', round_trip_ms: 1e6 };
     }
     if (!d.alive) return;
+    if (d.measured && d.measured.kind === 'desktop' && d.measured.mem && d.measured.mem.stop === 'ceiling') {
+      await this.climb(d).catch(() => {});
+      if (!d.alive) return;
+    }
     if (this.onProbation(d)) {
       this.log({ event: 'probation', name, minutes: Math.round(this.probationMs / 60000), note: 'dropped while carrying layers: steady first' });
       const t = setTimeout(() => { if (d.alive && this.coordinator) this._watchUpgrade(d); }, this.probationMs + 1000);
@@ -320,10 +325,20 @@ export class PageFleet {
 
   // 11-26: short of memory -> graphics-chip devices whose memory test stopped at the
   // browser's guess (not a real limit) test higher, once an hour each (mesh/fleet.py _step_up)
-  async _stepUp() {
+  // 11-27 (Butch: "use capable devices fully"): a computer climbs to its real limit right after it
+  // joins (double, test, repeat), before it gets layers, not only when the crew runs short
+  async climb(d) {
+    for (let i = 0; i < 6 && d.alive && !d.loaded; i++) {
+      const was = d.measured && d.measured.budget_mb;
+      const up = await this._stepUp([d]);
+      if (!up || !d.measured || d.measured.budget_mb <= was) break;
+    }
+  }
+
+  async _stepUp(only = null) {
     let raised = false;
     this.stepped = this.stepped || new Map();
-    for (const d of this.devices.values()) {
+    for (const d of only || this.devices.values()) {
       const m = d.measured, mem = m && m.mem;
       // 11-27: while the crew is short, keep doubling until the device stops at a real limit
       // (out of memory, not our ceiling); a step that didn't help ends it for an hour

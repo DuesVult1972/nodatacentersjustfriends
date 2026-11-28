@@ -2529,7 +2529,7 @@ export async function timeLayerOn(device, d) {
     return total * 1.12;
 }
 
-const STEP_UP_MAX_MB = 16384;   // 11-27: 16 GB cards (in step with pagefleet.mjs)
+const STEP_UP_MAX_MB = 49152;   // 11-27: a backstop only: the climb stops where the GPU says out of memory (in step with pagefleet.mjs)
 export async function probeDevice(d) {
   const t0 = performance.now();
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
@@ -2567,7 +2567,15 @@ export async function probeDevice(d) {
     // 16 GB Mac). When the crew is short, the host asks a device whose test stopped at that
     // guess (not at a real limit) to test higher. GPU memory lives in the browser's GPU
     // process: running out is an error there, not a crashed tab. Capped at STEP_UP_MAX_MB.
-    if (d.ceiling_mb && !ios) ceiling = Math.min(d.spike_max_mb || 16384, Math.max(ceiling, Math.min(d.ceiling_mb, STEP_UP_MAX_MB)));
+    if (d.ceiling_mb && !ios) ceiling = Math.min(d.spike_max_mb || STEP_UP_MAX_MB, Math.max(ceiling, Math.min(d.ceiling_mb, STEP_UP_MAX_MB)));
+    // 11-27 (host-independent): a computer starts at the most it ever proved, with any host
+    // (the old host remembered; a page host is any browser and starts out knowing nothing)
+    if (!ios) {
+      try {
+        const best = JSON.parse(localStorage.getItem('qm_probe') || 'null');
+        if (best && best.tested_mb > ceiling) ceiling = Math.min(d.spike_max_mb || STEP_UP_MAX_MB, STEP_UP_MAX_MB, best.tested_mb);
+      } catch (e) {}
+    }
     // 11-25 (Decision #180): the host says what a real share of this model needs.
     // A device whose ceiling is already below it can never carry layers, so the
     // spike only proves enough for one layer (helper jobs: checking, seeding)
