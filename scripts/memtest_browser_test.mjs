@@ -20,6 +20,13 @@ window.run = async (mb, broken, gpu) => {
   const said = []; const r = await memorySpike(dev, mb, (t) => said.push(t));
   return { ...r, said: said.filter((t) => !/ of /.test(t)) };
 };
+window.probe = async () => {
+  const m = await import('/shader.js'); localStorage.clear();
+  const said = [];
+  const r = await m.probeDevice({ hidden: 1024, heads: 16, kv_heads: 8, head_dim: 128, intermediate: 3072, bits: 8,
+    layer_mb: 30, need_mb: 400, spike_max_mb: 2048, ceiling_mb: 2048, say: (t) => said.push(t) });
+  return { ms_per_layer: r.ms_per_layer, kind: r.kind, mem: r.mem, webgl: said.some((t) => /WebGL|failed its WebGPU/.test(t)) };
+};
 window.ready = true;
 </script>`;
 const srv = http.createServer((req, res) => {
@@ -42,6 +49,7 @@ try {
   check('GPU, honest, 2 GB', await ev('run(2048, false, true)'), (r) => r.tested_mb === 2048 && r.verified && r.stop === 'ceiling');
   check('GPU, memory that drops data', await ev('run(2048, true, true)'), (r) => r.tested_mb < 2048 && /did not hold/.test(r.stop));
   check('GPU connection dropped at the limit (counts as the limit)', await ev("run(4096, 'lose', true)"), (r) => r.tested_mb === 1024 && /gave up/.test(r.stop));
+  check('the full device check (as on a live device) stays on WebGPU and proves memory', await ev('probe()'), (r) => r && r.ms_per_layer > 0 && r.mem && r.mem.tested_mb >= 1024 && r.mem.verified && !r.webgl);
   check('page memory, honest, 512 MB', await ev('run(512, false, false)'), (r) => r.tested_mb === 512 && r.verified);
   ws.close();
 } finally {

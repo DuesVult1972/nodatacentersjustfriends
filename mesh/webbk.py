@@ -2692,8 +2692,10 @@ export async function probeDevice(d) {
     // 11-28: on its own connection to the graphics chip, so hitting the limit can't take down
     // the one the probe (and the engine after it) uses
     let mem;
-    const spikeDev = await adapter.requestDevice({ requiredLimits: { maxBufferSize: lim0.maxBufferSize,
-      maxStorageBufferBindingSize: lim0.maxStorageBufferBindingSize } });
+    // (a fresh adapter: one adapter makes only one device; 11-28 live: "adapter is consumed")
+    const spikeAd = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) || await navigator.gpu.requestAdapter();
+    const spikeDev = await spikeAd.requestDevice({ requiredLimits: { maxBufferSize: spikeAd.limits.maxBufferSize,
+      maxStorageBufferBindingSize: spikeAd.limits.maxStorageBufferBindingSize } });
     try { mem = await memorySpike(spikeDev, target, d.say); } finally { try { spikeDev.destroy(); } catch (e) {} }
     if (below) mem.below_share = true;
     // Scout on this device (automatic, 11-21): if it holds Scout's whole small
