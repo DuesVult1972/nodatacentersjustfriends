@@ -2436,7 +2436,7 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
     if (old && Date.now() - old.t < 24 * 3600e3) cap = Math.min(cap, old.mb);
   } catch (e) {}
   const bufs = [];
-  let ok = 0, stop = 'ceiling';
+  let ok = 0, stop = 'ceiling', bestPerGb = Infinity;
   const t0 = performance.now();
   try {
     while (ok + SPIKE_STEP_MB <= cap) {
@@ -2463,6 +2463,27 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
       if (err) { b.destroy(); stop = 'out of memory'; break; }
       bufs.push(b); ok += SPIKE_STEP_MB;
       if (ok % 256 === 0) say(`memory test: ${ok} of ${cap} MB ok`, 'muted');   // 11-27: the target too (the app's ring fills)
+      // 11-27 (live: a 16 GB Mac "held" 48 GB, a 16 GB RTX 32 GB): past its real memory a GPU
+      // quietly borrows system memory or swap, so allocations keep succeeding. Every 1 GB, touch
+      // everything held and time it: real GPU memory stays fast; once the rate per GB gets 3x
+      // worse than the best seen, the memory is spilling: give back the last 1 GB and stop.
+      if (ok % 1024 === 0 && ok >= 2048) {
+        const enc = device.createCommandEncoder();
+        for (const x of bufs) enc.clearBuffer(x);
+        const ts = performance.now();
+        device.queue.submit([enc.finish()]);
+        const swept = await Promise.race([device.queue.onSubmittedWorkDone().then(() => true), sleepMs(20000).then(() => false)]);
+        const perGb = (performance.now() - ts) / (ok / 1024);
+        bestPerGb = Math.min(bestPerGb, perGb);
+        if (!swept || (ok >= 3072 && perGb > 3 * bestPerGb && perGb > 2)) {
+          const back = Math.min(bufs.length, Math.round(1024 / SPIKE_STEP_MB));
+          for (let k = 0; k < back; k++) { try { bufs.pop().destroy(); } catch (e) {} }
+          ok -= back * SPIKE_STEP_MB;
+          stop = 'slowed (memory spilling past the GPU)';
+          say(`memory test: slowed at ${ok + back * SPIKE_STEP_MB} MB (${perGb.toFixed(1)} ms per GB vs ${bestPerGb.toFixed(1)}): keeping ${ok} MB`, 'muted');
+          break;
+        }
+      }
     }
   } finally {
     for (const b of bufs) if (b.destroy) b.destroy();
