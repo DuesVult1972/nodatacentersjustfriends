@@ -132,11 +132,15 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   const JOBS = new Map();
   let seq = 0;
   const crewModel = () => 'Qwen3-30B-A3B';
-  const newJob = (mode) => { const j = { id: `p${Date.now().toString(36)}${(seq++).toString(36)}`, mode, status: 'queued', text: '', model: '', error: '', queue_position: 0, progress: '', cancelled: false }; JOBS.set(j.id, j); return j; };
+  const newJob = (mode) => { const j = { id: `p${Date.now().toString(36)}${(seq++).toString(36)}`, t0: Date.now(), mode, status: 'queued', text: '', model: '', error: '', queue_position: 0, progress: '', cancelled: false }; JOBS.set(j.id, j); return j; };
   const crewAsk = async (j, messages, maxTokens, onText) => {
     if (j.cancelled) throw new Error('cancelled');
-    return c.chat(messages, { maxTokens, onText: (w, all) => { if (!j.cancelled && onText) onText(all); },
+    const out = await c.chat(messages, { maxTokens, onText: (w, all) => { if (!j.cancelled && onText) onText(all); },
                               onRestart: () => { if (onText) onText(''); }, onQueued: (n) => { j.queue_position = n; } });
+    // 11-28 (live: a Deep Brief finished with nothing on screen): the finished answer is what
+    // counts, not whatever the stream last left behind (a restart clears it)
+    if (!j.cancelled && onText && out) onText(out);
+    return out;
   };
   const stripThink = (t) => String(t || '').replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
 
@@ -155,7 +159,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   // Deep Brief in the page (mesh/deepbrief.py, same prompts): plan the parts, answer them in
   // waves at once through the crew, write one brief
   const WAVE = 4, PART_TOKENS = 380, PLAN_TOKENS = 260, BRIEF_TOKENS = 1100, FACTS_CHARS = 420;
-  const PLAN_PROMPT = (req) => `I'm researching this request for someone: "${req}"\nList the 4-6 things I need to research and work out to give them a great answer (not questions to ask them).${REPLY_PREFIX}Here's what I'll research:\n1.`;
+  const PLAN_PROMPT = (req) => `I'm researching this request for someone: "${req}"\nList the 4-6 things I need to research and work out to give them a great answer (not questions to ask them). If one direct answer covers it (a simple question, a quick fact, a short how-to), list only: 1. Answer it directly.${REPLY_PREFIX}Here's what I'll research:\n1.`;
   const NEXT_PROMPT = (req, facts) => `I'm researching this request for someone: "${req}"\nWhat I've worked out so far:\n${facts}\n\nList the 2-3 things to research next that build on these findings (not questions to ask them).${REPLY_PREFIX}Next I'll research:\n1.`;
   const BLIND_SPOT = "What would an experienced expert flag about this request that the person hasn't asked about or likely hasn't thought of? Give the 3-5 that matter most (risks, costs, timing, rules, smarter alternatives), each with one line on why and what to do.";
   const PART_RULES = "Answer only your part, concretely (names, numbers, ranges where you know them). Only name real places, businesses and airports you are sure of. Where a detail about the person is missing, assume something sensible and say so in a few words. Under 220 words. Then end with a line 'KEY FACTS:' followed by 2-3 short lines the rest of the plan must know.";
@@ -186,7 +190,15 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     j.model = crewModel(); j.status = 'processing';
     j.progress = 'Scout is planning what to research…';
     let topics = parseList(await crewAsk(j, [{ role: 'user', content: PLAN_PROMPT(request.slice(-3000)) }], PLAN_TOKENS));
-    if (topics.length < 2) topics = [['The answer', request]];
+    // 11-28 (Butch: "a 4 part answer.. not sure why for my prompt"): a request one answer covers
+    // gets one answer, not research parts and a brief
+    if (topics.length < 2) {
+      j.progress = 'The crew is answering…';
+      j.text = '';
+      await crewAsk(j, messages, 900, (all) => { j.text = all; });
+      j.deep = { messages, parts: [] };
+      return;
+    }
     const parts = [];
     const wave = async (list, carried, label) => {
       j.progress = `${label}: ${list.map(([t]) => t).join(' · ')}`;
@@ -221,9 +233,12 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       if (body.mode === 'light') await runLight(j, messages, Math.min(+body.max_tokens || 900, 900));
       else if (body.split) await deepBrief(j, messages, body.change || '');
       else { j.model = crewModel(); await crewAsk(j, messages, Math.min(+body.max_tokens || 600, 1200), (all) => { j.status = 'processing'; j.text = all; }); }
+      if (!j.cancelled && !stripThink(j.text)) throw new Error('the crew finished but sent back no words');
       if (!j.cancelled) { j.status = 'ready'; j.progress = ''; }
+      (window.NDC_LOG ||= []).push({ event: 'job_done', mode: body.split ? 'deep' : body.mode, chars: (j.text || '').length, secs: Math.round((Date.now() - j.t0) / 1000) });
     } catch (e) {
       if (!j.cancelled) { j.status = 'failed'; j.error = String(e && e.message || e); }
+      (window.NDC_LOG ||= []).push({ event: 'job_failed', mode: body.split ? 'deep' : body.mode, error: j.error, secs: Math.round((Date.now() - j.t0) / 1000) });
     }
   }
 

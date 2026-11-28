@@ -15,7 +15,7 @@ window.__ndcFetch = globalThis.fetch;
 const calls = [];
 let maxAtOnce = 0, now = 0;
 const fakeC = { role: 'device', crew: 'net', fleet: null, facts: { webgpu: true }, contributing: false, start: async () => {}, contribute: () => {},
-  async chat(messages, { onText } = {}) {
+  async chat(messages, { onText, onRestart } = {}) {
     const q = messages[messages.length - 1].content; calls.push(q);
     now++; maxAtOnce = Math.max(maxAtOnce, now);
     await new Promise((r) => setTimeout(r, 30));
@@ -25,6 +25,8 @@ const fakeC = { role: 'device', crew: 'net', fleet: null, facts: { webgpu: true 
     else if (q.includes('Next I\'ll research')) out = ' Car rental: costs\n2. Beaches: which ones';
     else if (q.includes('Write their brief')) out = '## Recommendation\nGo in April.\n## The plan\n...';
     else if (q.includes('Your part:')) out = 'Some research.\nKEY FACTS:\n- fact one';
+    else if (q === 'restart at the end') { if (onText) onText('Half', 'Half'); if (onRestart) onRestart(); return 'The whole answer.'; }
+    else if (q === 'how many cups in a quart?') out = q.includes('research') ? '' : 'Four cups.';
     else out = 'Hello there.';
     if (onText) onText(out, out);
     return out;
@@ -55,6 +57,18 @@ check(st.crew.available === true && st.counts.online === 2, 'status reflects the
 const c2 = await post('/jobs', { mode: 'heavy', messages: [{ role: 'user', content: 'long' }] });
 await post('/jobs/' + c2.id + '/cancel', {});
 check((await get('/jobs/' + c2.id)).status === 'cancelled', 'a job can be cancelled');
+// 11-28 (live: a Deep Brief finished with nothing on screen): the stream was cleared at the end
+j = await post('/jobs', { mode: 'heavy', messages: [{ role: 'user', content: 'restart at the end' }] });
+r = await until(j.id);
+check(r.status === 'ready' && r.text === 'The whole answer.', 'an answer whose stream was cleared at the end still shows in full');
+// 11-28 (Butch: "a 4 part answer.. not sure why"): a request one answer covers gets one answer
+calls.length = 0;
+const planOne = fakeC.chat.bind(fakeC);
+fakeC.chat = async (m, o) => (m[m.length - 1].content.includes("Here's what I'll research") ? (o.onText && o.onText(' Answer it directly.', ''), ' Answer it directly.') : planOne(m, o));
+j = await post('/jobs', { mode: 'heavy', split: true, messages: [{ role: 'user', content: 'how many cups in a quart?' }] });
+r = await until(j.id);
+fakeC.chat = planOne;
+check(r.status === 'ready' && r.text === 'Four cups.' && !calls.some((q) => q.includes('Your part:')), 'a simple request gets one answer, no research parts');
 // Contribute: the device's status messages reach the app (11-27: a self-calling wrapper overflowed)
 const heard = [];
 window.NDC_PAGEHOST.startWorkerPage({ say: (t) => heard.push(t) });
