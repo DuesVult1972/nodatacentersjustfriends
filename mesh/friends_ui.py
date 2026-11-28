@@ -318,6 +318,12 @@ form.ask textarea { flex: 1; border: 0; background: transparent; resize: none; f
 .steps li.now .ic::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; border: 3px solid transparent;
   border-top-color: var(--green); border-right-color: var(--green); animation: ndc-spin 0.9s linear infinite; }
 @keyframes ndc-spin { to { transform: rotate(360deg); } }
+/* 11-27 (Butch): once a step can measure its progress, the spinning ring becomes a ring that fills */
+.steps li.now.fill .ic::after { animation: none; border: none; inset: -6px;
+  background: conic-gradient(var(--green) calc(var(--p) * 1%), rgba(0,0,0,.12) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+          mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+  transition: background .4s; }
 @media (prefers-reduced-motion: reduce) { .steps li.now .ic::after { animation-duration: 3s; } }
 .steps .took { color: var(--muted); font-weight: 600; font-size: 12px; margin-left: 6px; }
 .pulse { cursor: pointer; }
@@ -1700,8 +1706,10 @@ function stepsHTML() {
   return ORDER.map((k, j) => {
     const cls = j < i || (k === 'online' && isOnline()) ? 'done' : j === i ? WK.cls : '';
     const secs = cls === 'now' && WK.stepAt ? Math.round((Date.now() - WK.stepAt) / 1000) : 0;
-    const took = cls === 'now' ? (k === 'load' && WK.pct > 0 && WK.pct < 100 ? `${Math.round(WK.pct)}%` : '') + (secs >= 5 ? (k === 'load' && WK.pct > 0 && WK.pct < 100 ? ' · ' : '') + (secs < 120 ? secs + ' s' : Math.round(secs / 60) + ' min') : '') : '';
-    return `<li data-k="${k}" class="${cls}"><span class="ic">${cls === 'done' ? '✓' : j + 1}</span><span style="flex:1">${esc(labels[k])}${took ? `<span class="took">${took}</span>` : ''}` +
+    // how far this step is, when it can tell: loading = layers proven + the one downloading
+    const prog = cls !== 'now' ? 0 : k === 'load' ? (WK.planned ? Math.min(99, 100 * (WK.proven + (WK.pct || 0) / 100) / WK.planned) : (WK.pct > 0 && WK.pct < 100 ? WK.pct : 0)) : 0;
+    const took = cls === 'now' ? (prog > 0 ? `${Math.round(prog)}%` : '') + (secs >= 5 ? (prog > 0 ? ' · ' : '') + (secs < 120 ? secs + ' s' : Math.round(secs / 60) + ' min') : '') : '';
+    return `<li data-k="${k}" class="${cls}${prog > 0 ? ' fill' : ''}"${prog > 0 ? ` style="--p:${prog.toFixed(1)}"` : ''}><span class="ic">${cls === 'done' ? '✓' : j + 1}</span><span style="flex:1">${esc(labels[k])}${took ? `<span class="took">${took}</span>` : ''}` +
       (k === 'load' && WK.dl && WK.pct < 100 ? `<div class="bar"><i style="width:${WK.pct}%"></i></div>` : '') + '</span></li>';
   }).join('');
 }
