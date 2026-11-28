@@ -216,6 +216,7 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .proj { margin-top: 14px; }
 .proj > .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .proj > .head h3 { margin: 0; font-size: 18px; }
+.projrow .open b { font-size: 17px; }
 .proj .list { margin: 8px 0 0 14px; padding-left: 12px; border-left: 3px dashed rgba(32,32,32,.25); }
 .empty { color: var(--muted); font-style: italic; padding: 4px 0; }
 .chathead { display: flex; align-items: center; gap: 10px; padding: 12px 0 0; }
@@ -759,12 +760,26 @@ function deleteChat(id) {
   bar.hidden = false;
   UNDO = { c, h: setTimeout(hideUndo, 4000) };
 }
+// a project goes the same way (its chats stay, outside any project), undo puts it all back
+function deleteProject(id) {
+  const p = DB.projects[id]; if (!p) return;
+  if (UNDO) clearTimeout(UNDO.h);
+  const moved = chatsSorted(id).map((c) => c.id);
+  for (const cid of moved) DB.chats[cid].project = null;
+  delete DB.projects[id]; save(); EDIT = null; repaintLists();
+  const bar = $('#undo'); bar.querySelector('span').textContent = 'Project deleted (its chats stay)';
+  bar.style.top = Math.max(8, document.querySelector('header.top').getBoundingClientRect().bottom + 10) + 'px';
+  bar.hidden = false;
+  UNDO = { p, moved, h: setTimeout(hideUndo, 4000) };
+}
 function hideUndo() { if (UNDO) clearTimeout(UNDO.h); UNDO = null; $('#undo').hidden = true; }
 // any tap anywhere else puts it away (iOS-style)
 document.addEventListener('pointerdown', (e) => { if (UNDO && !e.target.closest('#undo')) setTimeout(hideUndo, 0); }, true);
 function undoDelete() {
   if (!UNDO) return; clearTimeout(UNDO.h);
-  DB.chats[UNDO.c.id] = UNDO.c; save(); UNDO = null; $('#undo').hidden = true; repaintLists();
+  if (UNDO.p) { DB.projects[UNDO.p.id] = UNDO.p; for (const cid of UNDO.moved) if (DB.chats[cid]) DB.chats[cid].project = UNDO.p.id; }
+  else DB.chats[UNDO.c.id] = UNDO.c;
+  save(); UNDO = null; $('#undo').hidden = true; repaintLists();
 }
 window.undoDelete = undoDelete;
 function startNewProject() { EDIT = { kind: 'new-proj' }; paintChats(); }
@@ -848,18 +863,26 @@ function paintChats() {
       f.onsubmit = (ev) => { ev.preventDefault(); p.name = inp.value.trim().slice(0, 40) || p.name; p.note = note.value.trim().slice(0, 600); EDIT = null; save(); paintChats(); };
       sec.removeChild(head); sec.prepend(f); continue;
     }
-    el('h3', '', head, '📁 ' + p.name);
-    if (p.note) el('span', 'note', head, '· has notes for the crew');
-    if ((p.memory || []).length) el('span', 'note', head, `· remembers ${p.memory.length} thing${p.memory.length === 1 ? '' : 's'}`);
-    el('span', 'spacer', head);
-    if (EDIT && EDIT.kind === 'del-proj' && EDIT.id === p.id) {
-      el('span', 'note', head, 'Its chats stay, outside any project.');
-      const y = el('button', 'btn small', head, 'Delete project'); y.onclick = () => { for (const c of chatsSorted(p.id)) c.project = null; delete DB.projects[p.id]; EDIT = null; save(); paintChats(); };
-      const n = el('button', 'btn alt small', head, 'Keep'); n.onclick = () => { EDIT = null; paintChats(); };
-    } else {
-      const nc2 = el('button', 'btn small', head, '+ Chat here'); nc2.onclick = () => go('chat/' + newChat(p.id).id);
-      const ed = el('button', 'btn alt small', head, 'Edit'); ed.onclick = () => { EDIT = { kind: 'edit-proj', id: p.id }; paintChats(); };
-    }
+    // 11-28 (Butch: "projects needs the same swipe... as the chats have and 3 dots"): the same
+    // iOS-style row as a chat: swipe left (or tap ⋯) for New chat / Edit / Delete
+    const it = el('div', 'item swipe projrow', head); it.style.flex = '1';
+    const tray = el('div', 'tray', it);
+    const nb = el('button', 't-move', tray, '+ Chat'); nb.type = 'button'; nb.onclick = () => go('chat/' + newChat(p.id).id);
+    const eb = el('button', 't-ren', tray, 'Edit'); eb.type = 'button'; eb.onclick = () => { EDIT = { kind: 'edit-proj', id: p.id }; paintChats(); };
+    const db = el('button', 't-del', tray, 'Delete'); db.type = 'button'; db.onclick = () => deleteProject(p.id);
+    for (const b of tray.children) b.tabIndex = -1;
+    const face = el('div', 'face', it);
+    const o = el('button', 'open', face); el('b', '', o, '📁 ' + p.name);
+    const bits = [];
+    const n = chatsSorted(p.id).length; bits.push(`${n} chat${n === 1 ? '' : 's'}`);
+    if (p.note) bits.push('has notes for the crew');
+    if ((p.memory || []).length) bits.push(`remembers ${p.memory.length} thing${p.memory.length === 1 ? '' : 's'}`);
+    el('span', 'note', o, bits.join(' · '));
+    o.onclick = () => { if (it.classList.contains('opened')) { closeSwipes(); return; } go('chat/' + newChat(p.id).id); };
+    const more = el('button', 'more', face, '⋯'); more.type = 'button'; more.setAttribute('aria-label', 'Options for ' + p.name);
+    more.setAttribute('aria-expanded', 'false');
+    more.onclick = () => { const was = it.classList.contains('opened'); closeSwipes(); if (!was) openSwipe(it); };
+    wireSwipe(it, face);
     const list = el('div', 'list', sec);
     const cs = chatsSorted(p.id);
     if (!cs.length) el('div', 'empty', list, 'No chats in this project yet.');
