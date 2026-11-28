@@ -1535,7 +1535,7 @@ function say(s) {
   else if (plain === 'connected to coordinator') wstep('connect');
   else if (plain.startsWith('measuring this device')) wstep('speed');
   else if ((m = plain.match(/^this looks like: (.*)$/))) { if (!WK.ident) WK.ident = { label: m[1] }; }
-  else if ((m = plain.match(/^memory test: (\d+) MB (ok|held)/))) { wstep('memory'); if (m[2] === 'held') WK.mem = m[1]; }
+  else if ((m = plain.match(/^memory test: (\d+)(?: of (\d+))? MB (ok|held)/))) { wstep('memory'); WK.memAt = +m[1]; if (m[2]) WK.memCap = +m[2]; if (m[3] === 'held') { WK.mem = m[1]; WK.memCap = 0; } }
   else if (plain.startsWith('memory test was cut off')) wstep('memory');
   else if ((m = plain.match(/^speed: ([\d.]+) ms per layer(?:, memory (\d+) MB)?/))) { WK.speed = m[1]; if (m[2]) WK.mem = m[2]; wstep('load'); }
   else if ((m = plain.match(/^assigned "([^"]*)" — layers (\d+):(\d+)/))) { wstep('load'); WK.layers = `${m[2]}–${m[3]}`; WK.proven = 0; WK.planned = m[3] - m[2]; WK.dl = ''; WK.pct = 0; WK.pool = / \(Scout\)$/.test(plain) ? 'scout' : 'crew'; }
@@ -1707,7 +1707,11 @@ function stepsHTML() {
     const cls = j < i || (k === 'online' && isOnline()) ? 'done' : j === i ? WK.cls : '';
     const secs = cls === 'now' && WK.stepAt ? Math.round((Date.now() - WK.stepAt) / 1000) : 0;
     // how far this step is, when it can tell: loading = layers proven + the one downloading
-    const prog = cls !== 'now' ? 0 : k === 'load' ? (WK.planned ? Math.min(99, 100 * (WK.proven + (WK.pct || 0) / 100) / WK.planned) : (WK.pct > 0 && WK.pct < 100 ? WK.pct : 0)) : 0;
+    // spin while a step gets ready; fill with the real share once it can be measured (Butch 11-27):
+    // memory = MB proven of the target, load = download so far of the whole range (or layers proven)
+    const prog = cls !== 'now' ? 0
+      : k === 'memory' ? (WK.memCap ? Math.min(99, 100 * (WK.memAt || 0) / WK.memCap) : 0)
+      : k === 'load' ? Math.min(99, Math.max(WK.pct > 0 && WK.pct < 100 ? WK.pct : 0, WK.planned ? 100 * WK.proven / WK.planned : 0)) : 0;
     const took = cls === 'now' ? (prog > 0 ? `${Math.round(prog)}%` : '') + (secs >= 5 ? (prog > 0 ? ' · ' : '') + (secs < 120 ? secs + ' s' : Math.round(secs / 60) + ' min') : '') : '';
     return `<li data-k="${k}" class="${cls}${prog > 0 ? ' fill' : ''}"${prog > 0 ? ` style="--p:${prog.toFixed(1)}"` : ''}><span class="ic">${cls === 'done' ? '✓' : j + 1}</span><span style="flex:1">${esc(labels[k])}${took ? `<span class="took">${took}</span>` : ''}` +
       (k === 'load' && WK.dl && WK.pct < 100 ? `<div class="bar"><i style="width:${WK.pct}%"></i></div>` : '') + '</span></li>';

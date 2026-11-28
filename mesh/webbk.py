@@ -2462,7 +2462,7 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
       const err = await device.popErrorScope();
       if (err) { b.destroy(); stop = 'out of memory'; break; }
       bufs.push(b); ok += SPIKE_STEP_MB;
-      if (ok % 256 === 0) say(`memory test: ${ok} MB ok`, 'muted');
+      if (ok % 256 === 0) say(`memory test: ${ok} of ${cap} MB ok`, 'muted');   // 11-27: the target too (the app's ring fills)
     }
   } finally {
     for (const b of bufs) if (b.destroy) b.destroy();
