@@ -201,8 +201,16 @@ export class Directory {
     if (sent) return { crew: sent.crew, model, why: 'already sent to this crew' };
     const here = crews.find((c) => c.devices.some((d) => d.dev === dev));
     // stays where it is (or was): its crew knows it, its layers may be loaded there
-    if (here) return { crew: here.crew, model, why: 'already in this crew' };
-    const back = crews.find((c) => c.crew === prev);
+    // 11-28 (live: an iPhone sat alone in an old empty crew, "warming up", while the others had
+    // a crew): staying put only counts if the crew is more than this device, or answers
+    const isReady = (c) => !!(c.host && c.host.ready);
+    if (here) {
+      const alone = here.devices.filter((d) => d.dev !== dev).length === 0 && !isReady(here);
+      const better = crews.find((c) => c !== here && (isReady(c) || c.devices.length > 0));
+      if (!(alone && better)) return { crew: here.crew, model, why: 'already in this crew' };
+      here.devices = here.devices.filter((d) => d.dev !== dev);
+    }
+    const back = crews.find((c) => c.crew === prev && (c.devices.some((d) => d.dev !== dev) || isReady(c)));
     if (back && this.memOf(back) < full * 1.5) return this.send(dev, mem, back, model, now, 'back to its crew', tier);
     const slug = crewSlug(model);
     const ours = (id) => id === slug || id.startsWith(slug + '-');

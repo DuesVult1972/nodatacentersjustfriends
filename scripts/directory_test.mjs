@@ -45,5 +45,14 @@ d = makeDir();
 await report(d, 'net', [{ dev: 'r1', role: 'device', mem: 1400, tier: 'fast' }], true);
 const ph = await get(d, { dev: 'phoneone', role: 'device', mem: 0, tier: 'slow' });
 check(ph.crew === 'net', `a phone (no layers) helps the running crew (${ph.crew}: ${ph.why})`);
+// 5. (11-28 live) an iPhone left listed alone in an old empty crew joins the crew everyone is in
+d = makeDir();
+await report(d, 'net', [{ dev: 'macbook1', role: 'device', mem: 700 }, { dev: 'pcdesk1', role: 'device', mem: 700 }], false);
+await report(d, 'net-3', [{ dev: 'iphone01', role: 'device', mem: 400 }], false);
+const ip = await get(d, { dev: 'iphone01', role: 'device', mem: 400, prev: 'net-3' });
+check(ip.crew === 'net', `a device alone in an empty crew pools with everyone (${ip.crew}: ${ip.why})`);
+// and a device that is really part of its crew stays
+const mc = await get(d, { dev: 'macbook1', role: 'device', mem: 700, prev: 'net' });
+check(mc.crew === 'net' && /already/.test(mc.why), 'a device in a real crew stays there');
 console.log(fails ? `${fails} FAILED` : 'DIRECTORY: ALL PASS');
 process.exit(fails ? 1 : 0);
