@@ -8,7 +8,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const { MeetClient } = await import(ROOT + 'mesh/static/meetclient.mjs');
 const PORT = 9400 + Math.floor(Math.random() * 300);
 const meet = spawn('npx', ['wrangler', 'dev', '--local', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-crews-${PORT}`,
-  '--var', 'GATHER_MS:300', '--var', 'TICK_MS:250', '--var', 'REPORT_MS:500', '--var', 'NEED_MB:1000', '--var', 'SHORT_MS:3000',
+  '--var', 'GATHER_MS:300', '--var', 'TICK_MS:250', '--var', 'REPORT_MS:500', '--var', 'CREWS_CACHE_S:0', '--var', 'NEED_MB:1000', '--var', 'SHORT_MS:3000',
   '--var', 'STALE_MS:5000', '--var', 'HOLD_MS:600000', '--var', 'FILES_ORIGIN:'], { cwd: ROOT + 'meet', stdio: ['ignore', 'pipe', 'pipe'], detached: true });
 let mlog = ''; meet.stdout.on('data', (d) => { mlog += d; }); meet.stderr.on('data', (d) => { mlog += d; });
 const kill = () => { try { process.kill(-meet.pid, 'SIGKILL'); } catch (e) {} };

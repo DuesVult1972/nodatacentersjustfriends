@@ -32,7 +32,7 @@ const PORT = 9100 + Math.floor(Math.random() * 300);
 const TTL = 12000;
 let meet = null, mlog = '';
 async function startMeet(code) {
-  meet = spawn('npx', ['wrangler', 'dev', '--local', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-rc-${PORT}`,
+  meet = spawn('npx', ['wrangler', 'dev', '--local', '--var', 'CREWS_CACHE_S:0', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-rc-${PORT}`,
     '--var', 'GATHER_MS:300', '--var', 'TICK_MS:250', '--var', `TTL_MS:${TTL}`, '--var', 'HOLD_MS:600000',
     '--var', `CODE_VERSION:${code}`], { cwd: ROOT + 'meet', stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   meet.stdout.on('data', (d) => { mlog += d; }); meet.stderr.on('data', (d) => { mlog += d; });

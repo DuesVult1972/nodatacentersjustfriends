@@ -39,7 +39,7 @@ globalThis.localStorage = { getItem: (k) => (PER_BROWSER.has(k) ? null : k in st
 try { Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'node-sim', maxTouchPoints: 0 }, configurable: true }); } catch (e) {}
 
 const PORT = 8900 + Math.floor(Math.random() * 300);
-let meet = spawn('npx', ['wrangler', 'dev', '--local', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-ct-${PORT}`,
+let meet = spawn('npx', ['wrangler', 'dev', '--local', '--var', 'CREWS_CACHE_S:0', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-ct-${PORT}`,
   '--var', 'GATHER_MS:500', '--var', 'TICK_MS:250', '--var', 'TTL_MS:15000', '--var', 'HOLD_MS:3000', '--var', 'DRAIN_MS:15000'],
   { cwd: ROOT + 'meet', stdio: ['ignore', 'pipe', 'pipe'], detached: true });
 let mlog = ''; meet.stdout.on('data', (d) => { mlog += d; }); meet.stderr.on('data', (d) => { mlog += d; });

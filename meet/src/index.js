@@ -29,8 +29,8 @@ const DEFAULTS = {
   MARGIN: 0.25,                // a challenger must beat the host by 25%...
   HOLD_MS: 180000,             // ...for 3 minutes before the lease moves (no flapping)
   DRAIN_MS: 120000,            // a host asked to hand over gets this long to release
-  TICK_MS: 2000,
-  REPORT_MS: 5000,             // how often a crew tells the directory who is in it
+  TICK_MS: 10000,              // 11-28: was 2 s (Cloudflare's free daily operation limit ran out)
+  REPORT_MS: 30000,            // how often a crew tells the directory who is in it (at once on joins/leaves/ready)
 };
 
 // 11-27 (crews): pages from the Python site (/p) ask the directory from another origin
@@ -200,12 +200,26 @@ export default {
     if ((path === '/crew' || path === '/crews' || path === '/stats') && req.method === 'GET' && env.DIR) {
       const model = modelKey(env, url.searchParams.get('model'));
       const q = new URLSearchParams(url.search); q.set('model', model); q.delete('token');
+      // 11-28 (Cloudflare's free daily operation limit ran out): pages ask for /crews every few
+      // seconds; the answer is kept at the edge for 15 s, so most never reach a meeting point
+      let cacheKey = null;
+      if (path === '/crews' && req.method === 'GET' && +(env.CREWS_CACHE_S ?? 15) > 0 && typeof caches !== 'undefined' && caches.default) {
+        cacheKey = new Request(`https://crews-cache.ndc/${encodeURIComponent(model)}/${env.CODE_VERSION || ''}`);
+        const hit = await caches.default.match(cacheKey);
+        if (hit) {
+          const r0 = new Response(hit.body, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+          const o0 = req.headers.get('Origin') || '';
+          if (CORS_OK.test(o0)) r0.headers.set('Access-Control-Allow-Origin', o0);
+          return r0;
+        }
+      }
       const res = await env.DIR.get(env.DIR.idFromName(dirName(model))).fetch(stamp(new Request(new URL(path + '?' + q, 'https://dir'), req), env));
-      // 11-27: pages ask for /crews every few seconds; each crew's meeting point gets a stamped
-      // nudge, so one left on old code by a deploy restarts within seconds (connected pages
-      // never make it a new request on their own)
+      // each crew's meeting point gets a stamped nudge (only on a cache miss: at most every 15 s),
+      // so one left on old code by a deploy restarts soon (connected pages never make it a new
+      // request on their own)
       if (path === '/crews' && res.ok) {
         const text = await res.text();
+        if (cacheKey) { const c = new Response(text, { headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${+(env.CREWS_CACHE_S ?? 15)}` } }); ctx && ctx.waitUntil && ctx.waitUntil(caches.default.put(cacheKey, c)); }
         try {
           const nudge = (JSON.parse(text).crews || []).map((c) => env.MEET.get(env.MEET.idFromName(c.crew)).fetch(stamp(new Request('https://meet/nudge'), env)).catch(() => {}));
           if (ctx && ctx.waitUntil) ctx.waitUntil(Promise.all(nudge));
@@ -397,6 +411,7 @@ export class Meet {
             layers: Array.isArray(g.layers) ? g.layers.slice(0, 2).map((x) => +x || 0) : null, state: g.state === 'serving' ? 'serving' : 'standby',
             kind: g.kind ? String(g.kind).slice(0, 24) : null, ms_per_layer: +g.ms_per_layer || null, memory_mb: +g.memory_mb || null,
             progress: g.progress && +g.progress.total > 0 ? { got: Math.max(0, +g.progress.got || 0), total: +g.progress.total, rate: Math.max(0, +g.progress.rate || 0) } : null })) : null;
+          if (!this.hostStatus || this.hostStatus.ready !== !!m.ready) { this.dirty = true; this.tickSoon(); }   // ready flips are reported at once
           this.hostStatus = { ready: !!m.ready, inFlight: Math.max(0, +m.inFlight || 0), at: now, gear, phase: String(m.phase || '').slice(0, 120) };
           // the work each device did, counted by the host (contribution credit, 11-27)
           this.work = this.work || { devs: {}, served: 0 };
@@ -576,6 +591,7 @@ export class Meet {
   // 11-27 (crews): tell the directory who is here; it may move devices to another crew
   async report(now) {
     if (!this.env.DIR || (!this.dirty && now - this.reportedAt < this.cfg.REPORT_MS)) return;
+    if (this.dirty && now - this.reportedAt < Math.min(3000, this.cfg.REPORT_MS)) return;          // a burst of joins: one report
     if (isPrivate(this.crew)) return;     // a friends-only crew: the directory never hears of it
     this.dirty = false;
     this.reportedAt = now;

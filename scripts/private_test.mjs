@@ -6,7 +6,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const { MeetClient } = await import(ROOT + 'mesh/static/meetclient.mjs');
 const { privateCrewOf, newCrewCode } = await import(ROOT + 'mesh/static/contribute.mjs');
 const PORT = 9900 + Math.floor(Math.random() * 90);
-const meet = spawn('npx', ['wrangler', 'dev', '--local', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-pv-${PORT}`,
+const meet = spawn('npx', ['wrangler', 'dev', '--local', '--var', 'CREWS_CACHE_S:0', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-pv-${PORT}`,
   '--var', 'GATHER_MS:300', '--var', 'TICK_MS:250', '--var', 'REPORT_MS:500', '--var', 'NEED_MB:1000', '--var', 'FILES_ORIGIN:',
   '--var', 'HOST_TRUST:owner', '--var', 'OWNER_KEY:test-owner-key'], { cwd: ROOT + 'meet', stdio: ['ignore', 'pipe', 'pipe'], detached: true });
 let mlog = ''; meet.stdout.on('data', (d) => { mlog += d; }); meet.stderr.on('data', (d) => { mlog += d; });

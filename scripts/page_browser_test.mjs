@@ -20,7 +20,7 @@ const INVITE = 'test-invite';
 const procs = [];
 
 const PORT = 9300 + Math.floor(Math.random() * 300);
-const meet = spawn('npx', ['wrangler', 'dev', '--local', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-pb-${PORT}`,
+const meet = spawn('npx', ['wrangler', 'dev', '--local', '--var', 'CREWS_CACHE_S:0', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-pb-${PORT}`,
   '--var', `INVITE:${INVITE}`, '--var', `FILES_ORIGIN:${FILES}`, '--var', 'FILES_TOKEN:nodatacentersjustfriends',
   '--var', 'GATHER_MS:3000', '--var', 'HOLD_MS:600000'], { cwd: ROOT + 'meet', stdio: ['ignore', 'pipe', 'pipe'] });
 procs.push(meet);

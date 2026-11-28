@@ -87,7 +87,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
         events: L.slice(-40).map((e) => { const o = { ...e }; delete o.facts; return JSON.stringify(o).slice(0, 300); }) }) }).catch(() => {});
     } catch (e) {}
   };
-  setInterval(diag, 15000); setTimeout(diag, 3000);
+  setInterval(diag, 60000)  /* 11-28: was 15 s (Cloudflare's daily limit) */; setTimeout(diag, 3000);
   await c.start();
 
   // -- Contribute my device: the app's setup screen reads the device's own messages ----------
@@ -260,7 +260,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   // -- the app's network summary (what /friends/status used to say) ------------------------
   let crewsSeen = { crews: [], at: 0 };
   const pollCrews = async () => { try { crewsSeen = await (await fetch('/crews', { cache: 'no-store' })).json(); } catch (e) {} };
-  pollCrews(); setInterval(pollCrews, 5000);
+  pollCrews(); setInterval(pollCrews, 20000)  /* 11-28: was 5 s */;
   function status(dev) {
     const crews = crewsSeen.crews || [];
     const mine = crews.find((x) => x.crew === (c.crew || 'net')) || crews[0] || null;

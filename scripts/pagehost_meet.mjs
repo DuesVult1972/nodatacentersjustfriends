@@ -30,7 +30,7 @@ try { Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'node
 
 // 1. the meeting point (local Cloudflare runner)
 const PORT = 8900 + Math.floor(Math.random() * 300);
-const meet = spawn('npx', ['wrangler', 'dev', '--local', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-ph-${PORT}`,
+const meet = spawn('npx', ['wrangler', 'dev', '--local', '--var', 'CREWS_CACHE_S:0', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-ph-${PORT}`,
   '--var', 'GATHER_MS:500', '--var', 'TICK_MS:250'], { cwd: ROOT + 'meet', stdio: ['ignore', 'pipe', 'pipe'] });
 let mlog = ''; meet.stdout.on('data', (d) => { mlog += d; }); meet.stderr.on('data', (d) => { mlog += d; });
 for (let i = 0; ; i++) {
