@@ -238,15 +238,25 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     // every device in this page's crew, as the host reports it (11-27: the friends bubble opens these)
     const gear = ((mine && mine.gear) || []).map((d) => ({ name: d.name + (d.host ? ' (hosting)' : ''), kind: d.kind, layers: d.layers && d.layers[1] > d.layers[0] ? d.layers : null,
       state: d.state, ms_per_layer: d.ms_per_layer, memory_mb: d.memory_mb, this: d.dev === c.dev, pool: 'crew' }));
-    const phase = mine && mine.host && mine.host.phase;
+    // the host's own words, said plainly (Butch 11-27: "dont care about 48 layers, devices have 7")
+    const plain = (t) => !t ? '' : /not enough memory|waiting for devices|waiting for more/.test(t) ? 'waiting for more devices to join'
+      : /first and last layer|loading the model’s/.test(t) ? 'starting up' : /loading layers|planning/.test(t) ? 'loading the model onto devices'
+      : /dropped/.test(t) ? 'a device left, so the crew is reshuffling' : /faster chain/.test(t) ? 'switching to a faster setup' : 'getting ready';
+    const phase = plain(mine && mine.host && mine.host.phase);
+    // each loading device's share of its download and a time estimate (the app's crew card, with
+    // the "first load takes a while" note: the Python host's _crew_loading)
+    const rows = ((mine && mine.gear) || []).filter((d) => d.progress && d.progress.total).map((d) => ({ name: d.name, pct: Math.round(100 * d.progress.got / d.progress.total),
+      eta_s: d.progress.rate > 1e4 ? Math.round((d.progress.total - d.progress.got) / d.progress.rate) : null, mb: Math.round(d.progress.got / 1e6), of_mb: Math.round(d.progress.total / 1e6) }));
+    const etas = rows.map((r) => r.eta_s).filter((x) => x != null);
+    const loading = rows.length ? { devices: rows, pct: Math.round(rows.reduce((a, r) => a + r.pct, 0) / rows.length), eta_s: etas.length ? Math.max(...etas) : null } : null;
     const facts = c.facts || {};
     return {
       demo: false, at: Date.now() / 1000, status: c.fleet ? c.fleet.status : '',
       counts: { online, contributing: online, active: ready && mine && mine.host ? Math.min(online, mine.host.inFlight ? online : 0) : 0 },
       regions: [{ name: 'Home', spot: '', online, available: online, active: 0, you: true }],
       gear, host_layers: 0,
-      crew: { available: ready, why: ready ? '' : phase ? 'the crew is getting ready: ' + phase : (crews.length ? 'the crew is getting ready' : 'no crew right now: press Contribute to start one'), model: crewModel(), preview: true,
-              recovering: c.fleet && String(c.fleet.status).startsWith('a device dropped') ? c.fleet.status : '' },
+      crew: { available: ready, why: ready ? '' : phase || (crews.length ? 'getting ready' : 'no crew yet: press Contribute to start one'), model: crewModel(), preview: true,
+              recovering: c.fleet && String(c.fleet.status).startsWith('a device dropped') ? c.fleet.status : '', loading },
       scout: { available: false, why: 'Scout runs on computers with a graphics chip, on the device itself', model: '', state: 'off', where: 'off', pool: null },
       me: { eligible: true, why: '', host: c.role === 'host' },   // everyone can ask the crew; contributors go first in line
       jobs: {}, since: { opened: 0, crew_jobs: 0, crew_words: crewsSeen.network_words || 0, scout_jobs: 0 },

@@ -323,7 +323,8 @@ export class Meet {
           const gear = Array.isArray(m.gear) ? m.gear.slice(0, 40).map((g) => ({
             dev: String(g.dev || '').slice(0, 40), name: names.get(String(g.dev || '')) || 'a device', host: !!g.host,
             layers: Array.isArray(g.layers) ? g.layers.slice(0, 2).map((x) => +x || 0) : null, state: g.state === 'serving' ? 'serving' : 'standby',
-            kind: g.kind ? String(g.kind).slice(0, 24) : null, ms_per_layer: +g.ms_per_layer || null, memory_mb: +g.memory_mb || null })) : null;
+            kind: g.kind ? String(g.kind).slice(0, 24) : null, ms_per_layer: +g.ms_per_layer || null, memory_mb: +g.memory_mb || null,
+            progress: g.progress && +g.progress.total > 0 ? { got: Math.max(0, +g.progress.got || 0), total: +g.progress.total, rate: Math.max(0, +g.progress.rate || 0) } : null })) : null;
           this.hostStatus = { ready: !!m.ready, inFlight: Math.max(0, +m.inFlight || 0), at: now, gear, phase: String(m.phase || '').slice(0, 120) };
           // the work each device did, counted by the host (contribution credit, 11-27)
           this.work = this.work || { devs: {}, served: 0 };

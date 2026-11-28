@@ -228,6 +228,8 @@ NETWORK = """<!doctype html>
 <script>
 const $ = (id) => document.getElementById(id);
 const fmt = (n) => Number(n || 0).toLocaleString();
+const plainPhase = (t) => /not enough memory|waiting for devices/.test(t) ? 'waiting for more devices to join' : /first and last layer|loading the model/.test(t) ? 'starting up'
+  : /loading layers|planning/.test(t) ? 'loading the model onto devices' : /dropped/.test(t) ? 'a device left, reshuffling' : 'getting ready';
 const gb = (mb) => (mb / 1000).toFixed(mb >= 10000 ? 0 : 1) + ' GB';
 async function tick() {
   try {
@@ -255,7 +257,7 @@ async function tick() {
       el.querySelector('.m1').textContent = gb(c.mem_mb) + ' of ' + gb(c.need_mb) + ' the model needs (' + pct + '%)';
       el.querySelector('.m2').textContent = c.devices + ' device' + (c.devices === 1 ? '' : 's') + ' · ' + c.visitors + ' asking · '
         + (c.host ? c.host.inFlight + ' answering now · ' : '') + fmt(c.words_served) + ' words written recently'
-        + (!ready && c.host && c.host.phase ? ' · now: ' + c.host.phase : '');
+        + (!ready && c.host && c.host.phase ? ' · ' + plainPhase(c.host.phase) : '');
       return el;
     }));
     if (!crews.length) box.textContent = 'No crews right now. Open the site and press Contribute to start one.';

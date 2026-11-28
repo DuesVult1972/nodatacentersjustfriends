@@ -186,7 +186,9 @@ export class Contributor {
       const gear = [...this.fleet.devices.values()].slice(0, 40).map((d) => ({
         dev: d.name.endsWith(' (host)') ? this.dev : d.name, host: !!d.reserve, layers: d.loaded || null,
         state: this.fleet.stages.includes(d.stage) ? 'serving' : 'standby', kind: d.measured ? d.measured.kind : null,
-        ms_per_layer: d.measured ? d.measured.ms_per_layer : null, memory_mb: d.measured && d.measured.mem ? d.measured.mem.tested_mb : null }));
+        ms_per_layer: d.measured ? d.measured.ms_per_layer : null, memory_mb: d.measured && d.measured.mem ? d.measured.mem.tested_mb : null,
+        // how far its layer download is (got/total and the rate), while loading
+        progress: d.stage.progress && Date.now() - d.stage.progress.t < 30000 ? (({ got, total, got0, t0, t }) => ({ got, total, rate: t > t0 ? Math.round((got - got0) / ((t - t0) / 1000)) : 0 }))(d.stage.progress) : null }));
       this.meet.status({ ready: !!this.fleet.coordinator, inFlight: this.fleet.inFlight, work: byDev, served, gear, phase: String(this.fleet.status || '').slice(0, 120) });
     }, 5000);
     // the score grows while the page stays online (a just-joined device ramps over 15 min);

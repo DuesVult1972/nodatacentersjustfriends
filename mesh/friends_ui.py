@@ -532,7 +532,7 @@ function paintCrew() {
       <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${L.pct}" aria-label="Crew loading"><i style="width:${L.pct}%"></i></div>
       <span class="note">The first load takes a while. Go brew some coffee, dust off the Bible and ponder why we don’t tar and feather politicians anymore. Devices keep their layers, so later loads are much faster. Scout can still answer quick questions meanwhile.</span>`;
   } else {
-    html = `<b>The crew isn’t ready yet</b> <span class="note">${esc(c.why || 'waiting for friends’ devices')}. Scout can still answer quick questions.</span>`;
+    html = `<b>The crew is warming up</b> <span class="note">${esc(c.why || 'waiting for friends’ devices')}.${ST.scout && ST.scout.available ? ' Scout can still answer quick questions.' : ' Questions wait for it and go out the moment it’s ready.'}</span>`;
   }
   if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; }
   box.className = 'crewcard ' + (c.available ? 'ok' : 'wait');
@@ -1346,7 +1346,7 @@ async function send(text) {
       text: `This one’s crew-sized (${plan.why}), but the crew is for friends who help carry it. I’ll give it my best shot meanwhile.`,
       sub: 'Join from this device and the crew opens up for you.' });
   } else if (plan.blocked === 'crew_down') {
-    pushMsg(c, { kind: 'fox', pose: 'front', text: `This one’s crew-sized, but the crew isn’t around right now (${plan.blocked_why}). I’ll take it myself.` });
+    pushMsg(c, { kind: 'fox', pose: 'front', text: `This one’s crew-sized, and the crew is still warming up (${plan.blocked_why}). I’ll get it to them the moment they’re ready.` });
   }
   if (LOCAL.state === 'ready') {
     const m = pushMsg(c, { kind: 'scout', local: true, status: 'processing', content: '', t0: Date.now(), model: LOCAL.model + ' · on this device', note: 'Scout answered on this device: ' + plan.why });

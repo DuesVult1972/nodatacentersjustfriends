@@ -436,7 +436,14 @@ export class RemoteStage {
       if (typeof ev.data === 'string') return;
       this.lastHeard = Date.now();
       const { header, blob } = decodeFrame(ev.data);
-      if (header.op === 'progress') return;               // a long load: still alive
+      if (header.op === 'progress') {                     // a long load: still alive, and how far (11-27: the app shows it)
+        if (header.total > 0) {
+          const now = Date.now(), p = this.progress;
+          this.progress = { got: +header.got || 0, total: +header.total, t: now,
+                            got0: p && p.total === +header.total ? p.got0 : +header.got || 0, t0: p && p.total === +header.total ? p.t0 : now };
+        }
+        return;
+      }
       if (header.op === 'rtc') { if (this.onOther) this.onOther(header, blob); return; }   // a link to another device
       const w = this.waits.get(header.id);
       if (!w) { if (header.op === 'forward' && header.ok === false && this.onOther) this.onOther(header, blob); return; }   // an asker's step failed
