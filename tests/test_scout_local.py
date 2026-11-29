@@ -8,8 +8,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from mesh import scout_local as sl  # noqa: E402
+import os as _os
+import unittest as _ut
+NEEDS_06B = _ut.skipUnless(_os.path.exists(_os.path.join(_os.path.dirname(__file__), '..', 'models', 'Qwen3-0.6B', 'config.json')), 'needs models/Qwen3-0.6B (deleted to free disk; the page tests use fixtures/)')
 
 
+
+@NEEDS_06B
 class LocalScoutRuleTest(unittest.TestCase):
     def setUp(self):
         self.state = SimpleNamespace(light=SimpleNamespace(path=str(ROOT / "models" / "Qwen3-0.6B")), demo=False)

@@ -4,8 +4,13 @@ import unittest
 import numpy as np
 
 from mesh.shard import Q4_GROUP, build_shard, dequantize_q4, quantize_q4
+import os as _os
+import unittest as _ut
+NEEDS_06B = _ut.skipUnless(_os.path.exists(_os.path.join(_os.path.dirname(__file__), '..', 'models', 'Qwen3-0.6B', 'config.json')), 'needs models/Qwen3-0.6B (deleted to free disk; the page tests use fixtures/)')
 
 
+
+@NEEDS_06B
 class Q4Tests(unittest.TestCase):
     def test_nibble_order_matches_the_gpu_kernels(self):
         w = np.arange(-7, 9, dtype=np.float32)[None, :].repeat(2, 0)    # 16 values

@@ -1,7 +1,7 @@
 PY ?= ./.venv/bin/python
 export PYTHONPATH := .
 
-.PHONY: setup model test sim clean
+.PHONY: setup model test clean
 
 setup:
 	python3.13 -m venv .venv
@@ -14,8 +14,6 @@ model:
 test:
 	$(PY) -m unittest discover -s tests -t .
 
-sim:
-	$(PY) scripts/simfleet.py
 
 clean:
 	rm -rf mesh/__pycache__ tests/__pycache__ scripts/__pycache__

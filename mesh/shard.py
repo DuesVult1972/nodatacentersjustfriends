@@ -278,7 +278,6 @@ def get_shard(model_dir: str | Path, start: int, end: int,
         # instead of pushing the Mac past the watchdog line
         from . import memguard
         try:
-            from .host import _layer_params
             from .qwen3 import load_config
             need = int(5 * _layer_params(load_config(model_dir)[0]) * 0.5625 * (end - start))
             memguard.wait_for(need, f"cutting layers {start}-{end}",
@@ -335,3 +334,12 @@ def _save_bounded(cache_dir: Path, meta: Path, blob_path: Path, manifest: dict,
 
 
 _ = struct  # struct kept for callers that want to pack offsets ad hoc
+
+
+def _layer_params(cfg) -> int:
+    """Weights in one layer (moved from the retired mesh/host.py, 11-29): every expert is held."""
+    attn = (cfg.hidden * (cfg.heads * cfg.head_dim) * 2
+            + cfg.hidden * (cfg.kv_heads * cfg.head_dim) * 2)
+    if getattr(cfg, "experts", 0):
+        return attn + cfg.experts * 3 * cfg.hidden * cfg.moe_intermediate + cfg.hidden * cfg.experts
+    return attn + cfg.hidden * cfg.intermediate * 3

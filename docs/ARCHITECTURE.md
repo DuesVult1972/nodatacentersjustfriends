@@ -1,9 +1,10 @@
 # Architecture
 
-Status as of 2026-11-27. Two hosting designs exist side by side. The **page host** (below) is
-the direction: everything runs in browsers plus a small Cloudflare service. The **Python host**
-(`mesh/host.py`, `mesh/fleet.py`) is the original design, still serving the main site and model
-files; its device rules are in [DEVICE_RULES.md](DEVICE_RULES.md).
+Status as of 2026-11-29. Everything runs in browsers plus a small Cloudflare service (a Worker
+and its Durable Objects). The original Python host retired on 11-27 and was removed from the code
+on 11-29 (tag `old-python-host-2026-11-29`). Model layers come from Hugging Face's public files;
+the site serves the small files (model description, tokenizer, layer manifests, Scout, the
+compact asking kit).
 
 ## The pieces
 
@@ -130,7 +131,7 @@ roadmap's reciprocity decision).
 | `peer{dev,state,...}` | to the host: a page joined or left |
 | `reload{why}` / `move{crew}` | newer code / rejoin another crew |
 
-**Host ↔ device** (binary frames over a WebRTC data channel, the same frames the Python host
+**Host ↔ device** (binary frames over a WebRTC data channel, the same frames the retired Python host
 uses over WebSockets): `probe` (measure), `load{model,start,end}`, `forward` (activations
 in, activations out), `ping`, `progress`.
 

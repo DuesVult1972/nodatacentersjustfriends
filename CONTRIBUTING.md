@@ -10,7 +10,7 @@ browsers. That has two consequences for every change:
 
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) first (about 10 minutes). After that,
 [docs/ROADMAP.md](docs/ROADMAP.md) shows what's open, and
-[docs/DEVICE_RULES.md](docs/DEVICE_RULES.md) explains how devices join, get tested and leave.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how devices join, get tested and leave.
 
 ## Setup
 

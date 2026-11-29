@@ -35,8 +35,7 @@ or not done). For visitors: the site's **/about** page.
 
 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**: the meeting point, the directory and
 crews, the host lease, how a crew plans who runs which layers, the wire protocols.
-**[docs/DEVICE_RULES.md](docs/DEVICE_RULES.md)**: how devices join, get tested, serve, drop
-and come back. Want to help? **[CONTRIBUTING.md](CONTRIBUTING.md)**.
+Want to help? **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
 ## Run it
 

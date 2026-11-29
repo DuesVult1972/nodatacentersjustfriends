@@ -6,6 +6,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+import os as _os
+import unittest as _ut
+NEEDS_06B = _ut.skipUnless(_os.path.exists(_os.path.join(_os.path.dirname(__file__), '..', 'models', 'Qwen3-0.6B', 'config.json')), 'needs models/Qwen3-0.6B (deleted to free disk; the page tests use fixtures/)')
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -28,6 +31,7 @@ CHATS = [
 
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
+@NEEDS_06B
 class ScoutTokenizerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -41,6 +45,7 @@ class ScoutTokenizerTest(unittest.TestCase):
         (cls.tmp / "run.mjs").write_text(f"""
 import {{ makeTokenizer, chatPrompt }} from {json.dumps(str(ROOT / 'mesh/static/scout_tok.js'))};
 import fs from 'fs';
+
 const tok = makeTokenizer(JSON.parse(fs.readFileSync({json.dumps(str(cls.tmp / 'tok.json'))}, 'utf8')));
 const c = JSON.parse(fs.readFileSync({json.dumps(str(cls.tmp / 'cases.json'))}, 'utf8'));
 const out = {{ texts: c.texts.map((t) => tok.encode(t)), chats: c.chats.map((m) => chatPrompt(m)),

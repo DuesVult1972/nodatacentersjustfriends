@@ -20,4 +20,4 @@ run words_local_phone env PHONE=1 DIRECT=1 node scripts/words_local_test.mjs $O 
 run relay             env RELAY=1 node scripts/contribute_test.mjs $O $R
 run memtest_browser   node scripts/memtest_browser_test.mjs
 run page_browser      node scripts/page_browser_test.mjs $O $R
-run python            .venv/bin/python3 -m pytest -q tests/test_shard.py tests/test_hubrecipe.py tests/test_q4.py tests/test_scout_tok.py tests/test_planner_js.py tests/test_ct_unpack.py tests/test_moe_reference.py
+run python            .venv/bin/python3 -m unittest discover -s tests -t .
