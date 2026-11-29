@@ -5,11 +5,11 @@ const ROOT = new URL('..', import.meta.url).pathname;
 const { Directory } = await import(ROOT + 'meet/src/directory.js');
 let fails = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) fails++; };
-function makeDir() {
-  const store = new Map();
-  const ctx = { storage: { get: async (k) => store.get(k), put: async (k, v) => { if (typeof k === 'object') for (const [a, b] of Object.entries(k)) store.set(a, b); else store.set(k, v); } },
+function makeDir(store = new Map()) {
+  const ctx = { storage: { get: async (k) => store.get(k), put: async (k, v) => { if (typeof k === 'object') for (const [a, b] of Object.entries(k)) store.set(a, b); else store.set(k, v); },
+                            list: async ({ prefix = '' } = {}) => new Map([...store].filter(([k]) => k.startsWith(prefix))), delete: async (k) => store.delete(k) },
                 blockConcurrencyWhile: (fn) => fn() };
-  return new Directory(ctx, { NEED_MB: '1000' });
+  const dd = new Directory(ctx, { NEED_MB: '1000' }); dd._store = store; return dd;
 }
 const get = async (d, q) => (await d.fetch(new Request('https://dir/crew?' + new URLSearchParams(q)))).json();
 const report = async (d, crew, devices, ready) => (await d.fetch(new Request('https://dir/report', { method: 'POST',
@@ -54,5 +54,11 @@ check(ip.crew === 'net', `a device alone in an empty crew pools with everyone ($
 // and a device that is really part of its crew stays
 const mc = await get(d, { dev: 'macbook1', role: 'device', mem: 700, prev: 'net' });
 check(mc.crew === 'net' && /already/.test(mc.why), 'a device in a real crew stays there');
+// 6. (11-28 live) Cloudflare puts the directory to sleep between requests: it wakes up knowing the crews
+d = makeDir();
+await report(d, 'net', [{ dev: 'macbook1', role: 'device', mem: 700 }, { dev: 'pcdesk1', role: 'device', mem: 700 }], true);
+const woke = makeDir(d._store);
+const after = (await (await woke.fetch(new Request('https://dir/crews'))).json()).crews;
+check(after.some((c) => c.crew === 'net' && c.devices === 2), `a directory that slept still knows the crews (${after.length} crew)`);
 console.log(fails ? `${fails} FAILED` : 'DIRECTORY: ALL PASS');
 process.exit(fails ? 1 : 0);

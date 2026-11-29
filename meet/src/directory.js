@@ -20,7 +20,7 @@ import { originFor, crewSlug, CREW_ID, stale } from './models.js';
 
 const DIR_DEFAULTS = {
   FILL: 1.25,                // a crew is full at the model's memory x this (headroom for drops)
-  STALE_MS: 45000,           // a crew that stopped reporting is gone
+  STALE_MS: 120000,          // a crew that stopped reporting is gone (11-28: reports every 30 s now)
   PENDING_MS: 60000,         // a device sent to a crew counts there until the crew reports it
   SHORT_MS: 600000,          // a crew short of memory this long is merged into another
   MODEL_TTL_MS: 3600000,     // how long the model description is kept before asking again
@@ -41,6 +41,10 @@ export class Directory {
     this.ready = ctx.blockConcurrencyWhile(async () => {
       this.seq = (await ctx.storage.get('seq')) || 1;
       this.total = (await ctx.storage.get('total')) || 0;
+      // 11-28 (live: every device flipped to "warming up"): crews are saved, so a directory that
+      // Cloudflare put to sleep between requests wakes up still knowing them
+      const saved = await ctx.storage.list({ prefix: 'crew:' });
+      for (const [, c] of saved) if (c && c.crew) this.crews.set(c.crew, c);
     });
   }
 
@@ -63,6 +67,7 @@ export class Directory {
                   shortSince: old.shortSince || 0, since: old.since || now };
       for (const d of devices) { const p = this.pending.get(d.dev); if (p && p.crew === r.crew) this.pending.delete(d.dev); }
       this.crews.set(r.crew, c);
+      await this.ctx.storage.put('crew:' + r.crew, c);
       const need = await this.needMb(c.model);
       const short = this.memOf(c) < need;
       c.shortSince = short ? (c.shortSince || now) : 0;
@@ -148,7 +153,7 @@ export class Directory {
   }
 
   prune(now) {
-    for (const [k, c] of this.crews) if (now - c.at > this.cfg.STALE_MS) this.crews.delete(k);
+    for (const [k, c] of this.crews) if (now - c.at > this.cfg.STALE_MS) { this.crews.delete(k); this.ctx.storage.delete('crew:' + k).catch(() => {}); }
     for (const [k, p] of this.pending) if (now - p.at > this.cfg.PENDING_MS) this.pending.delete(k);
   }
 
