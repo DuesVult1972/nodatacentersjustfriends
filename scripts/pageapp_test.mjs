@@ -15,7 +15,7 @@ globalThis.fetch = async (u) => { const p = new URL(String(u), location.href).pa
 window.__ndcFetch = globalThis.fetch;
 const calls = [];
 let maxAtOnce = 0, now = 0;
-const fakeC = { role: 'device', crew: 'net', fleet: null, facts: { webgpu: true }, contributing: false, start: async () => {}, contribute: () => {},
+const fakeC = { role: 'device', crew: 'net', meet: { host: 'h' }, fleet: null, facts: { webgpu: true }, contributing: false, start: async () => {}, contribute: () => {},
   async chat(messages, { onText, onRestart } = {}) {
     const q = messages[messages.length - 1].content; calls.push(q);
     now++; maxAtOnce = Math.max(maxAtOnce, now);
@@ -96,6 +96,24 @@ j = await post('/jobs', { mode: 'heavy', messages: [{ role: 'user', content: 'Su
 r = await until(j.id);
 check(r.status === 'ready' && calls.some((q) => q.includes('[Page: Example Domain (https://example.com)]') && q.includes('This domain is for use in examples.') && q.includes('My message:\nSummarize https://example.com please')),
   'a linked page is read and its text goes to the crew with the question');
+// 11-29 (Butch: jobs survive leaving the page): a Deep Brief and a crew answer saved half-way are
+// picked up when the app opens again: finished parts aren't redone, written words are kept
+{
+  store.ndc_jobs = JSON.stringify([
+    { id: 'pdeep1', mode: 'heavy', status: 'processing', text: '', t0: Date.now(), body: { mode: 'heavy', split: true, messages: [{ role: 'user', content: 'Plan a trip to Florida' }] },
+      ckpt: { topics: [['Weather', 'Weather: best months'], ['Flights', 'Flights: prices'], ['Hotels', 'Hotels - areas']], parts: [{ title: 'Weather', text: 'Some research.\nKEY FACTS:\n- April' }, { title: 'Flights', text: 'Some research.\nKEY FACTS:\n- cheap' }], brief: '' } },
+    { id: 'pplain1', mode: 'heavy', status: 'processing', text: 'The capital', t0: Date.now(), body: { mode: 'heavy', messages: [{ role: 'user', content: 'restart at the end' }] } },
+  ]);
+  calls.length = 0;
+  const api2 = await startApp({ code: 't2', page: { hasWebGPU: () => false }, makeContributor: () => fakeC });
+  const until2 = async (id) => { for (let i = 0; i < 300; i++) { const j = await (await api2.handle(new URL('/jobs/' + id, location.href), {})).json(); if (['ready', 'failed'].includes(j.status)) return j; await new Promise((r) => setTimeout(r, 20)); } return {}; };
+  const d1 = await until2('pdeep1'), p1 = await until2('pplain1');
+  const redone = calls.filter((q) => q.includes('Your part: Weather') || q.includes('Your part: Flights') || q.includes("Here's what I'll research")).length;
+  check(d1.status === 'ready' && d1.text.startsWith('## Recommendation') && redone === 0 && calls.some((q) => q.includes('Your part: Hotels')),
+    `a Deep Brief picks up after a reload: finished parts kept, only the rest asked (${redone} redone)`);
+  check(p1.status === 'ready' && p1.text.startsWith('The capital') && calls.some((q) => q.includes('restart at the end\n<<reply starts>>The capital')),
+    `a crew answer picks up from its saved words (${JSON.stringify(p1.text)})`);
+}
 // Contribute: the device's status messages reach the app (11-27: a self-calling wrapper overflowed)
 const heard = [];
 window.NDC_PAGEHOST.startWorkerPage({ say: (t) => heard.push(t) });

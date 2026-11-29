@@ -168,6 +168,23 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
 
   // -- jobs ------------------------------------------------------------------------------
   const JOBS = new Map();
+  // 11-29 (Butch: jobs should survive leaving the page): jobs run in this page (that's how words stay
+  // on the device), so a closed tab can't keep computing. Instead each job's progress is saved
+  // here as it goes (the request, Deep Brief's finished parts, the words written so far) and an
+  // unfinished job picks up where it left off when the page opens again.
+  const JOB_KEY = 'ndc_jobs';
+  const saveJobs = () => {
+    try {
+      const keep = [...JOBS.values()].filter((j) => j.body && !j.cancelled && (j.status === 'queued' || j.status === 'processing' || Date.now() - (j.doneAt || 0) < 600000))
+        .map((j) => ({ id: j.id, mode: j.mode, body: j.body, status: j.status, text: j.text, ckpt: j.ckpt || null, t0: j.t0, doneAt: j.doneAt || 0, error: j.error, model: j.model }));
+      ls.set(JOB_KEY, JSON.stringify(keep.slice(-20)));
+    } catch (e) {}
+  };
+  setInterval(() => { if ([...JOBS.values()].some((j) => j.status === 'queued' || j.status === 'processing')) saveJobs(); }, 3000);
+  if (window.addEventListener) window.addEventListener('beforeunload', (e) => {
+    saveJobs();
+    if ([...JOBS.values()].some((j) => j.status === 'processing')) { e.preventDefault(); e.returnValue = ''; }
+  });
   let seq = 0;
   const crewModel = () => 'Qwen3-30B-A3B';
   const newJob = (mode) => { const j = { id: `p${Date.now().toString(36)}${(seq++).toString(36)}`, t0: Date.now(), mode, status: 'queued', text: '', model: '', error: '', queue_position: 0, progress: '', cancelled: false }; JOBS.set(j.id, j); return j; };
@@ -228,8 +245,10 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     let request = stripThink(String(messages[messages.length - 1].content || ''));
     if (change) request += `\n\nUpdate from the person: ${change}`;
     j.model = crewModel(); j.status = 'processing';
-    j.progress = 'Scout is planning what to research…';
-    let topics = parseList(await crewAsk(j, [{ role: 'user', content: PLAN_PROMPT(request.slice(-3000)) }], PLAN_TOKENS));
+    const ck = j.ckpt = j.ckpt || {};                  // saved progress (picks up after a reload)
+    j.progress = ck.topics ? 'Picking up where it left off…' : 'Scout is planning what to research…';
+    let topics = ck.topics || parseList(await crewAsk(j, [{ role: 'user', content: PLAN_PROMPT(request.slice(-3000)) }], PLAN_TOKENS));
+    ck.topics = topics; saveJobs();
     // 11-28 (Butch: "a 4 part answer.. not sure why for my prompt"): a request one answer covers
     // gets one answer, not research parts and a brief
     if (topics.length < 2) {
@@ -239,14 +258,15 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       j.deep = { messages, parts: [] };
       return;
     }
-    const parts = [];
+    const parts = ck.parts = ck.parts || [];
     const wave = async (list, carried, label) => {
-      j.progress = `${label}: ${list.map(([t]) => t).join(' · ')}`;
-      const got = await Promise.all(list.map(async ([title, q]) => {
-        try { return { title, text: await crewAsk(j, ctx.concat([{ role: 'user', content: partPrompt(request, q, carried) }]), PART_TOKENS) }; }
-        catch (e) { return { title, text: '', error: String(e && e.message || e) }; }
+      const todo = list.filter(([title]) => !parts.some((p) => p.title === title));   // finished before a reload: kept
+      if (!todo.length) return;
+      j.progress = `${label}: ${todo.map(([t]) => t).join(' · ')}`;
+      await Promise.all(todo.map(async ([title, q]) => {
+        try { const text = await crewAsk(j, ctx.concat([{ role: 'user', content: partPrompt(request, q, carried) }]), PART_TOKENS); if (text) { parts.push({ title, text }); saveJobs(); } }
+        catch (e) { /* that part is left out */ }
       }));
-      parts.push(...got.filter((p) => p.text));
     };
     const facts = () => parts.map((p, i) => `${i + 1}. ${p.title}: ${splitFacts(p.text)[1]}`).join('\n');
     const wave1 = topics.slice(0, WAVE - 1).concat([['What you might not have thought of', BLIND_SPOT]]);
@@ -256,8 +276,10 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     if (rest.length) await wave(rest.slice(0, WAVE), facts().slice(0, 1800), `Wave 2 (${Math.min(WAVE, rest.length)} at once, building on wave 1)`);
     if (!parts.length) throw new Error('no part finished');
     j.progress = 'Writing your brief…';
-    j.text = '';
-    await crewAsk(j, ctx.concat([{ role: 'user', content: BRIEF_ONE(request, facts()) }]), BRIEF_TOKENS, (all) => { j.text = all; });
+    const before = ck.brief || '';                     // words of the brief written before a reload
+    j.text = before;
+    await crewAsk(j, ctx.concat([{ role: 'user', content: BRIEF_ONE(request, facts()) + (before ? REPLY_PREFIX + before : '') }]),
+      Math.max(60, BRIEF_TOKENS - Math.round(before.length / 4)), (all) => { j.text = before + all; ck.brief = j.text; });
     j.deep = { messages, parts };
   }
 
@@ -285,17 +307,23 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   }
 
   async function runJob(j, body) {
+    j.body = { ...body, resume: false };
     let messages = (body.messages || []).slice(-24);
     try {
       messages = await withPages(j, messages, body.mode === 'light' ? 1500 : 4000);
       if (body.mode === 'light') await runLight(j, messages, Math.min(+body.max_tokens || 900, 900));
       else if (body.split) await deepBrief(j, messages, body.change || '');
-      else { j.model = crewModel(); await crewAsk(j, messages, Math.min(+body.max_tokens || 600, 1200), (all) => { j.status = 'processing'; j.text = all; }); }
+      else {
+        j.model = crewModel();
+        const before = body.resume ? (j.text || '') : '';   // carry on after a reload
+        const msgs = before ? messages.slice(0, -1).concat([{ ...messages[messages.length - 1], content: messages[messages.length - 1].content + REPLY_PREFIX + before }]) : messages;
+        await crewAsk(j, msgs, Math.max(40, Math.min(+body.max_tokens || 600, 1200) - Math.round(before.length / 4)), (all) => { j.status = 'processing'; j.text = before + all; });
+      }
       if (!j.cancelled && !stripThink(j.text)) throw new Error('the crew finished but sent back no words');
-      if (!j.cancelled) { j.status = 'ready'; j.progress = ''; }
+      if (!j.cancelled) { j.status = 'ready'; j.progress = ''; j.doneAt = Date.now(); saveJobs(); }
       (window.NDC_LOG ||= []).push({ event: 'job_done', mode: body.split ? 'deep' : body.mode, chars: (j.text || '').length, secs: Math.round((Date.now() - j.t0) / 1000) });
     } catch (e) {
-      if (!j.cancelled) { j.status = 'failed'; j.error = String(e && e.message || e); }
+      if (!j.cancelled) { j.status = 'failed'; j.error = String(e && e.message || e); j.doneAt = Date.now(); saveJobs(); }
       (window.NDC_LOG ||= []).push({ event: 'job_failed', mode: body.split ? 'deep' : body.mode, error: j.error, secs: Math.round((Date.now() - j.t0) / 1000) });
     }
   }
@@ -411,5 +439,20 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     }
     return window.__ndcFetch(url.href, opts);
   }
-  return { handle, c, refreshCrews: pollCrews };
+  // unfinished jobs from before a reload pick up where they left off, once the crew is reachable
+  (async () => {
+    let saved = [];
+    try { saved = JSON.parse(ls.get(JOB_KEY) || '[]'); } catch (e) { saved = []; }
+    const todo = [];
+    for (const sj of saved) {
+      if (!sj || !sj.id || JOBS.has(sj.id)) continue;
+      const j = { ...sj, queue_position: 0, progress: '', cancelled: false };
+      JOBS.set(j.id, j);
+      if (j.status === 'queued' || j.status === 'processing') { j.status = 'processing'; j.progress = 'Picking up where it left off…'; todo.push(j); }
+    }
+    if (!todo.length) return;
+    for (let i = 0; i < 240 && !(c.meet && c.meet.host); i++) await new Promise((ok) => setTimeout(ok, 500));
+    for (const j of todo) runJob(j, { ...j.body, resume: true });
+  })();
+  return { handle, c, refreshCrews: pollCrews, jobs: JOBS };
 }
