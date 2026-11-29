@@ -25,18 +25,16 @@ cd meet && npm install             # Cloudflare's local runner (wrangler)
 No graphics chip or real devices are needed. Every test below runs on one computer.
 
 ```bash
-node scripts/credit_test.mjs           # contribution credit at the host
-node scripts/fairqueue_test.mjs        # fair share at the host
-node scripts/reserve_test.mjs          # the host carries layers only when needed
-node scripts/crews_test.mjs            # crews, directory, credit, network page (local meeting point)
-node scripts/meet_reconnect_test.mjs   # deploys and stalled hosts (local meeting point)
-
-# a small test host for the page-host tests:
-PYTHONPATH=. .venv/bin/python -m mesh.cli host --model models/Qwen3-0.6B --port 8795 --token nodatacentersjustfriends
-node scripts/pagefleet_test.mjs  http://127.0.0.1:8795 /tmp/qm-sim/reference.json
-node scripts/contribute_test.mjs http://127.0.0.1:8795 /tmp/qm-sim/reference.json
-
-make test                              # Python unit tests (~10 GB of memory at peak)
+# once: the small test model's files (Qwen3-0.6B, cut one layer at a time, ~725 MB)
+.venv/bin/python scripts/make_fixtures.py models/Qwen3-0.6B fixtures/qwen3-0.6b
+# the test file server (serves those files the way the live site does)
+node scripts/testserver.mjs &
+# everything, one line per test (about 20 minutes)
+scripts/run_all_tests.sh
+# or one at a time, e.g.
+node scripts/pagefleet_test.mjs http://127.0.0.1:8795 tests/fixtures/reference_0.6b.json
+# after a deploy, the live site itself (a headless visitor asks Scout and the crew):
+node scripts/live_check.mjs https://nodatacentersjustfriends.com all
 ```
 
 ## Rules for changes

@@ -14,24 +14,22 @@ can ask the crew a question. Nothing to install: closing the tab stops it.
 - Devices download their layers straight from Hugging Face's public copy of the model,
   checked byte for byte against the model's checksums.
 
-## Where it stands (2026-11-27)
+## Where it stands (2026-11-28)
 
-Working, on real home devices across the public internet:
+Live, invite-only, on real home devices across the public internet. The site runs entirely on
+Cloudflare (a Worker and its meeting points) and people's browsers; there is no server of ours.
 
-- **Qwen3-30B-A3B** (int4) split across browsers: an RTX PC and Macs (M3, M4); weaker
-  devices such as phones pass files to each other and double-check the math.
-  Answers match the reference implementation exactly.
-- Real benchmarks, 30B, total words per second with 1/2/4/8 people asking at once:
-  RTX PC alone 3.95 / 6.11 / 9.08 / 8.84; RTX + Mac mini M4 2.89 / 5.26 / 9.34 / 9.18.
-  **One crew tops out near 9 words/s.** More people means more crews, which is what the
-  crews/directory design is for.
-- Host election and handover between browsers, recovery when devices or the host drop,
-  hidden tabs keep working, deploys reach running pages.
+- **Qwen3-30B-A3B** (int4) split across browsers: an RTX PC and Macs; phones pass files and
+  double-check the math. Answers match the reference implementation exactly in tests.
+- **Scout** (Qwen3-1.7B, 4-bit) runs on a capable computer itself for quick questions.
+- Every device's memory is proven by filling it and reading every byte back.
+- Real benchmarks (30B, 11-27): one crew tops out near 9 words/s in total; more people means
+  more crews.
 
-Not there yet: the 235B and larger models have not run; privacy from workers (they see the
-activations of your conversation); contribution rewards beyond "contributors go first";
-the meeting point is one Cloudflare service. See **[docs/ROADMAP.md](docs/ROADMAP.md)** for
-the full checklist with an honest status per item.
+Not there yet: 70B/235B, privacy from the devices in the middle (they see the numbers between
+layers), rewards beyond "contributors go first", Scout for phones, and the meeting point is one
+Cloudflare service. The honest list: **[docs/CHECKLIST.txt](docs/CHECKLIST.txt)** (strict: done
+or not done). For visitors: the site's **/about** page.
 
 ## How it works
 
@@ -42,32 +40,17 @@ and come back. Want to help? **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
 ## Run it
 
-Two ways to host, both live today:
-
 ```bash
-# 1. the page host (the direction): the site and meeting point on Cloudflare
-python3 scripts/export_page.py         # writes meet/public (page, device code, Hugging Face recipes)
-cd meet && npx wrangler dev --local    # local; `npx wrangler deploy` to publish
-#    secrets: INVITE, OWNER_KEY, FILES_TOKEN (wrangler secret put)
-
-# 2. the Python host (today's main site and the model-file source)
-bash scripts/host.sh start             # host + tunnel + memory watchdog
-bash scripts/host.sh status
+.venv/bin/python scripts/export_page.py   # writes meet/public (app, device code, recipes, Scout)
+.venv/bin/python scripts/make_scout.py    # once: Scout's files (needs models/Qwen3-1.7B)
+cd meet && npx wrangler dev --local       # local; `npx wrangler deploy` publishes
+#    secrets: INVITE, OWNER_KEY (wrangler secret put)
 ```
 
 ## Test
 
-```bash
-node scripts/credit_test.mjs           # contribution credit at the host
-node scripts/reserve_test.mjs          # the host carries layers only when needed
-node scripts/fairqueue_test.mjs        # fair share at the host
-node scripts/crews_test.mjs            # many crews: placement, routing, merges (local meeting point)
-node scripts/meet_reconnect_test.mjs   # deploys and stalled hosts (local meeting point)
-# with a test host on :8795 (models/Qwen3-0.6B):
-node scripts/pagefleet_test.mjs  http://127.0.0.1:8795 /tmp/qm-sim/reference.json
-node scripts/contribute_test.mjs http://127.0.0.1:8795 /tmp/qm-sim/reference.json
-make test                              # Python unit tests (~10 GB RAM peak)
-```
+See **[CONTRIBUTING.md](CONTRIBUTING.md)**: a small test file server, `scripts/run_all_tests.sh`
+for everything on one computer, and `scripts/live_check.mjs` for the live site.
 
 ## Where things are
 
@@ -82,7 +65,7 @@ make test                              # Python unit tests (~10 GB RAM peak)
 | `mesh/static/planner.mjs` | which device runs which layers |
 | `mesh/webbk.py` | the device engine (WebGPU / WebGL / CPU shaders + device page code) |
 | `mesh/hubrecipe.py` | building layers from Hugging Face's files, byte-identical |
-| `mesh/host.py`, `mesh/fleet.py` | the Python host (the original design, still the main site) |
+| `mesh/about_page.py`, `mesh/friends_ui.py` | the site's About page and the friends app |
 
 ## License
 
