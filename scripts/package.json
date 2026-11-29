@@ -4,5 +4,6 @@
   "description": "Simulated devices (simdevice.mjs): real WebRTC for seeding tests",
   "dependencies": {
     "node-datachannel": "0.33.6"
-  }
+  },
+  "license": "AGPL-3.0-or-later"
 }

@@ -68,4 +68,6 @@ for everything on one computer, and `scripts/live_check.mjs` for the live site.
 
 ## License
 
-Not chosen yet. Until a license is added, all rights are reserved by the author.
+**GNU Affero General Public License v3.0** ([LICENSE](LICENSE)). You can use, change and share
+it; if you run a changed version for other people (including as a website), you share your
+changes under the same license. That keeps the network open for everyone.
