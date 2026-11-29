@@ -2549,14 +2549,16 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
         let [perGb, good] = await sweep();
         // 11-29 (live: the PC stopped at 4 GB of 18 on one slow reading): a slowdown must still be
         // there on a second reading, after a moment, before it counts
-        if (good && bestPerGb < Infinity && perGb > 3 * bestPerGb && perGb > 2) {
+        if (good && bestPerGb < Infinity && perGb > 3 * bestPerGb && perGb * (ok / 1024) > 250) {
           await sleepMs(1500);
           const again = await sweep();
           if (again[1] && again[0] < perGb) { perGb = again[0]; good = again[1]; }
         }
         if (good && perGb < Infinity) { lastPerGb = perGb; if (ok >= CHECK_MB * 2 || ok + SPIKE_STEP_MB > cap) bestPerGb = Math.min(bestPerGb, perGb); }
         if (lost) throw new Error('graphics chip connection lost: ' + lost);
-        const slow = bestPerGb < Infinity && perGb > 3 * bestPerGb && perGb > 2;
+        // a slowdown also has to be long in absolute terms: a full read of a few GB takes the RTX
+        // ~4 ms, so a 100 ms hiccup in Windows or Chrome looked like "10x slower" (11-29 live)
+        const slow = bestPerGb < Infinity && perGb > 3 * bestPerGb && perGb * (ok / 1024) > 250;
         if (!good || slow) {
           // give back the last check's worth: that's where it stopped holding up
           const back = Math.min(bufs.length, Math.round(CHECK_MB / SPIKE_STEP_MB));
