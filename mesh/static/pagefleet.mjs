@@ -369,13 +369,7 @@ export class PageFleet {
     const wait = this.reserveGraceMs - (Date.now() - this.born);
     if (live.every((d) => d.reserve) && wait > 0) { this.status = 'waiting for devices'; clearTimeout(this.timer); this.timer = setTimeout(() => this._schedule(), wait); return; }
     const { devs, plan } = this._planFor(live);
-    let order = stickyOrder(plan, devs.map((d) => d.name), this._held());
-    if (this.orderShift) {                       // a failed answer check: rotate who goes first
-      const carry = order.filter((n) => (plan.layers[n] || 0) > 0), rest = order.filter((n) => !((plan.layers[n] || 0) > 0));
-      const k = this.orderShift % Math.max(1, carry.length);
-      order = carry.slice(k).concat(carry.slice(0, k), rest);
-    }
-    const { names, ranges, hostStart } = rangesFromPlan(plan, order);
+    const { names, ranges, hostStart } = rangesFromPlan(plan, stickyOrder(plan, devs.map((d) => d.name), this._held()));
     this.log({ event: 'plan', layers: plan.layers, host_layers: plan.host_layers, ms_per_token: plan.ms_per_token });
     this.status = 'loading layers';
     await this._apply(plan, names, ranges);
@@ -394,6 +388,27 @@ export class PageFleet {
       out.set(d.name, h);
     }
     return out;
+  }
+
+  async _selftests(names, ranges, no) {
+    if (this.selftesting) return;
+    this.selftesting = true;
+    try {
+      for (const [i, name] of names.entries()) {
+        const d = this.devices.get(name);
+        if (!d || !d.alive || !d.stage || !d.stage.call) continue;
+        const [a, b] = ranges[i];
+        const spans = [[a, Math.min(b, a + 2)]];
+        if (b - a > 2) spans.push([b - 2, b]);
+        for (const [s, e] of spans) {
+          if (no !== this.planNo) return;
+          try {
+            const { header: r } = await d.stage.call({ op: 'selftest', start: s, end: e, hidden: this.model.hidden }, undefined, 15 * 60000);
+            this.log({ event: 'selftest', name, layers: [s, e], ok: r.ok, rel: r.rel, maxdiff: r.maxdiff, nonfinite: r.nonfinite, gpu_norm: r.gpu_norm, cpu_norm: r.cpu_norm, error: r.error });
+          } catch (err) { this.log({ event: 'selftest', name, layers: [s, e], ok: false, error: String(err && err.message || err).slice(0, 120) }); }
+        }
+      }
+    } finally { this.selftesting = false; }
   }
 
   async _apply(plan, names, ranges) {
@@ -447,18 +462,14 @@ export class PageFleet {
         return;
       }
       if (!ok) {
-        this.healthFails = (this.healthFails || 0) + 1;
-        this.coordinator = null;                   // a crew that answers wrong takes no questions
-        if (this.healthFails <= Math.max(1, names.length - 1)) {
-          this.orderShift = (this.orderShift || 0) + 1;      // the next plan rotates the order
-          this.status = 'the crew’s check answer was wrong: trying the devices in another order';
-          clearTimeout(this.timer); this.timer = setTimeout(() => this._schedule(), 0);
-          return;
-        }
+        // 11-28 (Butch: device order shouldn't matter; rotating is a janky fix): no workaround. The
+        // crew takes no questions, and each device tests its own layers (graphics chip vs
+        // processor, both ends of its slice) so the log says which device computes wrong.
+        this.coordinator = null;
         this.status = 'the crew can’t answer correctly right now (checked); waiting for a change';
+        this._selftests(names, ranges, no);
         return;
       }
-      this.healthFails = 0;
     }
     this.coordinator = co;
     this.status = 'ready';

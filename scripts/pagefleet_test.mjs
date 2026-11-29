@@ -66,18 +66,22 @@ async function ask(label) {
   return fail;
 }
 let fails = 0;
-// 11-28: the crew answers a known question before it's ready; the first check is made to fail,
-// so the crew must try another device order and only then say ready
+// 11-28: the crew answers a known question before it's ready. A wrong answer: no questions, no
+// workaround (Butch: order shouldn't matter), each device tests its own layers; ready once it's right
 let healthCalls = 0;
 fleet.health = { ids: tok.encode(tokMod.chatPrompt([{ role: 'user', content: 'What is the capital of France? Answer with one word.' }])),
   text: (toks) => { const d = tok.decoder(); return toks.map((t) => d(t)).join(''); },
   check: (t) => ++healthCalls > 1 && t.trim().length > 0 };
-await fleet.ready();
+for (let i = 0; i < 600 && !events.some((e) => e.event === 'health_failed'); i++) await new Promise((r) => setTimeout(r, 100));
+const notReady = !fleet.coordinator && /can’t answer/.test(fleet.status);
+for (let i = 0; i < 300 && !events.some((e) => e.event === 'selftest'); i++) await new Promise((r) => setTimeout(r, 100));
+const st = events.filter((e) => e.event === 'selftest');
+console.log(`${notReady ? 'ok  ' : 'FAIL'} a crew whose check answer is wrong takes no questions (${fleet.status})`); if (!notReady) fails++;
+console.log(`${st.length ? 'ok  ' : 'FAIL'} each device tests its own layers (${st.length} self-tests; here without a graphics chip: ${st[0] && (st[0].error || st[0].rel)})`); if (!st.length) fails++;
+fleet._schedule(); await fleet.ready();
 {
-  const hf = events.filter((e) => e.event === 'health_failed'), ho = events.filter((e) => e.event === 'health_ok');
-  const ok = hf.length >= 1 && ho.length >= 1 && JSON.stringify(hf[0].order) !== JSON.stringify(ho[0].order);
-  console.log(`${ok ? 'ok  ' : 'FAIL'} a crew whose check answer is wrong tries another device order before it's ready (said: ${JSON.stringify(ho[0] && ho[0].said)}; ${hf[0] && hf[0].order} -> ${ho[0] && ho[0].order})`);
-  if (!ok) fails++;
+  const ho = events.filter((e) => e.event === 'health_ok');
+  console.log(`${ho.length ? 'ok  ' : 'FAIL'} after a change it checks again and is ready (said: ${JSON.stringify(ho[0] && ho[0].said)})`); if (!ho.length) fails++;
 }
 fails += await ask('3 devices');
 // 11-28: the way through the host (when devices can't link to each other), with every message capped
