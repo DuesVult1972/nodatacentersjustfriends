@@ -178,7 +178,11 @@ export async function savedPhoneKit(model, { base = '', fetchFn = fetch, onProgr
       }
     } catch (e) { /* rebuild */ }
   }
-  const kit = await hubPhoneKit(model, { base, fetchFn, onProgress });
+  // 11-29: the site's ready-made copy first (~340 MB, every file checked), else build it from
+  // Hugging Face's full layer (~700 MB streamed)
+  let kit = null;
+  try { kit = await sitePhoneKit(model, { base, fetchFn, onProgress }); } catch (e) { kit = null; }
+  if (!kit) kit = await hubPhoneKit(model, { base, fetchFn, onProgress });
   if (cache) {
     try {
       const put = (n, b) => cache.put(key(n), new Response(b));
@@ -209,6 +213,33 @@ export async function hubRows(model, { base = '', fetchFn = fetch } = {}) {
     return out;
   };
   return { meta: M, readRows: (ids) => rowsOf(M.head[0], ids), readEmbedRows: M.tied ? null : (ids) => rowsOf(M.embed[0], ids) };
+}
+
+export async function sitePhoneKit(model, { base = '', fetchFn = fetch, onProgress = null } = {}) {
+  const r = await fetchFn(`${base}/kit/${encodeURIComponent(model)}/meta.json`);
+  if (!r.ok) return null;
+  const meta = await r.json();
+  const total = Object.values(meta.files).reduce((a, f) => a + f.bytes, 0);
+  let got = 0;
+  const file = async (name) => {
+    const f = meta.files[name]; if (!f) return null;
+    const out = new Uint8Array(f.bytes); let at = 0;
+    for (let i = 0; i < f.parts; i++) {
+      const pr = await fetchFn(`${base}/kit/${encodeURIComponent(model)}/${name}.${String(i).padStart(2, '0')}.bin`);
+      if (!pr.ok) throw new Error('kit piece missing: ' + name + ' ' + i);
+      const b = new Uint8Array(await pr.arrayBuffer());
+      out.set(b, at); at += b.length; got += b.length; if (onProgress) onProgress(got, total);
+    }
+    if (at !== f.bytes) throw new Error('kit file short: ' + name);
+    const h = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', out))).map((x) => x.toString(16).padStart(2, '0')).join('');
+    if (h !== f.sha256) throw new Error('kit file failed its checksum: ' + name);
+    return out.buffer;
+  };
+  const [q, scale, keep, norm, embed] = await Promise.all(['q', 'scale', 'keep', 'norm', 'embed'].map(file));
+  const rows = await hubRows(model, { base, fetchFn });
+  return { head: { q: new Uint8Array(q), scale: new Float32Array(scale), keep: new Uint16Array(keep), vocab: meta.vocab, H: meta.H, common: meta.common },
+           embedKeep: embed ? new Uint16Array(embed) : null, norm: new Float32Array(norm), eps: meta.eps, eos: meta.eos, model: meta.model,
+           readRows: rows.readRows, readEmbedRows: rows.readEmbedRows };
 }
 
 export async function hubPhoneKit(model, { base = '', fetchFn = fetch, onProgress = null } = {}) {

@@ -12,7 +12,7 @@
 // A small classic script in the page (export_page.py APP) catches those requests first and
 // waits here until the network is up.
 import { Contributor, privateCrewOf, scoutRoute } from './contribute.mjs';
-import { loadEdges, savedPhoneKit, makePhoneEdges } from './pagehost.mjs';
+import { loadEdges, savedPhoneKit, makePhoneEdges, hubEdges } from './pagehost.mjs';
 import { makeTokenizer, chatPrompt, promptFor, REPLY_PREFIX } from './scout_tok.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -62,10 +62,29 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   const phoneKit = async () => {
     const model = await fetch('/host/model').then(need);
     const tok = makeTokenizer(await fetch('/host/tokenizer.json').then(need));
-    const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => say(`keeping your words on this phone: ${Math.round(100 * g / t)}% (once)`) });
+    const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => say(`getting ready to keep your words on this device: ${Math.round(100 * g / t)}% (once)`) });
     return { tok, chatPrompt: promptFor(model), edges: makePhoneEdges(kit) };
   };
-  const askKit = mobile ? (phoneWords ? phoneKit : null) : (which) => hostKit(which, { gpu: true });
+  // 11-29 (Butch: a first question waited ~1.75 min while a computer downloaded the full 1.2 GB
+  // first/last step): a computer whose full copy isn't saved yet asks with the compact kit from
+  // the site (~340 MB, same words), and saves the full copy in the background for next time
+  const fullSaved = async (id) => {
+    try { const ch = await caches.open('ndcjf-edges-v1'); return (await ch.keys()).some((k) => k.url.includes('/edges/' + encodeURIComponent(id) + '/')); }
+    catch (e) { return false; }
+  };
+  const computerKit = async (which) => {
+    if (which && which !== 'default') return hostKit(which, { gpu: true });
+    const model = await fetch('/host/model').then(need);
+    if (await fullSaved(model.model_id)) return hostKit(which, { gpu: true });
+    const kit = await phoneKit();
+    hubEdges(model.model_id, '', fetch).catch(() => {});        // the full copy, saved for next time
+    return kit;
+  };
+  const askKit = mobile ? (phoneWords ? phoneKit : null) : computerKit;
+  // the kit starts loading when someone clicks into the question box, not when they press send
+  window.NDC_PREFETCH = () => {
+    try { if (askKit && !c.askKitP && !c.fleet) { c.askKitP = askKit(c.model); c.askKitP.catch(() => { c.askKitP = null; }); } } catch (e) {}
+  };
   const crewCode = ls.get('ndc_private') || '';
   const privateCrew = crewCode ? await privateCrewOf(crewCode) : '';
   let owner = new URLSearchParams(location.search).get('owner') || '';

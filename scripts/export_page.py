@@ -308,6 +308,11 @@ def main() -> None:
         shutil.copy(hf / "edges_meta.json", OUT / "host" / "edges" / "meta")
         shutil.copy(hf / "tokenizer.json", OUT / "scout" / "tokenizer.json")
         shutil.copy(hf / "scout_tokenizer.js", OUT / "scout" / "tokenizer.js")
+    # 11-29: the compact kit for asking privately (scripts/make_kit.mjs): a visitor's first question
+    # downloads ~340 MB from the site instead of the full 1.2 GB first/last step
+    kf = ROOT / "kit_files"
+    if kf.exists():
+        shutil.copytree(kf, OUT / "kit")
     # 11-28: Scout itself (scripts/make_scout.py), the site's fallback copy: devices share it
     # with each other first
     sf = ROOT / "scout_files"

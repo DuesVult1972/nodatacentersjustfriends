@@ -1456,6 +1456,9 @@ function askCrewInstead(m) {
   startBuild(c, q.content, 'you asked for the crew');
 }
 // ---- composer -------------------------------------------------------------------------
+// 11-29: clicking into the question box starts loading what this device needs to ask privately,
+// so it's usually ready by the time the question is typed
+document.addEventListener('focusin', (e) => { if (e.target && e.target.id === 'prompt' && window.NDC_PREFETCH) window.NDC_PREFETCH(); });
 let growTwin = null;
 function grow() {
   const ta = $('#prompt'); ta.style.height = 'auto';

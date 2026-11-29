@@ -45,7 +45,7 @@ export const dirName = (model) => (!model || model === 'default' ? 'directory' :
 
 // the page's own code files are plain client code (no secrets, no compute) and load without
 // the invite: some iPhones' Safari does not send the cookie on module imports (11-22)
-const OPEN = ['/static/', '/hub/', '/install/', '/favicon.ico', '/shader.js', '/scout/tokenizer.js', '/healthz', '/about'];
+const OPEN = ['/static/', '/hub/', '/kit/', '/install/', '/favicon.ico', '/shader.js', '/scout/tokenizer.js', '/healthz', '/about'];
 
 // model files the page needs, passed through to FILES_ORIGIN (Butch's host today; any file
 // store later). Only these: the host's other routes (jobs, admin) are never reachable here.
@@ -158,7 +158,7 @@ function same(a, b) {               // constant-time compare
 // pages already open on the old site keep working until they reload onto the new one
 const OURS_EXACT = new Set(['/', '/index.html', '/invite', '/invite.html', '/network', '/network.html', '/shader.js', '/healthz', '/diag',
                             '/meet', '/crew', '/crews', '/stats', '/models', '/scout/tokenizer.js']);
-const OURS_PREFIX = ['/static/', '/hub/', '/install/'];
+const OURS_PREFIX = ['/static/', '/hub/', '/kit/', '/install/'];
 const ours = (path) => OURS_EXACT.has(path) || OURS_PREFIX.some((p) => path.startsWith(p)) || FILES_GET.includes(path) || FILES_POST.includes(path);
 
 export default {
