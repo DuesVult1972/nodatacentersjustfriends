@@ -929,6 +929,18 @@ async function loadLayers(shardUrl, opts = {}) {
 // ranges to fetch and how to lay them out. The host's upload stops being the limit; any
 // trouble (no recipe, blocked, checksum) falls back to the host.
 const HUB_BASE = 'https://huggingface.co';
+// measured download speed per source (MB/s, smoothed) and Hugging Face's pause after refusing
+function srcRates() {
+  try { return { hub: 30, seed: 3, ...JSON.parse(localStorage.getItem('qm_src_rate') || '{}') }; } catch (e) { return { hub: 30, seed: 3 }; }
+}
+function noteRate(source, bytes, ms) {
+  const k = source === 'hub' ? 'hub' : String(source).startsWith('seed') ? 'seed' : null;
+  if (!k || !(ms > 0) || bytes < 4e6) return;
+  try { const r = srcRates(); r[k] = +(0.5 * r[k] + 0.5 * (bytes / 1e6) / (ms / 1000)).toFixed(2); localStorage.setItem('qm_src_rate', JSON.stringify(r)); } catch (e) {}
+}
+function hubCoolUntil() { try { return +localStorage.getItem('qm_hub_cool') || 0; } catch (e) { return 0; } }
+function coolHub() { try { localStorage.setItem('qm_hub_cool', String(Date.now() + 10 * 60000)); } catch (e) {} }
+
 export async function hubStream(manifest, opts = {}) {
   if (opts.noHub) return null;
   try { if (localStorage.getItem('qm_nohub')) return null; } catch (e) {}
@@ -1145,23 +1157,33 @@ async function loadSlice(shardUrl, opts = {}) {
   // hand it over directly (WebRTC). The SHA-256 below still checks every byte, so a
   // bad copy costs time, never correctness; any trouble falls back to the host.
   let body = null, source = 'host';
-  // 11-26: Hugging Face first (16 s a layer on a friend's M4 vs 150-275 s device to device)
-  if (!body) {
+  // 11-29 (Butch: "if Hugging Face is fastest, do that first, otherwise something else"): the
+  // fastest source this device has measured goes first (Hugging Face or a friend's device that
+  // keeps this piece); Hugging Face refusing (live: HTTP 429) skips it for 10 minutes; any source
+  // that fails mid-way hands over to the next, the site's copy last
+  const rates = srcRates(), hubCool = Date.now() < hubCoolUntil();
+  const order = [];
+  if (!opts.noHub && !hubCool) order.push('hub');
+  if (opts.fromSeeds) { if (rates.seed > rates.hub || hubCool) order.unshift('seed'); else order.push('seed'); }
+  for (const src of order) {
+    if (body) break;
     try {
-      const hub = await hubStream(manifest, opts);
-      if (hub) { body = hub; source = 'hub'; say('downloading layers from Hugging Face', 'muted'); }
-    } catch (e) { body = null; }
-  }
-  if (!body && opts.fromSeeds) {
-    try {
-      const got = await opts.fromSeeds(manifest, cacheKey);
-      if (got) { body = got.stream; source = 'seed:' + got.name; }
-    } catch (e) { body = null; }
+      if (src === 'hub') {
+        const hub = await hubStream(manifest, opts);
+        if (hub) { body = hub; source = 'hub'; say('downloading layers from Hugging Face', 'muted'); }
+      } else {
+        const got = await opts.fromSeeds(manifest, cacheKey);
+        if (got) { body = got.stream; source = 'seed:' + got.name; say(`downloading layers from a friend’s device (${got.name})`, 'muted'); }
+      }
+    } catch (e) { if (src === 'hub' && /429|Too Many/i.test(String(e && e.message))) coolHub(); body = null; }
   }
   const fromHost = async (why) => {
-    say(`the ${source === 'hub' ? 'Hugging Face' : "helper's"} copy failed (${why}); downloading from the host`, 'muted');
-    reportDiag(`${source} copy failed: ${why}; from the host instead`);
-    return loadSlice(shardUrl, { ...opts, manifest, fromSeeds: null, noHub: true });
+    if (source === 'hub' && /429|Too Many/i.test(why)) coolHub();
+    const next = source === 'hub' ? { noHub: true } : source.startsWith('seed') ? { fromSeeds: null } : { noHub: true, fromSeeds: null };
+    const left = (source === 'hub' && opts.fromSeeds) || (source.startsWith('seed') && !opts.noHub && Date.now() >= hubCoolUntil());
+    say(`the ${source === 'hub' ? 'Hugging Face' : "helper's"} copy failed (${why}); trying ${left ? 'the next source' : 'the site'}`, 'muted');
+    reportDiag(`${source} copy failed: ${why}; ${left ? 'next source' : 'the site'} instead`);
+    return loadSlice(shardUrl, { ...opts, manifest, ...(left ? next : { fromSeeds: null, noHub: true }) });
   };
   if (!body) {
     const resp = await fetch(shardUrl, opts.signal ? { signal: opts.signal } : undefined);
@@ -1238,6 +1260,7 @@ async function loadSlice(shardUrl, opts = {}) {
     throw new Error('downloaded layers failed the checksum');
   }
   if (opts.onPiece) opts.onPiece(source, total);
+  noteRate(source, total, performance.now() - tLoad);
   reportDiag(`layers: downloaded ${(total / 1e6).toFixed(0)} MB from ${source} + checksum in ${(performance.now() - tLoad).toFixed(0)} ms`);
   const saved = saving ? await settled(saving, 20000) : false;
   if (saved) { markUsed(cacheKey); say('layers saved on this device for next time', 'ok'); }
