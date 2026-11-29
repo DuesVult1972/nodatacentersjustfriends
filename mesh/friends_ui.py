@@ -1001,7 +1001,8 @@ const BUILD = {
       p.note.textContent = m.note || ''; show(p.note, m.status === 'ready' && !!m.note);
       p.err.textContent = m.status === 'failed' ? 'The trail got bumpy. ' + (m.error || '') : ''; show(p.err, m.status === 'failed');
       show(p.retry, m.status === 'failed');
-      show(p.crew, m.status === 'ready' && !!(ST && ST.me && ST.me.eligible && ST.crew && ST.crew.available) && !m.escalated);
+      // 11-29 (Butch, iPhone): no "ask the crew instead" when the crew already answered
+      show(p.crew, m.status === 'ready' && !byCrew && !!(ST && ST.me && ST.me.eligible && ST.crew && ST.crew.available) && !m.escalated);
     };
     return p;
   },
