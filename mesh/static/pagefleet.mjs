@@ -666,6 +666,9 @@ export class PageFleet {
 
   // an answer; if a device drops mid-way, wait for the new chain and start it over (once)
   async generate(ids, maxTokens, opts = {}) {
+    // 11-29: a chain that fails mid-answer doesn't start the answer over: the next chain reads
+    // the question plus the words written so far and carries on (same words: greedy decoding)
+    const done = [];
     for (let attempt = 0; ; attempt++) {
       await this.ready();
       const co = this.coordinator;
@@ -673,16 +676,18 @@ export class PageFleet {
       // contribution credit (11-27): the host counts the words each device really helped
       // write (it ran the chain, so a device can't claim work it didn't do)
       const crew = this._crewNow();
-      this.lastIds = ids.slice(-32);                  // math checks use rows like real ones
+      const prompt = done.length ? ids.concat(done) : ids;
+      this.lastIds = prompt.slice(-32);               // math checks use rows like real ones
       let n = 0;
       const onToken = opts.onToken;
       try {
-        return await co.generateIds(ids, maxTokens, { ...opts, onToken: (t) => { n++; if (onToken) onToken(t); } });
+        const r = await co.generateIds(prompt, maxTokens - done.length, { ...opts, onToken: (t) => { n++; done.push(t); if (onToken) onToken(t); } });
+        return { ...r, ids: done.slice() };
       } catch (e) {
         this._chainFailed(co, e);
         if (attempt >= 2) throw e;
-        this.log({ event: 'answer_restarted', why: String(e.message || e) });
-        if (opts.onRestart) opts.onRestart();
+        this.log({ event: 'answer_continued', why: String(e.message || e), words_kept: done.length });
+        if (!done.length && opts.onRestart) opts.onRestart();
         if (this.coordinator === co) { this.coordinator = null; this._schedule(); }
       } finally {
         this.inFlight -= 1;

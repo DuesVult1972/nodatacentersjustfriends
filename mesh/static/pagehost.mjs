@@ -295,10 +295,18 @@ export function makePhoneEdges({ head, embedKeep = null, norm, eps, eos, model, 
   const bits = new Uint32Array(H), row = new Float32Array(bits.buffer);
   const widenFrom = (u16, off) => { for (let i = 0; i < H; i++) bits[i] = u16[off + i] << 16; return row; };
   const fetched = new Map();                  // rare rows already fetched this session
+  // 11-29 (live: "Hugging Face: HTTP 429" ended an answer mid-way): a refused lookup is tried
+  // again after a pause (twice) before it counts as failed
+  const patient = async (reader, list) => {
+    for (let k = 0; ; k++) {
+      try { return await reader(list); }
+      catch (e) { if (k >= 2) throw e; await new Promise((ok) => setTimeout(ok, 1500 * (k + 1))); }
+    }
+  };
   const withDecoys = async (ids, reader) => {
     const want = new Set(ids);
     for (const id of ids) for (let k = 0; k < PHONE.decoys; k++) want.add(common + Math.floor(Math.random() * (vocab - common)));
-    const got = await reader([...want].sort(() => Math.random() - 0.5));
+    const got = await patient(reader, [...want].sort(() => Math.random() - 0.5));
     for (const id of ids) fetched.set(id, got.get(id));
     return got;
   };
@@ -355,8 +363,15 @@ export function makePhoneEdges({ head, embedKeep = null, norm, eps, eos, model, 
       const gap = Math.max(PHONE.errFloor, 3 * (this.stats.maxErr || 0));
       const rare = [...approx].filter(([id, a]) => !exact.has(id) && a >= bestC - gap).map(([id]) => id);
       if (rare.length) {
-        await withDecoys(rare, readRows); this.stats.rare += rare.length;
-        for (const id of rare) exact.set(id, score(widenFrom(fetched.get(id), 0)));
+        try {
+          await withDecoys(rare, readRows); this.stats.rare += rare.length;
+          for (const id of rare) exact.set(id, score(widenFrom(fetched.get(id), 0)));
+        } catch (e) {
+          // still refused: score those rare words with the 4-bit copy instead of failing the
+          // answer (the common words, nearly every word, stay exact)
+          this.stats.approx = (this.stats.approx || 0) + rare.length;
+          for (const id of rare) exact.set(id, approx.get(id));
+        }
       }
       this.stats.words += 1;
       // the winner, in id order (lowest id wins a tie, like makeEdges)

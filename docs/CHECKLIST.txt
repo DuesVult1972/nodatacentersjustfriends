@@ -1,6 +1,6 @@
 NO DATA CENTERS, JUST FRIENDS - MASTER CHECKLIST (strict)
 Status as of Nov 29, 2026. Rule (Butch 11-28): an item is DONE only if it is 100% built, tested and working on the live site today. Anything partial is NOT DONE, with what's missing.
-Score: 48 done, 39 not done (of 87).
+Score: 49 done, 38 not done (of 87).
 
 Audit and bloat plan: docs/AUDIT_2026-11-27.md
 
@@ -73,7 +73,7 @@ Audit and bloat plan: docs/AUDIT_2026-11-27.md
   [DONE]     Recover from worker disconnections (re-plan; answers restart)
   [DONE]     Recover from host failure (lease moves; graceful handover)
   [DONE]     Redistribute interrupted work
-  [NOT DONE] Preserve conversation state: answers restart from the beginning on a new chain
+  [DONE]     Preserve conversation state: an answer interrupted by a device leaving carries on from the words already written (host path: same words exactly; private path: the words go back as the start of the reply) (11-29, pagefleet_test + continue_test)
   [DONE]     Detect unstable devices: probation after drops, mass drops exempt (parity_test)
   [DONE]     Fluctuating bandwidth and availability (background tabs, reconnects, deploys)
   [NOT DONE] No single point of failure: a crew keeps answering through a meeting-point outage (outage_test); the meeting point is still one service -- NOW: today's Cloudflare limit took the whole site down

@@ -42,7 +42,7 @@ const fleet = new PageFleet({ model, edges, budgets, hostMax: 4, workers: 3, set
   measureOverride: (name, m) => name === 'dev-fast' ? { ms_per_layer: m.ms_per_layer / 4, budget_mb: 30 * model.layer_bytes / 1e6 }
                              : name === 'dev-meh' ? { round_trip_ms: m.round_trip_ms } : null,
   makeLocal: (a, b) => page.createCpuEngine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }),
-  log: (e) => { events.push(e); if (['device_measured', 'probe_failed', 'plan', 'chat_ready', 'worker_lost', 'answer_restarted', 'plan_waiting', 'upgrade_check', 'upgrade_start', 'upgraded', 'upgrade_failed', 'chain_on', 'chain_off', 'health_ok', 'health_failed'].includes(e.event)) console.log('  ' + JSON.stringify(e)); } });
+  log: (e) => { events.push(e); if (['device_measured', 'probe_failed', 'plan', 'chat_ready', 'worker_lost', 'answer_restarted', 'answer_continued', 'plan_waiting', 'upgrade_check', 'upgrade_start', 'upgraded', 'upgrade_failed', 'chain_on', 'chain_off', 'health_ok', 'health_failed'].includes(e.event)) console.log('  ' + JSON.stringify(e)); } });
 const links = {};
 for (const name of ['dev-a', 'dev-b', 'dev-c']) {
   const [hostEnd, devEnd] = linkPair(5);
@@ -89,14 +89,16 @@ fleet.chain = true; fleet.coordinator = null; fleet._schedule(); await fleet.rea
 const chainOn = events.some((e) => e.event === 'chain_on'), chainOff = events.filter((e) => e.event === 'chain_off');
 console.log(`chain mode: ${chainOn && !chainOff.length ? 'used, no fallback' : 'NOT USED' + (chainOff.length ? ' (' + chainOff[0].why + ')' : '')}`);
 if (!chainOn || chainOff.length) fails++;
-// a device drops mid-answer: the answer restarts on the re-planned chain
+// a device drops mid-answer (after 6 words): the re-planned chain carries on from those words
+// (11-29: it used to start the answer over), and the text is still exactly the reference
 const ids = tok.encode(tokMod.chatPrompt([{ role: 'user', content: Object.keys(ref)[0] }]));
-const p = fleet.generate(ids, 24);
-setTimeout(() => links['dev-b'].close(), 1500);
+let seen = 0, restarted = false;
+const p = fleet.generate(ids, 24, { onToken: () => { if (++seen === 6) links['dev-b'].close(); }, onRestart: () => { restarted = true; } });
 const { ids: out } = await p;
 const dec = tok.decoder(); const text = out.map((i) => dec(i)).join('').trim();
-const okDrop = text === Object.values(ref)[0];
-console.log(`answer with a device dropping mid-way: ${okDrop ? 'finished, same text' : 'DIFF ' + JSON.stringify(text)}`);
+const cont = events.filter((e) => e.event === 'answer_continued').pop();
+const okDrop = text === Object.values(ref)[0] && !restarted && cont && cont.words_kept >= 6;
+console.log(`answer with a device dropping mid-way: ${okDrop ? `carried on after ${cont.words_kept} words, same text, no restart` : 'DIFF ' + JSON.stringify({ text, restarted, cont })}`);
 if (!okDrop) fails++;
 fails += await ask('after the drop (2 devices + host layers)');
 // a fast device joins the working pool: used, after the hold, between answers

@@ -16,6 +16,12 @@ const h = await edges.embed(12095);          // " Paris": a common word's input 
 check(h.length === kit.head.H && h.some((x) => x !== 0), 'it gives a word its input numbers');
 const next = await edges.next(h);
 check(Number.isInteger(next) && next >= 0 && next < kit.head.vocab, `it picks a next word (${next})`);
+// Hugging Face refuses the rare-word lookups (live 11-29: HTTP 429): the answer goes on with the 4-bit score
+const refusing = makePhoneEdges({ ...kit, readRows: () => Promise.reject(new Error('Hugging Face: HTTP 429')) });
+refusing.stats.maxErr = 1e9;                  // every finalist counts as worth looking up
+const hr = new Float32Array(kit.head.H); for (let i = 0; i < hr.length; i++) hr[i] = Math.sin(i * 1.7) * 3;
+const w = await refusing.next(hr).then((x) => x, (e) => 'threw: ' + e.message);
+check(Number.isInteger(w) && refusing.stats.approx > 0, `refused lookups don't end the answer (picked ${w}, ${refusing.stats.approx} words scored with the 4-bit copy)`);
 // a broken piece is refused
 const bad = (u) => String(u).includes('scale.00') ? Promise.resolve(new Response(new Uint8Array(10))) : local(u);
 const err = await sitePhoneKit(MODEL, { fetchFn: bad }).then(() => null, (e) => e.message);

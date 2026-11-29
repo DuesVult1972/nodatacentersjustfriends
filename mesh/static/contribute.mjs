@@ -22,6 +22,7 @@
 import { MeetClient, hostScore, crewSlug } from './meetclient.mjs';
 import { PageFleet } from './pagefleet.mjs';
 import { linkPair, encodeFrame, decodeFrame, toF16, fromF16 } from './pagehost.mjs';
+const REPLY_START = '\n<<reply starts>>';           // = scout_tok.js REPLY_PREFIX
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -683,13 +684,22 @@ export class Contributor {
   _dropChat() { if (this.chatLink) { const l = this.chatLink; this.chatLink = null; l.then((x) => x.close(), () => {}); } }
 
   async chat(messages, { maxTokens = 400, onText, onRestart, onQueued, tries = 3 } = {}) {
+    let soFar = '';                        // words of this answer already shown (private path)
     for (let attempt = 1; ; attempt++) {
       try {
         if (this.fleet && this.kit) return await this.queue.run(this.dev, 1, () => this._answer(messages, maxTokens, { onText, onRestart }), onQueued);
         if (!this.meet.host) throw new Error('no host right now');
         if (!this.chatLink) this.chatLink = this.meet.linkToHost(20000, 'chat');
         const link = await this.chatLink;
-        if (this.askKit) return await this._askPrivate(link, messages, maxTokens, { onText, onQueued });
+        if (this.askKit) {
+          // 11-29: a retry carries on from the words already written (the crew gets them as the
+          // start of its reply) instead of starting the answer over
+          const base = soFar;
+          const msgs = base ? messages.slice(0, -1).concat([{ ...messages[messages.length - 1], content: (String(messages[messages.length - 1].content).includes(REPLY_START) ? String(messages[messages.length - 1].content) : String(messages[messages.length - 1].content) + REPLY_START) + base }]) : messages;
+          const more = await this._askPrivate(link, msgs, Math.max(1, maxTokens - Math.round(base.length / 4)),
+            { onText: (w, all) => { soFar = base + all; if (onText) onText(w, soFar); }, onQueued });
+          return base + more;
+        }
         return await new Promise((ok, bad) => {
           const id = Math.random().toString(36).slice(2);
           let text = '';
@@ -710,7 +720,7 @@ export class Contributor {
         this._dropChat();
         this.log({ event: 'chat_retry', attempt, error: String(e && e.message || e) });
         if (attempt >= tries) throw e;
-        if (onRestart) onRestart();
+        if (onRestart && !soFar) onRestart();
         await sleep(2000 * attempt);                         // a new host is being picked
       }
     }
