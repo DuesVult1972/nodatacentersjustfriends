@@ -42,7 +42,7 @@ const fleet = new PageFleet({ model, edges, budgets, hostMax: 4, workers: 3, set
   measureOverride: (name, m) => name === 'dev-fast' ? { ms_per_layer: m.ms_per_layer / 4, budget_mb: 30 * model.layer_bytes / 1e6 }
                              : name === 'dev-meh' ? { round_trip_ms: m.round_trip_ms } : null,
   makeLocal: (a, b) => page.createCpuEngine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }),
-  log: (e) => { events.push(e); if (['device_measured', 'probe_failed', 'plan', 'chat_ready', 'worker_lost', 'answer_restarted', 'plan_waiting', 'upgrade_check', 'upgrade_start', 'upgraded', 'upgrade_failed', 'chain_on', 'chain_off'].includes(e.event)) console.log('  ' + JSON.stringify(e)); } });
+  log: (e) => { events.push(e); if (['device_measured', 'probe_failed', 'plan', 'chat_ready', 'worker_lost', 'answer_restarted', 'plan_waiting', 'upgrade_check', 'upgrade_start', 'upgraded', 'upgrade_failed', 'chain_on', 'chain_off', 'health_ok', 'health_failed'].includes(e.event)) console.log('  ' + JSON.stringify(e)); } });
 const links = {};
 for (const name of ['dev-a', 'dev-b', 'dev-c']) {
   const [hostEnd, devEnd] = linkPair(5);

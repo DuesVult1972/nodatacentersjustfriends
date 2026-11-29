@@ -350,14 +350,20 @@ export class PageCoordinator {
   }
 
   // prompt ids in, greedy words out; onToken(id) as each word is picked
-  async generateIds(ids, maxTokens, { onToken, stop } = {}) {
+  async generateIds(ids, maxTokens, { onToken, stop, onFirst } = {}) {
     const H = this.edges.hidden;
     const session = `ph${Date.now().toString(36)}${(nextSession++).toString(36)}`;
     const X = new Float32Array(ids.length * H);
     ids.forEach((id, r) => X.set(this.edges.embed(id), r * H));
     try {
       let out = await this.run(session, 0, X, ids.length);
-      let next = await this.edges.next(out.subarray((ids.length - 1) * H, ids.length * H));
+      const last0 = out.subarray((ids.length - 1) * H, ids.length * H);
+      let next = await this.edges.next(last0);
+      if (onFirst) {                   // 11-28: what the crew's numbers look like, and both pickers' word
+        let ss = 0, nan = 0; for (let i = 0; i < last0.length; i++) { if (!Number.isFinite(last0[i])) nan++; else ss += last0[i] * last0[i]; }
+        let cpuPick = null; try { if (this.edges.cpuNext) cpuPick = await this.edges.cpuNext(last0); } catch (e) {}
+        onFirst({ gpu_pick: next, cpu_pick: cpuPick, norm: +Math.sqrt(ss).toFixed(2), nan, rows: ids.length, first_input_norm: +Math.sqrt(X.subarray(0, H).reduce((a, v) => a + v * v, 0)).toFixed(3) });
+      }
       const got = [];
       let pos = ids.length;
       while (!this.edges.eos.has(next) && got.length < maxTokens && !(stop && stop())) {
@@ -705,6 +711,7 @@ export async function makeGpuEdges(device, { vocab, hidden: H, eps, embed, head,
   return {
     ...cpu,
     gpu: true,
+    cpuNext: cpu.next,                 // 11-28: the same pick on the processor, for checks
     next(h) {
       const run = turn.then(() => pick(h));
       turn = run.catch(() => {});

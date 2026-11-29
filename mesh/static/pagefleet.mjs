@@ -449,10 +449,11 @@ export class PageFleet {
     if (this.health) {
       this.status = 'checking the crew’s answers';
       let said = '', ok = false;
-      try { const r = await co.generateIds(this.health.ids, 6, {}); said = this.health.text(r.ids || []); ok = this.health.check(said); }
+      let first = null;
+      try { const r = await co.generateIds(this.health.ids, 6, { onFirst: (f) => { first = f; } }); said = this.health.text(r.ids || []); ok = this.health.check(said); }
       catch (e) { said = 'error: ' + String(e && e.message || e).slice(0, 80); }
       if (no !== this.planNo) return;
-      this.log({ event: ok ? 'health_ok' : 'health_failed', said: said.slice(0, 60), order: names, ranges, chain: useChain });
+      this.log({ event: ok ? 'health_ok' : 'health_failed', said: said.slice(0, 60), order: names, ranges, chain: useChain, first });
       // devices that can't link to each other: check the same order again through the host
       // (11-28 live: the check gave up on "no chain link" instead of trying the host's route)
       if (!ok && useChain && /no chain link|link closed|did not answer/.test(said)) {

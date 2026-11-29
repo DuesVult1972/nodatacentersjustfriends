@@ -22,7 +22,7 @@ try {
     // keep the page from contributing: this is a test browser
     const m = await import('/shader.js');
     const url = '/shard?model=Qwen3-30B-A3B-2507-AWQ&start=${A}&end=${B}';
-    const H = 2048, n = 6;
+    const H = 2048, n = +(${JSON.stringify(process.argv[4] || "24")});
     let s = 12345; const rnd = () => { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648; };
     const X = new Float32Array(n * H);
     for (let i = 0; i < X.length; i++) { const u = rnd() || 1e-9, v = rnd(); X[i] = Math.sqrt(-2 * Math.log(u)) * Math.cos(6.2832 * v); }
