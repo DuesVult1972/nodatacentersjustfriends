@@ -4466,6 +4466,11 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
           }
           try {
             let payload = out;
+            // 11-28 (live: crew answers came back as nonsense when the PC handed off after 29
+            // layers): measure the biggest number handed on, and whether 16-bit had to clip it
+            let maxAbs = 0, clipped = 0;
+            for (let i = 0; i < out.length; i++) { const a = Math.abs(out[i]); if (a > maxAbs) maxAbs = a; if (a > 65504) clipped++; }
+            if (header.session && (header.start_pos || 0) === 0) reportDiag(`hop out: layers ${E.manifest && E.manifest.start}-${E.manifest && E.manifest.end}, ${header.n} rows, max |x| ${maxAbs.toFixed(1)}, over 16-bit ${clipped}, wire ${header.wire || 'f32'}, last ${!(header.route && header.route.length)}`);
             if (header.wire === 'f16') {
               payload = new Uint16Array(out.length);
               for (let i = 0; i < out.length; i++) payload[i] = toHalf(out[i]);
