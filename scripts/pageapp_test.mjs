@@ -9,7 +9,7 @@ globalThis.location = new URL('https://example.test/');
 Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 0 }, configurable: true });
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (u) => { const p = new URL(String(u), location.href).pathname;
-  if (p === '/crews') return new Response(JSON.stringify({ crews: [{ crew: 'net', devices: 2, visitors: 1, mem_mb: 1, need_mb: 1, host: { ready: true, inFlight: 0 } }] }));
+  if (p === '/crews') return new Response(JSON.stringify(globalThis.CREWS || { crews: [{ crew: 'net', devices: 2, visitors: 1, mem_mb: 1, need_mb: 1, host: { ready: true, inFlight: 0 } }] }));
   return new Response('{}', { status: 404 }); };
 window.__ndcFetch = globalThis.fetch;
 const calls = [];
@@ -69,6 +69,16 @@ j = await post('/jobs', { mode: 'heavy', split: true, messages: [{ role: 'user',
 r = await until(j.id);
 fakeC.chat = planOne;
 check(r.status === 'ready' && r.text === 'Four cups.' && !calls.some((q) => q.includes('Your part:')), 'a simple request gets one answer, no research parts');
+// 11-29 (Butch): one loading bar for the whole crew; a device that finishes doesn't send it back
+const crewAt = (gear) => ({ crews: [{ crew: 'net', devices: 2, visitors: 0, mem_mb: 1, need_mb: 1, host: { ready: false, inFlight: 0, phase: 'loading layers' }, gear }] });
+const G = 1e9;
+const pctNow = async (gear) => { globalThis.CREWS = crewAt(gear); await api.refreshCrews(); const st = await get('/friends/status?dev=x'); return st.crew.loading && st.crew.loading.pct; };
+const p1 = await pctNow([{ dev: 'pc', name: 'PC', layers: null, progress: { got: 5 * G, total: 10 * G, rate: 1e7 } }, { dev: 'mac', name: 'Mac', layers: null, progress: { got: 0, total: 5 * G, rate: 0 } }]);
+const p2 = await pctNow([{ dev: 'pc', name: 'PC', layers: [0, 29], progress: null }, { dev: 'mac', name: 'Mac', layers: null, progress: { got: 1 * G, total: 5 * G, rate: 1e7 } }]);
+check(p1 === 33 && p2 === 73 && p2 >= p1, `the crew's bar combines devices and keeps a finished one counted (${p1}% -> ${p2}%)`);
+const p3 = await pctNow([{ dev: 'pc', name: 'PC', layers: [0, 29], progress: null }, { dev: 'mac', name: 'Mac', layers: null, progress: { got: 0.5 * G, total: 5 * G, rate: 1e7 } }]);
+check(p3 === p2, `it never goes backwards (${p3}%)`);
+globalThis.CREWS = undefined; await api.refreshCrews();
 // Contribute: the device's status messages reach the app (11-27: a self-calling wrapper overflowed)
 const heard = [];
 window.NDC_PAGEHOST.startWorkerPage({ say: (t) => heard.push(t) });

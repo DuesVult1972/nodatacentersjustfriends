@@ -259,6 +259,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
 
   // -- the app's network summary (what /friends/status used to say) ------------------------
   let crewsSeen = { crews: [], at: 0 };
+  let loadRound = null;          // the crew's current load: each device's bytes got / total
   const pollCrews = async () => { try { crewsSeen = await (await fetch('/crews', { cache: 'no-store' })).json(); } catch (e) {} };
   pollCrews(); setInterval(pollCrews, 20000)  /* 11-28: was 5 s */;
   function status(dev) {
@@ -279,7 +280,26 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const rows = ((mine && mine.gear) || []).filter((d) => d.progress && d.progress.total).map((d) => ({ name: d.name, pct: Math.round(100 * d.progress.got / d.progress.total),
       eta_s: d.progress.rate > 1e4 ? Math.round((d.progress.total - d.progress.got) / d.progress.rate) : null, mb: Math.round(d.progress.got / 1e6), of_mb: Math.round(d.progress.total / 1e6) }));
     const etas = rows.map((r) => r.eta_s).filter((x) => x != null);
-    const loading = rows.length ? { devices: rows, pct: Math.round(rows.reduce((a, r) => a + r.pct, 0) / rows.length), eta_s: etas.length ? Math.max(...etas) : null } : null;
+    // 11-29 (Butch: "the loading bar should be a combination of devices... not fill with the PC,
+    // then start at zero again for the Mac"): one bar for the whole crew, by bytes. A device that
+    // finished stays counted as done; the bar never goes backwards within one load.
+    if (!mine || (mine.host && mine.host.ready)) { loadRound = null; }
+    else {
+      loadRound = loadRound || { devs: new Map(), shown: 0 };
+      for (const d of mine.gear || []) {
+        const was = loadRound.devs.get(d.dev);
+        if (d.progress && d.progress.total) loadRound.devs.set(d.dev, { got: d.progress.got, total: d.progress.total });
+        else if (was && d.layers) loadRound.devs.set(d.dev, { got: was.total, total: was.total });   // finished
+      }
+    }
+    let crewPct = null;
+    if (loadRound && loadRound.devs.size) {
+      let got = 0, total = 0;
+      for (const v of loadRound.devs.values()) { got += Math.min(v.got, v.total); total += v.total; }
+      crewPct = Math.max(loadRound.shown, Math.round(100 * got / total));
+      loadRound.shown = crewPct;
+    }
+    const loading = rows.length || crewPct != null ? { devices: rows, pct: crewPct != null ? crewPct : Math.round(rows.reduce((a, r) => a + r.pct, 0) / Math.max(1, rows.length)), eta_s: etas.length ? Math.max(...etas) : null } : null;
     const facts = c.facts || {};
     return {
       demo: false, at: Date.now() / 1000, status: c.fleet ? c.fleet.status : '',
@@ -340,5 +360,5 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     }
     return window.__ndcFetch(url.href, opts);
   }
-  return { handle, c };
+  return { handle, c, refreshCrews: pollCrews };
 }

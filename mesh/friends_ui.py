@@ -533,8 +533,8 @@ function paintCrew() {
     html = `<b>✓ Crew ready</b> <span class="note">${esc(crewName(c.model))} on friends’ devices</span>`;
   } else if (c.loading) {
     const L = c.loading, eta = L.eta_s == null ? '' : L.eta_s > 90 ? ` · about ${Math.round(L.eta_s / 60)} min left` : ' · almost there';
-    const who = L.devices.map((d) => `${esc(d.name)} ${d.pct}%`).join(', ');
-    html = `<b>The crew is getting ready</b> <span class="note">${esc(crewName(c.model))} is loading onto friends’ devices: ${who}${eta}</span>
+    const n = L.devices.length;
+    html = `<b>The crew is getting ready: ${L.pct}%</b> <span class="note">${esc(crewName(c.model))} is loading onto ${n > 1 ? n + ' friends’ devices at once' : 'friends’ devices'}${eta}</span>
       <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${L.pct}" aria-label="Crew loading"><i style="width:${L.pct}%"></i></div>
       <span class="note">The first load takes a while. Go brew some coffee, dust off the Bible and ponder why we don’t tar and feather politicians anymore. Devices keep their layers, so later loads are much faster. Scout can still answer quick questions meanwhile.</span>`;
   } else {
