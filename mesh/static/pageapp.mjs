@@ -299,10 +299,16 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       const todo = list.filter(([title]) => !parts.some((p) => p.title === title));   // finished before a reload: kept
       if (!todo.length) return;
       j.progress = `${label}: ${todo.map(([t]) => t).join(' · ')}`;
-      await Promise.all(todo.map(async ([title, q]) => {
-        try { const text = await crewAsk(j, ctx.concat([{ role: 'user', content: partPrompt(request, q, carried) }]), PART_TOKENS); if (text) { parts.push({ title, text }); saveJobs(); } }
-        catch (e) { /* that part is left out */ }
-      }));
+      const one = async ([title, q]) => {
+        try { const text = await crewAsk(j, ctx.concat([{ role: 'user', content: partPrompt(request, q, carried) }]), PART_TOKENS); if (text) { parts.push({ title, text }); saveJobs(); return true; } }
+        catch (e) { (window.NDC_LOG ||= []).push({ event: 'deep_part_failed', title: String(title).slice(0, 60), error: String(e && e.message || e).slice(0, 160) }); }
+        return false;
+      };
+      const ok = await Promise.all(todo.map(one));
+      // 11-29 (live: after a reload the remaining parts failed and the brief came out short): a
+      // part that failed is tried once more before the brief is written
+      const again = todo.filter((t, i) => !ok[i]);
+      if (again.length) { j.progress = `Trying ${again.length} part${again.length > 1 ? 's' : ''} again: ${again.map(([t]) => t).join(' · ')}`; await Promise.all(again.map(one)); }
     };
     const facts = () => parts.map((p, i) => `${i + 1}. ${p.title}: ${splitFacts(p.text)[1]}`).join('\n');
     const wave1 = topics.slice(0, WAVE - 1).concat([['What you might not have thought of', BLIND_SPOT]]);
