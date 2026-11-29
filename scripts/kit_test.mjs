@@ -24,6 +24,15 @@ const w = await refusing.next(hr).then((x) => x, (e) => 'threw: ' + e.message);
 check(Number.isInteger(w) && refusing.stats.approx > 0, `refused lookups don't end the answer (picked ${w}, ${refusing.stats.approx} words scored with the 4-bit copy)`);
 const t1 = Date.now(); await refusing.next(hr);
 check(Date.now() - t1 < 1500, `after a refusal, lookups pause: the next word doesn't wait (${Date.now() - t1} ms)`);
+// a computer's first questions: no lookups at all, rare words' inputs from the 4-bit table
+const noNet = () => Promise.reject(new Error('no lookups allowed'));
+const quiet = makePhoneEdges({ ...kit, readRows: noNet, readEmbedRows: noNet, lookups: false });
+const rareIn = await quiet.embed(150000).then((v) => v, (e) => 'threw: ' + e.message);
+check(kit.embed4 && rareIn instanceof Float32Array && rareIn.some((x) => x !== 0), 'a rare word gets its input numbers with no lookup (4-bit table)');
+const commonIn = await quiet.embed(12095);
+check(commonIn.length === kit.head.H, 'common words stay exact');
+const w2 = await quiet.next(hr).then((x) => x, (e) => 'threw: ' + e.message);
+check(Number.isInteger(w2), `it picks words with no lookups (${w2})`);
 // a broken piece is refused
 const bad = (u) => String(u).includes('scale.00') ? Promise.resolve(new Response(new Uint8Array(10))) : local(u);
 const err = await sitePhoneKit(MODEL, { fetchFn: bad }).then(() => null, (e) => e.message);

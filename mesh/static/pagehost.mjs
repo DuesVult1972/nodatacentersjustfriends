@@ -235,14 +235,15 @@ export async function sitePhoneKit(model, { base = '', fetchFn = fetch, onProgre
     if (h !== f.sha256) throw new Error('kit file failed its checksum: ' + name);
     return out.buffer;
   };
-  const [q, scale, keep, norm, embed] = await Promise.all(['q', 'scale', 'keep', 'norm', 'embed'].map(file));
+  const [q, scale, keep, norm, embed, eq, escale] = await Promise.all(['q', 'scale', 'keep', 'norm', 'embed', 'embed_q', 'embed_scale'].map(file));
   const rows = await hubRows(model, { base, fetchFn });
   return { head: { q: new Uint8Array(q), scale: new Float32Array(scale), keep: new Uint16Array(keep), vocab: meta.vocab, H: meta.H, common: meta.common },
-           embedKeep: embed ? new Uint16Array(embed) : null, norm: new Float32Array(norm), eps: meta.eps, eos: meta.eos, model: meta.model,
+           embedKeep: embed ? new Uint16Array(embed) : null, embed4: eq ? { q: new Uint8Array(eq), scale: new Float32Array(escale) } : null,
+           norm: new Float32Array(norm), eps: meta.eps, eos: meta.eos, model: meta.model,
            readRows: rows.readRows, readEmbedRows: rows.readEmbedRows };
 }
 
-export async function hubPhoneKit(model, { base = '', fetchFn = fetch, onProgress = null } = {}) {
+export async function hubPhoneKit(model, { base = '', fetchFn = fetch, onProgress = null, fullEmbed = false } = {}) {
   const rec = await (await fetchFn(`${base}/hub/${encodeURIComponent(model)}/edges.json`)).json();
   const M = rec.meta, H = M.hidden, V = M.vocab, rowBytes = H * 2;
   const segs = []; let at = 0;
@@ -270,8 +271,18 @@ export async function hubPhoneKit(model, { base = '', fetchFn = fetch, onProgres
     builder.feed(new Uint16Array((await range(u, off, k * rowBytes)).buffer), r);
     done += k * rowBytes; if (onProgress) onProgress(done, total);
   }
-  let embedKeep = null;
-  if (!M.tied) {
+  let embedKeep = null, embed4 = null;
+  if (!M.tied && fullEmbed) {
+    // 11-29: the whole input table, 4-bit (rare words' inputs without any lookup)
+    const eb = new PhoneHeadBuilder(V, H);
+    for (let r = 0; r < V; r += per) {
+      const k = Math.min(per, V - r);
+      const [u, off] = locate(M.embed[0] + r * rowBytes, k * rowBytes);
+      eb.feed(new Uint16Array((await range(u, off, k * rowBytes)).buffer), r);
+      done += k * rowBytes; if (onProgress) onProgress(done, total + V * rowBytes);
+    }
+    const e = eb.finish(); embed4 = { q: e.q, scale: e.scale }; embedKeep = e.keep;
+  } else if (!M.tied) {
     embedKeep = new Uint16Array(builder.common * H);
     for (let r = 0; r < builder.common; r += per) {
       const k = Math.min(per, builder.common - r);
@@ -284,7 +295,7 @@ export async function hubPhoneKit(model, { base = '', fetchFn = fetch, onProgres
   const nb = await range(url(ng.fi), ng.s, ng.e - ng.s);
   const dv = new DataView(nb.buffer), norm = new Float32Array(H), nbits = new Uint32Array(norm.buffer);
   for (let i = 0; i < H; i++) nbits[i] = dv.getUint16(2 * i, true) << 16;
-  return { head: builder.finish(), embedKeep, norm, eps: M.eps, eos: M.eos, model: M.model,
+  return { head: builder.finish(), embedKeep, embed4, norm, eps: M.eps, eos: M.eos, model: M.model,
            readRows: (ids) => rowsOf(M.head[0], ids), readEmbedRows: M.tied ? null : (ids) => rowsOf(M.embed[0], ids) };
 }
 
@@ -349,7 +360,7 @@ export async function makeQ4Scorer(device, { q, scale, vocab, H }) {
 }
 
 // readRows(ids) -> Map(id -> Uint16Array(H)) of exact bf16 rows (the caller adds the decoys)
-export function makePhoneEdges({ head, embedKeep = null, norm, eps, eos, model, readRows, readEmbedRows = null, scorer = null }) {
+export function makePhoneEdges({ head, embedKeep = null, embed4 = null, norm, eps, eos, model, readRows, readEmbedRows = null, scorer = null, lookups = true }) {
   const { q, scale, keep, vocab, H, common } = head;
   const G = PHONE.group, groups = H / G;
   const bits = new Uint32Array(H), row = new Float32Array(bits.buffer);
@@ -380,6 +391,12 @@ export function makePhoneEdges({ head, embedKeep = null, norm, eps, eos, model, 
   const exactRow = async (id, embedSide) => {
     if (embedSide && embedKeep) {
       if (id < common) return widenFrom(embedKeep, id * H);
+      if (embed4 && (!lookups || !readEmbedRows)) {        // 4-bit input row, no lookup
+        const out = new Float32Array(H), qb = (id * H) >> 1, sb = id * groups;
+        for (let g = 0; g < groups; g++) { const sc = embed4.scale[sb + g], o = qb + ((g * G) >> 1);
+          for (let i = 0; i < G / 2; i++) { const byte = embed4.q[o + i]; out[g * G + 2 * i] = ((byte & 15) - 8) * sc; out[g * G + 2 * i + 1] = ((byte >> 4) - 8) * sc; } }
+        return out;
+      }
       const got = await withDecoys([id], readEmbedRows);
       return widenFrom(got.get(id), 0);
     }
@@ -433,7 +450,12 @@ export function makePhoneEdges({ head, embedKeep = null, norm, eps, eos, model, 
       }
       const gap = Math.max(PHONE.errFloor, 3 * (this.stats.maxErr || 0));
       const rare = [...approx].filter(([id, a]) => !exact.has(id) && a >= bestC - gap).map(([id]) => id);
-      if (rare.length) {
+      if (rare.length && !lookups) {
+        // 11-29: a computer's first questions (its exact copy still downloading) don't look rare
+        // words up one by one (live: each took seconds and an answer ran at 0.2 words/s)
+        this.stats.approx = (this.stats.approx || 0) + rare.length;
+        for (const id of rare) exact.set(id, approx.get(id));
+      } else if (rare.length) {
         try {
           await withDecoys(rare, readRows); this.stats.rare += rare.length;
           for (const id of rare) exact.set(id, score(widenFrom(fetched.get(id), 0)));

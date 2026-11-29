@@ -59,14 +59,14 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   };
   // words stay on this device: computers run the first and last step; phones opt in (docs/PRIVACY.md)
   const phoneWords = ls.get('ndc_phone_words') === '1';
-  const phoneKit = async () => {
+  const phoneKit = async ({ lookups = true } = {}) => {
     const model = await fetch('/host/model').then(need);
     const tok = makeTokenizer(await fetch('/host/tokenizer.json').then(need));
     const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => say(`getting ready to keep your words on this device: ${Math.round(100 * g / t)}% (once)`) });
     // 11-29: the 4-bit pass on the graphics chip when there is one (~15 ms a word vs ~230 ms in JS)
     let scorer = null;
     try { const dev = await gpuDevice(); if (dev) scorer = await makeQ4Scorer(dev, kit.head); } catch (e) { scorer = null; }
-    return { tok, chatPrompt: promptFor(model), edges: makePhoneEdges({ ...kit, scorer }) };
+    return { tok, chatPrompt: promptFor(model), edges: makePhoneEdges({ ...kit, scorer, lookups }) };
   };
   // 11-29 (Butch: a first question waited ~1.75 min while a computer downloaded the full 1.2 GB
   // first/last step): a computer whose full copy isn't saved yet asks with the compact kit from
@@ -79,8 +79,9 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     if (which && which !== 'default') return hostKit(which, { gpu: true });
     const model = await fetch('/host/model').then(need);
     if (await fullSaved(model.model_id)) return hostKit(which, { gpu: true });
-    const kit = await phoneKit();
-    hubEdges(model.model_id, '', fetch).catch(() => {});        // the full copy, saved for next time
+    const kit = await phoneKit({ lookups: false });
+    // the exact copy downloads in the background; once it's saved, the next question uses it
+    hubEdges(model.model_id, '', fetch).then(() => { if (c.askKitP && !c.fleet) c.askKitP = hostKit(which, { gpu: true }); }).catch(() => {});
     return kit;
   };
   const askKit = mobile ? (phoneWords ? phoneKit : null) : computerKit;

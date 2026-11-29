@@ -14,7 +14,7 @@ const { hubPhoneKit } = await import(ROOT + 'mesh/static/pagehost.mjs');
 const local = (u) => Promise.resolve(new Response(readFileSync(ROOT + 'meet/public' + decodeURIComponent(String(u)))));
 const t0 = Date.now();
 let last = 0;
-const kit = await hubPhoneKit(MODEL, { fetchFn: local, onProgress: (g, t) => { const p = Math.floor(100 * g / t); if (p >= last + 10) { last = p; console.log(`  ${p}%`); } } });
+const kit = await hubPhoneKit(MODEL, { fetchFn: local, fullEmbed: true, onProgress: (g, t) => { const p = Math.floor(100 * g / t); if (p >= last + 10) { last = p; console.log(`  ${p}%`); } } });
 rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT, { recursive: true });
 const files = {};
 const save = (name, arr) => {
@@ -25,6 +25,7 @@ const save = (name, arr) => {
 };
 save('q', kit.head.q); save('scale', kit.head.scale); save('keep', kit.head.keep); save('norm', kit.norm);
 if (kit.embedKeep) save('embed', kit.embedKeep);
+if (kit.embed4) { save('embed_q', kit.embed4.q); save('embed_scale', kit.embed4.scale); }
 writeFileSync(`${OUT}/meta.json`, JSON.stringify({ vocab: kit.head.vocab, H: kit.head.H, common: kit.head.common, tied: !kit.embedKeep,
   eps: kit.eps, eos: kit.eos, model: kit.model, files }));
 console.log(`kit in ${OUT}: ${Object.entries(files).map(([k, v]) => `${k} ${(v.bytes / 1e6).toFixed(0)} MB`).join(', ')} (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
