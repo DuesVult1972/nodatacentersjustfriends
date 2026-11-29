@@ -4,7 +4,7 @@
 // files come through it from wherever they are kept.
 import { Contributor, privateCrewOf, newCrewCode, scoutRoute } from './contribute.mjs';
 import { loadEdges, savedPhoneKit, makePhoneEdges } from './pagehost.mjs';
-import { makeTokenizer, chatPrompt } from './scout_tok.js';
+import { makeTokenizer, chatPrompt, promptFor } from './scout_tok.js';
 
 const $ = (id) => document.getElementById(id);
 const ICE = [{ urls: 'stun:stun.cloudflare.com:3478' }];
@@ -73,7 +73,7 @@ export async function main({ code = '' } = {}) {
     const edges = await loadEdges('', mfetch, gpu ? await gpuDevice() : null, { model: model.model_id,
       onProgress: (g, t) => say(`this device hosts: model edges ${Math.round(100 * g / t)}% (from Hugging Face)`) });
     const engine = page.hasWebGPU() ? page.createEngine : page.createCpuEngine;
-    return { model, edges, tok: makeTokenizer(tokData), chatPrompt,
+    return { model, edges, tok: makeTokenizer(tokData), chatPrompt: promptFor(model),
              makeLocal: (a, b) => engine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }) };
   };
   // Butch's own machines say so once (?owner=<key>, remembered): they count double when the
@@ -115,7 +115,7 @@ export async function main({ code = '' } = {}) {
     const tok = makeTokenizer(await (await mf('/host/tokenizer.json')).json());
     const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => say(`keeping your words on this phone: ${Math.round(100 * g / t)}% (once)`) });
     say('');
-    return { tok, chatPrompt, edges: makePhoneEdges(kit) };
+    return { tok, chatPrompt: promptFor(model), edges: makePhoneEdges(kit) };
   };
   const askKit = mobile ? (phoneWords ? phoneKit : null) : async (which) => {
     say('loading the model’s first and last layer, so your words stay on this device');

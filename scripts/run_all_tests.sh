@@ -11,7 +11,7 @@ run() { local name=$1; shift; local t0=$(date +%s); local out; out=$("$@" 2>&1);
   printf "%-22s %4ss  %s\n" "$name" $(( $(date +%s) - t0 )) "${last:0:150}"
   [ $code -ne 0 ] || echo "$last" | grep -q "FAIL" && echo "$out" | grep -E "^FAIL|DIFF|Error" | head -5 | sed 's/^/      /'
   rm -rf /tmp/ndcjf-meet-* 2>/dev/null; }
-for t in directory credit fairqueue reserve storage_cap scout_route sticky climb pageapp stall; do run $t node scripts/${t}_test.mjs $O $R; done
+for t in directory credit fairqueue reserve storage_cap scout_route sticky climb pageapp stall prompt; do run $t node scripts/${t}_test.mjs $O $R; done
 for t in hub_edges hub; do run $t node scripts/${t}_test.mjs $O $R; done
 for t in pagefleet parity mathcheck contribute outage private crews meet_reconnect; do run $t node scripts/${t}_test.mjs $O $R; done
 run words_local       node scripts/words_local_test.mjs $O $R

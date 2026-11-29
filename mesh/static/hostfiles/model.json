@@ -1,1 +1,1 @@
-{"model_id": "Qwen3-30B-A3B-2507-AWQ.q4", "shard_model": "Qwen3-30B-A3B-2507-AWQ", "bits": 4, "layers": 48, "hidden": 2048, "heads": 32, "kv_heads": 4, "head_dim": 128, "intermediate": 6144, "layer_bytes": 350605312}
+{"model_id": "Qwen3-30B-A3B-2507-AWQ.q4", "shard_model": "Qwen3-30B-A3B-2507-AWQ", "bits": 4, "layers": 48, "hidden": 2048, "heads": 32, "kv_heads": 4, "head_dim": 128, "intermediate": 6144, "layer_bytes": 350605312, "no_think": true}

@@ -13,7 +13,7 @@
 // waits here until the network is up.
 import { Contributor, privateCrewOf, scoutRoute } from './contribute.mjs';
 import { loadEdges, savedPhoneKit, makePhoneEdges } from './pagehost.mjs';
-import { makeTokenizer, chatPrompt, REPLY_PREFIX } from './scout_tok.js';
+import { makeTokenizer, chatPrompt, promptFor, REPLY_PREFIX } from './scout_tok.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ICE = [{ urls: 'stun:stun.cloudflare.com:3478' }];
@@ -54,7 +54,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const [model, tokData] = await Promise.all([mf('/host/model').then(need), mf('/host/tokenizer.json').then(need)]);
     const edges = await loadEdges('', mf, gpu ? await gpuDevice() : null, { model: model.model_id });
     const engine = page.hasWebGPU() ? page.createEngine : page.createCpuEngine;
-    return { model, edges, tok: makeTokenizer(tokData), chatPrompt,
+    return { model, edges, tok: makeTokenizer(tokData), chatPrompt: promptFor(model),
              makeLocal: (a, b) => engine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }) };
   };
   // words stay on this device: computers run the first and last step; phones opt in (docs/PRIVACY.md)
@@ -63,7 +63,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const model = await fetch('/host/model').then(need);
     const tok = makeTokenizer(await fetch('/host/tokenizer.json').then(need));
     const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => say(`keeping your words on this phone: ${Math.round(100 * g / t)}% (once)`) });
-    return { tok, chatPrompt, edges: makePhoneEdges(kit) };
+    return { tok, chatPrompt: promptFor(model), edges: makePhoneEdges(kit) };
   };
   const askKit = mobile ? (phoneWords ? phoneKit : null) : (which) => hostKit(which, { gpu: true });
   const crewCode = ls.get('ndc_private') || '';

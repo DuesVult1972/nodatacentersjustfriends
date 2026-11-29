@@ -101,7 +101,15 @@ export function makeTokenizer(data) {
 // the text after REPLY_PREFIX in the last message starts the assistant's turn (the Python
 // host's rule, mesh/friends.py: completion beats instructions for the planning prompts)
 export const REPLY_PREFIX = '\n<<reply starts>>';
-export function chatPrompt(messages) {
+// 11-29 (found offline: the crew answered nothing since the host moved into the browser): the
+// empty thinking block is the hybrid Qwen3 models' format (Scout 1.7B). Qwen3 "2507" Instruct
+// models never saw it and read it as "my turn is over" (first word <|im_start|>); they get their
+// own format. Offline, same model and files: with the block -> <|im_start|>; without -> "Paris".
+export function promptFor(model) {
+  const think = !(model && (model.no_think || /-2507/.test(String(model.model_id || model.shard_model || ''))));
+  return (messages) => chatPrompt(messages, { think });
+}
+export function chatPrompt(messages, { think = true } = {}) {
   let s = '', prefix = '';
   const last = messages.length ? messages[messages.length - 1] : null;
   if (last && String(last.content).includes(REPLY_PREFIX)) {
@@ -114,5 +122,5 @@ export function chatPrompt(messages) {
     if (m.role === 'assistant') c = c.split('</think>').pop().replace(/^\n+/, '');   // the template drops old thinking
     s += `<|im_start|>${m.role}\n${c}<|im_end|>\n`;
   }
-  return s + '<|im_start|>assistant\n<think>\n\n</think>\n\n' + prefix;
+  return s + (think ? '<|im_start|>assistant\n<think>\n\n</think>\n\n' : '<|im_start|>assistant\n') + prefix;
 }
