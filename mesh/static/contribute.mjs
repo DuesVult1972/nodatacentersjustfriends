@@ -469,9 +469,7 @@ export class Contributor {
         const X = new Float32Array(blob.slice().buffer);
         const n = Math.max(1, +h.n || 1), H = X.length / n;
         const out = await this.fleet.forwardHidden(ss, +h.pos || 0, X, n);
-        const last = out.subarray((n - 1) * H, n * H);
-        if ((+h.pos || 0) === 0) { let q = 0; for (let i = 0; i < last.length; i++) q += last[i] * last[i]; this.log({ event: 'pv_host', session: h.session, n, in_len: X.length, out_len: out.length, H, norm: +Math.sqrt(q).toFixed(2) }); }
-        sendFrame({ op: 'out', id: h.id }, last);     // only the last row goes back
+        sendFrame({ op: 'out', id: h.id }, out.subarray((n - 1) * H, n * H));     // only the last row goes back
       } catch (e) {
         sendFrame({ op: 'error', id: h.id, error: String(e && e.message || e), restart: !!(e && e.restart) });
       }
@@ -640,12 +638,9 @@ export class Contributor {
     try {
       link.send(JSON.stringify({ op: 'begin', id: beginId, session, direct: typeof RTCPeerConnection !== 'undefined' }));
       const g = await go;
-      // 11-28 (live: answers came back with no words): every step of a private question is logged
-      const pv = (step, x = {}) => this.log({ event: 'pv', step, session, ...x });
-      pv('go', { chain: !!(g && g.chain) });
       if (g && g.chain) {
         chain = g.chain;
-        try { firstLink = await openTo(chain.first); pv('first_link', { ok: true }); } catch (e) { firstLink = null; chain = null; pv('first_link', { ok: false, why: String(e && e.message || e).slice(0, 80) }); }
+        try { firstLink = await openTo(chain.first); } catch (e) { firstLink = null; chain = null; }
       }
       const step = async (pos, X, n) => {
         if (!firstLink) return fwd(pos, X, n);
@@ -664,9 +659,7 @@ export class Contributor {
         const k = Math.min(rowsPer, ids.length - r);
         out = await step(r, X.subarray(r * H, (r + k) * H), k);
       }
-      const stat = (v) => { let ss = 0, nan = 0; for (let i = 0; i < v.length; i++) { if (!Number.isFinite(v[i])) nan++; else ss += v[i] * v[i]; } return { len: v.length, norm: +Math.sqrt(ss).toFixed(2), nan }; };
       let next = await edges.next(out);
-      pv('prefill', { rows: ids.length, out: stat(out), first_token: next, eos: edges.eos.has(next), via: firstLink ? 'direct' : 'host' });
       const dec = tok.decoder();
       let text = '', n = 0, pos = ids.length;
       while (!edges.eos.has(next) && n < maxTokens) {

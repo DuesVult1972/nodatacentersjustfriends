@@ -390,27 +390,6 @@ export class PageFleet {
     return out;
   }
 
-  async _selftests(names, ranges, no) {
-    if (this.selftesting) return;
-    this.selftesting = true;
-    try {
-      for (const [i, name] of names.entries()) {
-        const d = this.devices.get(name);
-        if (!d || !d.alive || !d.stage || !d.stage.call) continue;
-        const [a, b] = ranges[i];
-        const spans = [[a, Math.min(b, a + 2)]];
-        if (b - a > 2) spans.push([b - 2, b]);
-        for (const [s, e] of spans) {
-          if (no !== this.planNo) return;
-          try {
-            const { header: r } = await d.stage.call({ op: 'selftest', start: s, end: e, hidden: this.model.hidden }, undefined, 15 * 60000);
-            this.log({ event: 'selftest', name, layers: [s, e], ok: r.ok, rel: r.rel, maxdiff: r.maxdiff, nonfinite: r.nonfinite, gpu_norm: r.gpu_norm, cpu_norm: r.cpu_norm, error: r.error });
-          } catch (err) { this.log({ event: 'selftest', name, layers: [s, e], ok: false, error: String(err && err.message || err).slice(0, 120) }); }
-        }
-      }
-    } finally { this.selftesting = false; }
-  }
-
   async _apply(plan, names, ranges) {
     const M = this.model;
     const hostStart = ranges.length ? ranges[ranges.length - 1][1] : 0;
@@ -444,16 +423,15 @@ export class PageFleet {
     this.current = { msPerToken: plan.ms_per_token, layers: plan.layers };
     const co = new PageCoordinator(this.edges, run);
     if (useChain) this.log({ event: 'chain_on', devices: remote.map((st) => st.name) });
-    // 11-28: the crew answers one known question before it's ready. A wrong answer: try the
-    // devices in another order (logged, so the cause shows), and never say ready while wrong.
+    // 11-28: the crew answers one known question before it's ready, and never says ready while
+    // its answer is wrong (11-29: two days of "ready" crews answering nothing, a prompt-format bug)
     if (this.health) {
       this.status = 'checking the crew’s answers';
       let said = '', ok = false;
-      let first = null;
-      try { const r = await co.generateIds(this.health.ids, 6, { onFirst: (f) => { first = f; } }); said = this.health.text(r.ids || []); ok = this.health.check(said); }
+      try { const r = await co.generateIds(this.health.ids, 6, {}); said = this.health.text(r.ids || []); ok = this.health.check(said); }
       catch (e) { said = 'error: ' + String(e && e.message || e).slice(0, 80); }
       if (no !== this.planNo) return;
-      this.log({ event: ok ? 'health_ok' : 'health_failed', said: said.slice(0, 60), order: names, ranges, chain: useChain, first });
+      this.log({ event: ok ? 'health_ok' : 'health_failed', said: said.slice(0, 60), order: names, ranges, chain: useChain });
       // devices that can't link to each other: check the same order again through the host
       // (11-28 live: the check gave up on "no chain link" instead of trying the host's route)
       if (!ok && useChain && /no chain link|link closed|did not answer/.test(said)) {
@@ -463,12 +441,9 @@ export class PageFleet {
         return;
       }
       if (!ok) {
-        // 11-28 (Butch: device order shouldn't matter; rotating is a janky fix): no workaround. The
-        // crew takes no questions, and each device tests its own layers (graphics chip vs
-        // processor, both ends of its slice) so the log says which device computes wrong.
+        // a crew that answers wrong takes no questions (no workaround: the log says what it said)
         this.coordinator = null;
         this.status = 'the crew can’t answer correctly right now (checked); waiting for a change';
-        this._selftests(names, ranges, no);
         return;
       }
     }

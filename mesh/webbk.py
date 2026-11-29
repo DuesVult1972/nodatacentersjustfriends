@@ -4255,34 +4255,6 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
           ws.send(encodeFrame({ op: 'probe', ok: true, id: header.id, ...r }, new Uint8Array(0)));
           return;
         }
-        if (header.op === 'selftest') {
-          // 11-28 (live: crew answers wrong, cause unknown): run some of this device's layers on
-          // its graphics chip and on its processor with the same input and report whether they
-          // agree (on a Mac they're bit-identical). Separate engines: the loaded one is untouched.
-          (async () => {
-            const out = { op: 'selftest', id: header.id, start: header.start, end: header.end };
-            try {
-              const url = `${shardUrl}?start=${+header.start}&end=${+header.end}` + (header.shard_model ? '&model=' + encodeURIComponent(header.shard_model) : '');
-              const H = +header.hidden, n = 4;
-              let sd = 12345; const rnd = () => { sd = (sd * 1103515245 + 12345) % 2147483648; return sd / 2147483648; };
-              const X = new Float32Array(n * H);
-              for (let i = 0; i < X.length; i++) { const u = rnd() || 1e-9, v = rnd(); X[i] = Math.sqrt(-2 * Math.log(u)) * Math.cos(6.2832 * v); }
-              for (let r = 0; r < n; r++) { X[r * H + 4] = 600; X[r * H + 1500] = -400; }
-              const run = async (E) => { const o = new Float32Array(n * H); for (let r = 0; r < n; r++) o.set(await E.forward(X.subarray(r * H, (r + 1) * H), r), r * H); return o; };
-              const G = await createEngine(url, { maxCtx: 64, onStatus: () => {} });
-              const g = await run(G);
-              try { if (G.destroy) G.destroy(); } catch (e) {}
-              const C = await createCpuEngine(url, { maxCtx: 64, onStatus: () => {} });
-              const c = await run(C);
-              let num = 0, den = 0, mx = 0, bad = 0, gn = 0;
-              for (let i = 0; i < g.length; i++) { const d = g[i] - c[i]; if (!Number.isFinite(g[i])) bad++; num += d * d; den += c[i] * c[i]; gn += g[i] * g[i]; mx = Math.max(mx, Math.abs(d)); }
-              Object.assign(out, { ok: true, rel: +Math.sqrt(num / den).toFixed(6), maxdiff: +mx.toFixed(4), nonfinite: bad,
-                                   gpu_norm: +Math.sqrt(gn).toFixed(1), cpu_norm: +Math.sqrt(den).toFixed(1) });
-            } catch (e) { out.ok = false; out.error = String(e && e.message || e).slice(0, 200); }
-            try { ws.send(encodeFrame(out, new Uint8Array(0))); } catch (e) {}
-          })();
-          return;
-        }
         if (header.op === 'hello') {
           say('assigned "' + (header.name || 'worker') + '" — layers ' +
               header.start + ':' + header.end + (header.pool === 'scout' ? ' (Scout)' : ''), 'ok');
@@ -4494,11 +4466,6 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
           }
           try {
             let payload = out;
-            // 11-28 (live: crew answers came back as nonsense when the PC handed off after 29
-            // layers): measure the biggest number handed on, and whether 16-bit had to clip it
-            let maxAbs = 0, clipped = 0;
-            for (let i = 0; i < out.length; i++) { const a = Math.abs(out[i]); if (a > maxAbs) maxAbs = a; if (a > 65504) clipped++; }
-            if (header.session && (header.start_pos || 0) === 0) reportDiag(`hop out: layers ${E.manifest && E.manifest.start}-${E.manifest && E.manifest.end}, ${header.n} rows, max |x| ${maxAbs.toFixed(1)}, over 16-bit ${clipped}, wire ${header.wire || 'f32'}, last ${!(header.route && header.route.length)}`);
             if (header.wire === 'f16') {
               payload = new Uint16Array(out.length);
               for (let i = 0; i < out.length; i++) payload[i] = toHalf(out[i]);

@@ -54,8 +54,7 @@ if (WHAT === 'all' || WHAT === 'crew') {
   if (!ready) check(false, 'a crew is ready to answer');
   else {
     const r = await browser(async (ev) => { const x = await ev(job({ mode: 'heavy', messages: [{ role: 'user', content: 'In two sentences, why is the sky blue?' }], max_tokens: 80 }, 600));
-      x.log = await ev(`(window.NDC_LOG || []).filter((e) => /pv|chat_|answer|error/.test(e.event || '')).slice(-12)`); return x; });
-    console.log('   private steps:', JSON.stringify(r.log).slice(0, 1500));
+      return x; });
     const n = words(r.text);
     console.log('   crew:', JSON.stringify(r).slice(0, 400));
     check(r.status === 'ready' && n >= 8 && /scatter|light|wavelength/i.test(r.text || ''), `the crew answers with real words (${n} words, first in ${r.first_s}s, done in ${r.total_s}s, ${(n / Math.max(0.1, r.total_s - r.first_s)).toFixed(1)} words/s)`);
