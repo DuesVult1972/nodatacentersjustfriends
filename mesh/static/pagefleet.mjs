@@ -438,6 +438,14 @@ export class PageFleet {
       catch (e) { said = 'error: ' + String(e && e.message || e).slice(0, 80); }
       if (no !== this.planNo) return;
       this.log({ event: ok ? 'health_ok' : 'health_failed', said: said.slice(0, 60), order: names, ranges, chain: useChain });
+      // devices that can't link to each other: check the same order again through the host
+      // (11-28 live: the check gave up on "no chain link" instead of trying the host's route)
+      if (!ok && useChain && /no chain link|link closed|did not answer/.test(said)) {
+        this.chainOffUntil = Date.now() + 10 * 60000;
+        this.log({ event: 'chain_off', why: said.slice(0, 80), minutes: 10 });
+        clearTimeout(this.timer); this.timer = setTimeout(() => this._schedule(), 0);
+        return;
+      }
       if (!ok) {
         this.healthFails = (this.healthFails || 0) + 1;
         this.coordinator = null;                   // a crew that answers wrong takes no questions
