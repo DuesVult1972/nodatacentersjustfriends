@@ -279,7 +279,15 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   // -- the app's network summary (what /friends/status used to say) ------------------------
   let crewsSeen = { crews: [], at: 0 };
   let loadRound = null;          // the crew's current load: each device's bytes got / total
-  const pollCrews = async () => { try { crewsSeen = await (await fetch('/crews', { cache: 'no-store' })).json(); } catch (e) {} };
+  const pollCrews = async () => {
+    try { crewsSeen = await (await fetch('/crews', { cache: 'no-store' })).json(); } catch (e) {}
+    // 11-29 (Butch: start the asking kit when they hit Contribute): a contributing computer gets
+    // its kit as soon as its crew is ready (not during the layer download, which it would slow)
+    try {
+      const mine = (crewsSeen.crews || []).find((x) => x.crew === c.crew);
+      if (c.contributing && mine && mine.host && mine.host.ready && window.NDC_PREFETCH) window.NDC_PREFETCH();
+    } catch (e) {}
+  };
   pollCrews(); setInterval(pollCrews, 20000)  /* 11-28: was 5 s */;
   function status(dev) {
     const crews = crewsSeen.crews || [];

@@ -79,6 +79,16 @@ check(p1 === 33 && p2 === 73 && p2 >= p1, `the crew's bar combines devices and k
 const p3 = await pctNow([{ dev: 'pc', name: 'PC', layers: [0, 29], progress: null }, { dev: 'mac', name: 'Mac', layers: null, progress: { got: 0.5 * G, total: 5 * G, rate: 1e7 } }]);
 check(p3 === p2, `it never goes backwards (${p3}%)`);
 globalThis.CREWS = undefined; await api.refreshCrews();
+// 11-29 (Butch): a contributing computer starts its asking kit once its crew is ready, not before
+{
+  let pre = 0; const real = window.NDC_PREFETCH; window.NDC_PREFETCH = () => { pre++; };
+  fakeC.contributing = true;
+  globalThis.CREWS = { crews: [{ crew: 'net', devices: 2, visitors: 0, mem_mb: 1, need_mb: 1, host: { ready: false, inFlight: 0, phase: 'loading layers' }, gear: [] }] };
+  await api.refreshCrews(); const whileLoading = pre;
+  globalThis.CREWS.crews[0].host.ready = true; await api.refreshCrews();
+  check(whileLoading === 0 && pre >= 1, `the kit starts when the crew is ready, not during the layer download (${whileLoading} -> ${pre})`);
+  fakeC.contributing = false; window.NDC_PREFETCH = real; globalThis.CREWS = undefined; await api.refreshCrews();
+}
 // Contribute: the device's status messages reach the app (11-27: a self-calling wrapper overflowed)
 const heard = [];
 window.NDC_PAGEHOST.startWorkerPage({ say: (t) => heard.push(t) });
