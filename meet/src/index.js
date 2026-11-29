@@ -62,10 +62,13 @@ async function passThrough(req, env, url) {
   const main = !url.searchParams.get('model') || url.searchParams.get('model') === 'default';
   // 11-28: Scout (the small model a capable device runs itself) from the site's own copy, cut
   // by scripts/make_scout.py into pieces under 25 MiB and stitched back here
-  const scoutRes = await scoutFile(req, url, env);
+  // tests (FILES_FROM_ORIGIN=1): every model file comes from the test file server, never the
+  // site's own copies of the real models (11-28: a browser test ran the real 30B)
+  const fromOrigin = env.FILES_FROM_ORIGIN === '1';
+  const scoutRes = fromOrigin ? null : await scoutFile(req, url, env);
   if (scoutRes) return scoutRes;
   // a layer's manifest (size, checksum, layout), saved from the old host: one layer at a time
-  if (req.method === 'GET' && url.pathname === '/shard' && url.searchParams.get('meta') === '1' && env.ASSETS) {
+  if (!fromOrigin && req.method === 'GET' && url.pathname === '/shard' && url.searchParams.get('meta') === '1' && env.ASSETS) {
     const a = +url.searchParams.get('start'), b = +url.searchParams.get('end');
     const m = url.searchParams.get('model') || env.MAIN_SHARD_MODEL || 'Qwen3-30B-A3B-2507-AWQ';
     if (b === a + 1 && /^[A-Za-z0-9._-]{1,80}$/.test(m)) {
@@ -73,7 +76,7 @@ async function passThrough(req, env, url) {
       if (r.ok) { const out = new Response(r.body, r); out.headers.set('Content-Type', 'application/json'); return out; }
     }
   }
-  if (req.method === 'GET' && main && STATIC_FILES.has(url.pathname) && env.ASSETS) {
+  if (!fromOrigin && req.method === 'GET' && main && STATIC_FILES.has(url.pathname) && env.ASSETS) {
     const r = await env.ASSETS.fetch(new Request(new URL(url.pathname, url.origin), { method: 'GET' }));
     if (r.ok) {
       const out = new Response(r.body, r);
