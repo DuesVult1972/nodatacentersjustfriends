@@ -34,7 +34,7 @@ new_sqlite_classes = ["Directory"]
 MAIN_HOST = "nodatacentersjustfriends.com"
 OLD_RETIRED = "1"   # 11-27: the Python host is off; its open pages reload onto the new app
 MAIN_SHARD_MODEL = "Qwen3-30B-A3B-2507-AWQ"   # layer manifests saved in meet/public/shardmeta   # the new page answers here; other paths go to the old host
-CODE_VERSION = "f5bba35cf924"               # set by scripts/export_page.py
+CODE_VERSION = "6f32660500c7"               # set by scripts/export_page.py
 OWNER_BONUS = "2"               # Butch's machines count double until launch
 FILES_ORIGIN = "https://old.nodatacentersjustfriends.com"   # model files (layers, edges, tokenizer) come through from here
 # secrets (wrangler secret put): INVITE, OWNER_KEY, FILES_TOKEN (the files origin's invite code)
