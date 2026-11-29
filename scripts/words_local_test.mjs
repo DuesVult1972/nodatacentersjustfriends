@@ -149,6 +149,16 @@ try {
     }
   }
   check(same === 6, 'both ways give the exact reference answers (3 questions each)');
+  // 11-29 (live: Deep Brief's 4 parts at once never finished on the private path): 4 private
+  // questions at once, from one asker, all finish with the right words
+  {
+    const qs = Object.entries(ref); const four = [qs[0], qs[1], qs[2], qs[0]];
+    const t0 = Date.now();
+    const rs = await Promise.race([Promise.all(four.map(([p]) => ask('private', p))), sleep(240000).then(() => null)]);
+    const okAll = rs && rs.every((r, i) => r.text === four[i][1]);
+    check(okAll, `4 private questions at once all finish with the right words (${rs ? ((Date.now() - t0) / 1000).toFixed(0) + ' s' : 'HUNG for 4 min'})`);
+    if (rs && !okAll) rs.forEach((r, i) => { if (r.text !== four[i][1]) console.log(`  DIFF (4 at once #${i}) ${JSON.stringify(r.text)}`); });
+  }
   const textAsks = events.filter((e) => e.event === 'chat_ask' && e.who === 'laptop').length - asksBefore;
   check(textAsks === 3, `the host got text only from the plain asker (${textAsks} text questions, all from "plain")`);
   if (PHONE) {

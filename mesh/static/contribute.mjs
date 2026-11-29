@@ -539,6 +539,18 @@ export class Contributor {
   // words stay on this device (11-27, docs/PRIVACY.md): this page turns the question into
   // numbers and the crew's numbers back into words itself; the host and the devices only ever
   // get the numbers in the middle of the model. askKit() -> { tok, chatPrompt, edges }.
+  // one dispatcher per link: listeners return true when a message was theirs; the link's own
+  // handler (set before any listener) gets the rest
+  _listen(link, fn) {
+    if (!link._pvListeners) {
+      link._pvListeners = new Set();
+      const base = link.onmessage;
+      link.onmessage = (ev) => { for (const f of link._pvListeners) { try { if (f(ev)) return; } catch (e) {} } if (base) base(ev); };
+    }
+    link._pvListeners.add(fn);
+    return () => link._pvListeners.delete(fn);
+  }
+
   async _askPrivate(link, messages, maxTokens, { onText, onQueued } = {}) {
     if (!this.askKitP) this.askKitP = this.askKit(this.model);
     const { tok, chatPrompt, edges } = await this.askKitP;
@@ -550,28 +562,30 @@ export class Contributor {
     const waits = new Map();
     let goOk, goBad;
     const go = new Promise((ok, bad) => { goOk = ok; goBad = bad; });
-    const prev = link.onmessage;
     const fail = (e) => { goBad(e); for (const w of waits.values()) w.bad(e); waits.clear(); };
-    link.onmessage = (ev) => {
+    // 11-29 (live: 4 questions at once hung): every question listens on the shared link through
+    // one dispatcher; a question that finishes removes only its own listener
+    const unlisten1 = this._listen(link, (ev) => {
       const raw = ev.data;
       if (typeof raw !== 'string') {
         const buf = raw instanceof ArrayBuffer ? raw : raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
         if (new Uint8Array(buf)[0] !== 0x7b) {
           const { header: h, blob } = decodeFrame(buf);
           const w = waits.get(h.id);
-          if (!w || h.session && h.session !== session) return prev && prev(ev);
+          if (!w || h.session && h.session !== session) return false;
           waits.delete(h.id);
           if (h.op === 'out') w.ok(new Float32Array(blob.slice().buffer));
           else w.bad(Object.assign(new Error(h.error || 'the crew failed'), { restart: !!h.restart }));
-          return;
+          return true;
         }
       }
-      let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return; }
-      if (m.id !== beginId) return prev && prev(ev);
+      let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return false; }
+      if (m.id !== beginId) return false;
       if (m.op === 'go') goOk(m);
       else if (m.op === 'queued') { if (onQueued) onQueued(m.position); }
       else if (m.op === 'error') goBad(new Error(m.error));
-    };
+      return true;
+    });
     const onClose = () => fail(new Error('the host changed'));
     link.addEventListener('close', onClose);
     const fwd = (pos, X, n) => new Promise((ok, bad) => {
@@ -584,8 +598,11 @@ export class Contributor {
     const pcs = [];
     let firstLink = null, chain = null, words = 0;
     const answers = new Map();           // sid -> resolve(answer sdp)
-    const directWaits = new Map();       // reply id -> { ok, bad }
-    const onDirectFrame = (data) => {
+    // 11-29 (live: Deep Brief's 4 parts at once never finished): the last device answers all of
+    // this page's questions over ONE link it opens back to us, so the waiting replies are shared
+    // by every question this page asks, not kept per question
+    const directWaits = this._pvWaits || (this._pvWaits = new Map());   // reply id -> { ok, bad }
+    const onDirectFrame = this._pvFrame || (this._pvFrame = (data) => {
       const buf = data instanceof ArrayBuffer ? data : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
       const { header: h, blob } = decodeFrame(buf);
       const w = directWaits.get(h.id);
@@ -593,11 +610,11 @@ export class Contributor {
       directWaits.delete(h.id);
       if (h.ok === false) w.bad(Object.assign(new Error(h.error || 'the crew failed'), { restart: true }));
       else w.ok(fromF16(new Uint16Array(blob.slice().buffer)));
-    };
+    });
     const rtc = (m) => link.send(JSON.stringify({ op: 'rtc', ...m }));
     const acceptOffer = async (m) => {      // the last device calls back with the chain's output
       const pc = new RTCPeerConnection({ iceServers: this.ice || [] });
-      pcs.push(pc);
+      (this._pvReplyPcs = this._pvReplyPcs || []).push(pc);   // shared by this page's questions
       pc.ondatachannel = (ev) => { const dc = ev.channel; dc.binaryType = 'arraybuffer'; dc.onmessage = (e) => { if (typeof e.data !== 'string') onDirectFrame(e.data); }; };
       await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
       await pc.setLocalDescription(await pc.createAnswer());
@@ -606,7 +623,7 @@ export class Contributor {
     };
     const openTo = async (dev) => {          // this page calls the first device
       const pc = new RTCPeerConnection({ iceServers: this.ice || [] });
-      pcs.push(pc);
+      (this._pvFirstPcs = this._pvFirstPcs || []).push(pc);   // shared by this page's questions
       const dc = pc.createDataChannel('relay', { ordered: true });
       dc.binaryType = 'arraybuffer';
       const sid = Math.random().toString(36).slice(2);
@@ -617,17 +634,20 @@ export class Contributor {
       await new Promise((ok, bad) => { if (dc.readyState === 'open') return ok(); dc.onopen = () => ok(); setTimeout(() => bad(new Error('no link to the first device')), 15000); });
       return dc;
     };
-    const prevJson = link.onmessage;
-    const wrapJson = link.onmessage = (ev) => {
+    const unlisten2 = this._listen(link, (ev) => {
       const raw = ev.data;
       if (typeof raw === 'string' || (raw && new Uint8Array(raw instanceof ArrayBuffer ? raw : raw.buffer)[0] === 0x7b)) {
-        let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return prevJson && prevJson(ev); }
-        if (m.op === 'rtc' && m.kind === 'answer' && answers.has(m.sid)) { const f = answers.get(m.sid); answers.delete(m.sid); return f(m.sdp); }
-        if (m.op === 'rtc' && m.kind === 'offer' && chain && m.from === chain.last) { acceptOffer(m).catch(() => {}); return; }
-        if (m.op === 'step_error' && directWaits.has(m.id)) { const w = directWaits.get(m.id); directWaits.delete(m.id); return w.bad(Object.assign(new Error(m.error), { restart: true })); }
+        let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return false; }
+        if (m.op === 'rtc' && m.kind === 'answer' && answers.has(m.sid)) { const f = answers.get(m.sid); answers.delete(m.sid); f(m.sdp); return true; }
+        if (m.op === 'rtc' && m.kind === 'offer' && chain && m.from === chain.last) {
+          this._pvOffers = this._pvOffers || new Set();
+          if (!this._pvOffers.has(m.sid)) { this._pvOffers.add(m.sid); acceptOffer(m).catch(() => {}); }
+          return true;
+        }
+        if (m.op === 'step_error' && directWaits.has(m.id)) { const w = directWaits.get(m.id); directWaits.delete(m.id); w.bad(Object.assign(new Error(m.error), { restart: true })); return true; }
       }
-      return prevJson && prevJson(ev);
-    };
+      return false;
+    });
     let stepNo = 0;
     const fwdDirect = (pos, X, n) => new Promise((ok, bad) => {
       const rid = session + ':' + (++stepNo);
@@ -641,7 +661,21 @@ export class Contributor {
       const g = await go;
       if (g && g.chain) {
         chain = g.chain;
-        try { firstLink = await openTo(chain.first); } catch (e) { firstLink = null; chain = null; }
+        // 11-29: one link to the first device for all of this page's questions (it keeps one per asker)
+        try {
+          const cur = this._pvFirst;
+          if (cur && cur.dev === chain.first) {
+            firstLink = await cur.p;
+            if (firstLink.readyState !== 'open') { this._pvFirst = null; throw new Error('closed'); }
+          } else {
+            const p = openTo(chain.first); this._pvFirst = { dev: chain.first, p };
+            p.catch(() => { if (this._pvFirst && this._pvFirst.p === p) this._pvFirst = null; });
+            firstLink = await p;
+          }
+        } catch (e) {
+          if (!this._pvFirst) { try { const p = openTo(chain.first); this._pvFirst = { dev: chain.first, p }; firstLink = await p; } catch (e2) { this._pvFirst = null; firstLink = null; chain = null; } }
+          else { firstLink = null; chain = null; }
+        }
       }
       const step = async (pos, X, n) => {
         if (!firstLink) return fwd(pos, X, n);
@@ -675,8 +709,7 @@ export class Contributor {
     } finally {
       try { link.send(JSON.stringify({ op: 'end', session, words })); } catch (e) {}
       for (const pc of pcs) { try { pc.close(); } catch (e) {} }
-      if (link.onmessage === wrapJson) link.onmessage = prevJson;
-      link.onmessage = prev;
+      unlisten2(); unlisten1();
       try { link.removeEventListener && link.removeEventListener('close', onClose); } catch (e) {}
     }
   }
@@ -703,16 +736,16 @@ export class Contributor {
         return await new Promise((ok, bad) => {
           const id = Math.random().toString(36).slice(2);
           let text = '';
-          const prev = link.onmessage;
-          link.onmessage = (ev) => {
-            let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-            if (m.id !== id) return prev && prev(ev);
+          const off = this._listen(link, (ev) => {            // 11-29: one dispatcher (questions at once)
+            let m; try { m = JSON.parse(ev.data); } catch (e) { return false; }
+            if (m.id !== id) return false;
             if (m.op === 'text') { text += m.w; if (onText) onText(m.w, text); }
             else if (m.op === 'restart') { text = ''; if (onRestart) onRestart(); }
             else if (m.op === 'queued') { if (onQueued) onQueued(m.position); }
-            else if (m.op === 'done') { link.onmessage = prev; ok(text); }
-            else if (m.op === 'error') { link.onmessage = prev; bad(new Error(m.error)); }
-          };
+            else if (m.op === 'done') { off(); ok(text); }
+            else if (m.op === 'error') { off(); bad(new Error(m.error)); }
+            return true;
+          });
           link.addEventListener('close', () => bad(new Error('the host changed')));
           link.send(JSON.stringify({ op: 'ask', id, messages, max_tokens: maxTokens }));
         });
