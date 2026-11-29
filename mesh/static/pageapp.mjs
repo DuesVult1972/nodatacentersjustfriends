@@ -192,12 +192,14 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
 
   // Deep Brief in the page (mesh/deepbrief.py, same prompts): plan the parts, answer them in
   // waves at once through the crew, write one brief
-  const WAVE = 4, PART_TOKENS = 380, PLAN_TOKENS = 260, BRIEF_TOKENS = 1100, FACTS_CHARS = 420;
-  const PLAN_PROMPT = (req) => `I'm researching this request for someone: "${req}"\nList the 4-6 things I need to research and work out to give them a great answer (not questions to ask them). If one direct answer covers it (a simple question, a quick fact, a short how-to), list only: 1. Answer it directly.${REPLY_PREFIX}Here's what I'll research:\n1.`;
+  // 11-29 (Butch: "deep brief needs work"; live it took ~9 min): one wave of 4, shorter parts, a
+  // tighter brief: about half the crew work
+  const WAVE = 4, PART_TOKENS = 260, PLAN_TOKENS = 200, BRIEF_TOKENS = 800, FACTS_CHARS = 360;
+  const PLAN_PROMPT = (req) => `I'm researching this request for someone: "${req}"\nList the 3 things I most need to research and work out to give them a great answer (not questions to ask them). If one direct answer covers it (a simple question, a quick fact, a short how-to), list only: 1. Answer it directly.${REPLY_PREFIX}Here's what I'll research:\n1.`;
   const NEXT_PROMPT = (req, facts) => `I'm researching this request for someone: "${req}"\nWhat I've worked out so far:\n${facts}\n\nList the 2-3 things to research next that build on these findings (not questions to ask them).${REPLY_PREFIX}Next I'll research:\n1.`;
   const BLIND_SPOT = "What would an experienced expert flag about this request that the person hasn't asked about or likely hasn't thought of? Give the 3-5 that matter most (risks, costs, timing, rules, smarter alternatives), each with one line on why and what to do.";
-  const PART_RULES = "Answer only your part, concretely (names, numbers, ranges where you know them). Only name real places, businesses and airports you are sure of. Where a detail about the person is missing, assume something sensible and say so in a few words. Under 220 words. Then end with a line 'KEY FACTS:' followed by 2-3 short lines the rest of the plan must know.";
-  const BRIEF_ONE = (req, facts) => `The person asked:\n\n${req}\n\nResearch done for them, part by part (key facts):\n\n${facts}\n\nWrite their brief: one well-reasoned document, not a list of the parts. Resolve conflicts between parts. Only real places you are sure of. Exactly these sections:\n## Recommendation\n(2-4 sentences: what to do and why)\n## The plan\n(the concrete plan in order, with the numbers that matter; under 350 words)\n## Things you didn't ask about\n(3-5 bullets from the expert research, each with what to do)\n## Decisions left to you\n(2-4 numbered choices only the person can make, each with the default the plan assumed). Keep it consistent: decisions must match the plan above.`;
+  const PART_RULES = "Answer only your part, concretely (names, numbers, ranges where you know them). Only name real places, businesses and airports you are sure of. Where a detail about the person is missing, assume something sensible and say so in a few words. Under 160 words. Then end with a line 'KEY FACTS:' followed by 2-3 short lines the rest of the plan must know.";
+  const BRIEF_ONE = (req, facts) => `The person asked:\n\n${req}\n\nResearch done for them, part by part (key facts):\n\n${facts}\n\nWrite their brief: one well-reasoned document, not a list of the parts. Resolve conflicts between parts. Only real places you are sure of. Exactly these sections:\n## Recommendation\n(2-4 sentences: what to do and why)\n## The plan\n(the concrete plan in order, with the numbers that matter; under 250 words)\n## Things you didn't ask about\n(3-5 bullets from the expert research, each with what to do)\n## Decisions left to you\n(2-4 numbered choices only the person can make, each with the default the plan assumed). Keep it consistent: decisions must match the plan above.`;
   const parseList = (text, cap = 6) => {
     let t = stripThink(text); if (!t.trimStart().startsWith('1.')) t = '1.' + t;
     const out = [], seen = new Set();
@@ -246,14 +248,8 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const wave1 = topics.slice(0, WAVE - 1).concat([['What you might not have thought of', BLIND_SPOT]]);
     const rest = topics.slice(WAVE - 1);
     await wave(wave1, '', `Wave 1 (${wave1.length} at once)`);
-    let next = [];
-    if (parts.length && rest.length < WAVE) {
-      j.progress = 'Scout is reading wave 1 and picking what to research next…';
-      next = parseList(await crewAsk(j, [{ role: 'user', content: NEXT_PROMPT(request.slice(-1500), facts().slice(0, 1800)) }], 200), 3);
-    }
-    const have = new Set(wave1.concat(rest).map(([t]) => t.toLowerCase()));
-    const wave2 = rest.concat(next.filter(([t]) => !have.has(t.toLowerCase()))).slice(0, WAVE);
-    if (wave2.length) await wave(wave2, facts().slice(0, 1800), `Wave 2 (${wave2.length} at once, building on wave 1)`);
+    // a second wave only for topics the plan named that didn't fit the first (no extra planning step)
+    if (rest.length) await wave(rest.slice(0, WAVE), facts().slice(0, 1800), `Wave 2 (${Math.min(WAVE, rest.length)} at once, building on wave 1)`);
     if (!parts.length) throw new Error('no part finished');
     j.progress = 'Writing your brief…';
     j.text = '';

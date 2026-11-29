@@ -48,7 +48,7 @@ console.log('      crew calls:', calls.length, 'at most at once:', maxAtOnce);
 check(r.status === 'ready' && r.text.startsWith('## Recommendation'), 'Deep Brief finishes with one brief');
 check(calls.filter((q) => q.includes('Your part:')).length >= 5, 'it researched the planned parts plus what you might not have thought of');
 check(maxAtOnce >= 4, 'parts ran at once (a wave of 4)');
-check(calls.some((q) => q.includes("Next I'll research")), 'wave 2 was planned from wave 1');
+check(!calls.some((q) => q.includes("Next I'll research")), 'no extra planning step between waves (11-29: Deep Brief takes about half the crew work)');
 const rv = await post('/jobs/' + j.id + '/revise', { change: 'we are driving' });
 r = await until(rv.id);
 check(r.status === 'ready' && calls.some((q) => q.includes('Update from the person: we are driving')), 'a change re-runs the brief with the update');
