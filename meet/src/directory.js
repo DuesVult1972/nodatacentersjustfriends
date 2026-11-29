@@ -93,13 +93,19 @@ export class Directory {
     if (url.pathname === '/diag' && req.method === 'POST') {
       const r = await req.json().catch(() => null);
       if (r && /^[A-Za-z0-9_-]{4,40}$/.test(r.dev || '')) {
-        this.diag = this.diag || new Map();
-        this.diag.set(r.dev, { at: now, name: String(r.name || '').slice(0, 40), state: r.state || {}, events: (Array.isArray(r.events) ? r.events : []).slice(-40) });
-        for (const [k, v] of this.diag) if (now - v.at > 900000) this.diag.delete(k);
+        // 11-28: saved (the directory sleeps between posts and woke up with nothing)
+        await this.ctx.storage.put('diag:' + r.dev, { at: now, name: String(r.name || '').slice(0, 40), state: r.state || {}, events: (Array.isArray(r.events) ? r.events : []).slice(-40) });
       }
       return Response.json({ ok: true });
     }
-    if (url.pathname === '/diag') return Response.json({ pages: Object.fromEntries(this.diag || new Map()) });
+    if (url.pathname === '/diag') {
+      const pages = {};
+      for (const [k, v] of await this.ctx.storage.list({ prefix: 'diag:' })) {
+        if (now - v.at > 900000) { this.ctx.storage.delete(k).catch(() => {}); continue; }
+        pages[k.slice(5)] = v;
+      }
+      return Response.json({ pages });
+    }
     if (url.pathname === '/stats') {
       const dev = (url.searchParams.get('dev') || '').slice(0, 40);
       if (!/^[A-Za-z0-9_-]{4,40}$/.test(dev)) return Response.json({ error: 'bad device id' }, { status: 400 });

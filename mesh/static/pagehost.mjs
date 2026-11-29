@@ -437,7 +437,8 @@ export function fromF16(u16) {
 }
 
 let frameIds = 1;
-export const REMOTE_FRAME_BYTES = { max: 200000 };   // tests set it small to force pieces      // unique across every device link: a chain's reply can come back on any of them
+export const REMOTE_FRAME_BYTES = { max: 200000 };   // tests set it small to force pieces
+export const LOAD_STALL = { ms: 5 * 60000 };          // tests set it short      // unique across every device link: a chain's reply can come back on any of them
 
 export class RemoteStage {
   // link: WebSocket-shaped (send(ArrayBuffer), onmessage, readyState): a WebRTC channel
@@ -477,10 +478,24 @@ export class RemoteStage {
     });
   }
   async load(model, start, end, maxCtx = 2048, extra = {}) {
-    const { header } = await this.call({ op: 'hello', proto: 1, name: this.name, model, start, end, session: 'probe',
-                                         warm: false, max_ctx: maxCtx, ...extra }, undefined, 3600e3);
-    this.layers = [start, end];
-    return header;
+    // 11-28 (live: the Mac's load froze at 17 of 19 layers for 90 minutes and nothing noticed):
+    // a load whose progress doesn't move for STALL_MS fails, so the crew re-plans
+    const started = Date.now();
+    let lastGot = -1, lastAt = started, timer = null;
+    const stalled = new Promise((_, reject) => {
+      timer = setInterval(() => {
+        const p = this.progress, got = p ? p.got : -1;
+        if (got !== lastGot) { lastGot = got; lastAt = Date.now(); return; }
+        const limit = got < 0 ? LOAD_STALL.ms * 2 : LOAD_STALL.ms;
+        if (Date.now() - lastAt > limit) reject(new Error(`${this.name}: loading stalled (no progress for ${Math.round(limit / 60000)} min)`));
+      }, Math.min(15000, LOAD_STALL.ms / 4));
+    });
+    try {
+      const { header } = await Promise.race([this.call({ op: 'hello', proto: 1, name: this.name, model, start, end, session: 'probe',
+                                                         warm: false, max_ctx: maxCtx, ...extra }, undefined, 3600e3), stalled]);
+      this.layers = [start, end];
+      return header;
+    } finally { clearInterval(timer); }
   }
   async forward(session, pos, X, n) {
     const H = X.length / n;
