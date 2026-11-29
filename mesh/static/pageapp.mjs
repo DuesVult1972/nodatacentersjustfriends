@@ -142,8 +142,18 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   let scoutP = null;
   const getScout = () => {
     if (!scoutP) scoutP = (async () => {
-      if (mobile || !navigator.gpu) throw new Error('no Scout on this device');
-      const info = await (await fetch('/scout/local/info?kind=computer', { cache: 'no-store' })).json();
+      if (!navigator.gpu) throw new Error('no Scout on this device');
+      // 11-29 (Butch: turn on Scout for capable phones; decision #178): a phone tries once and
+      // remembers: enough free storage to keep Scout, the memory test proving the room, then a
+      // speed check. A tab the browser closes during the test is remembered as a no.
+      const phoneWas = mobile ? (ls.get('qm_scout_phone') || '') : '';
+      if (mobile && phoneWas.startsWith('no')) throw new Error(phoneWas.slice(3) || 'Scout does not fit this phone');
+      if (mobile && !phoneWas) {
+        let est = null; try { est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null; } catch (e) {}
+        if (est && est.quota && est.quota - (est.usage || 0) < 2.5e9) { ls.set('qm_scout_phone', 'no:not enough free storage to keep Scout'); throw new Error('not enough free storage for Scout'); }
+        ls.set('qm_scout_phone', 'no:the browser closed the page during the memory test');   // replaced when the test ends
+      }
+      const info = await (await fetch('/scout/local/info?kind=' + (mobile ? 'phone' : 'computer'), { cache: 'no-store' })).json();
       if (!info.available) throw new Error(info.why || 'no Scout here');
       // 11-28: only with room proven by the memory test (every byte read back); a contributing
       // device already proved it and set the room aside from the crew
@@ -157,14 +167,25 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
           // the test counts in 64 MB steps: ask for a whole number of steps at or above the need
           const want = Math.ceil(info.need_mb / 64) * 64;
           const r = await page.memorySpike(dev, want, () => {});
-          if (r.tested_mb < info.need_mb) throw new Error(`Scout needs ${info.need_mb} MB; this device held ${r.tested_mb} MB`);
+          if (r.tested_mb < info.need_mb) {
+            if (mobile) ls.set('qm_scout_phone', `no:Scout needs ${info.need_mb} MB; this phone held ${r.tested_mb} MB`);
+            throw new Error(`Scout needs ${info.need_mb} MB; this device held ${r.tested_mb} MB`);
+          }
         } finally { dev.destroy(); }
       }
-      return page.startLocalScout({ info, say: () => {} });
+      const sc = await page.startLocalScout({ info, say: () => {} });
+      if (mobile && phoneWas !== 'ok') {          // fast enough to be worth it on this phone?
+        let n = 0; const t0 = performance.now();
+        await sc.generate([{ role: 'user', content: 'Say hello in five words.' }], 8, () => { n++; });
+        const ms = (performance.now() - t0) / Math.max(1, n);
+        if (ms > 2 * (info.max_ms_per_token || 125)) { ls.set('qm_scout_phone', `no:Scout ran ${Math.round(ms)} ms a word on this phone`); throw new Error('Scout is too slow on this phone'); }
+        ls.set('qm_scout_phone', 'ok');
+      }
+      return sc;
     })().catch((e) => { scoutP = null; scoutDown = true; throw e; });
     return scoutP;
   };
-  let scoutDown = mobile || !navigator.gpu;
+  let scoutDown = !navigator.gpu || (mobile && String(ls.get('qm_scout_phone') || '').startsWith('no'));
 
   // -- jobs ------------------------------------------------------------------------------
   const JOBS = new Map();

@@ -3560,7 +3560,12 @@ function mobileUA() {
   const ua = navigator.userAgent || '';
   return /iPhone|iPad|Android|Mobile/i.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua));
 }
-export function saveCap() { return mobileUA() ? MOBILE_SAVE_CAP : 0; }
+// a phone that runs Scout itself (11-29) keeps Scout's ~1 GB on top
+export function saveCap() {
+  if (!mobileUA()) return 0;
+  let scout = false; try { scout = localStorage.getItem('qm_scout_phone') === 'ok'; } catch (e) {}
+  return MOBILE_SAVE_CAP + (scout ? 1.2e9 : 0);
+}
 // least recently used pieces go first, until this site's storage is under the cap
 export async function capSaved(say, cap = saveCap()) {
   if (!cap || !navigator.storage || !navigator.storage.estimate) return;
