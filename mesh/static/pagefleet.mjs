@@ -369,7 +369,13 @@ export class PageFleet {
     const wait = this.reserveGraceMs - (Date.now() - this.born);
     if (live.every((d) => d.reserve) && wait > 0) { this.status = 'waiting for devices'; clearTimeout(this.timer); this.timer = setTimeout(() => this._schedule(), wait); return; }
     const { devs, plan } = this._planFor(live);
-    const { names, ranges, hostStart } = rangesFromPlan(plan, stickyOrder(plan, devs.map((d) => d.name), this._held()));
+    let order = stickyOrder(plan, devs.map((d) => d.name), this._held());
+    if (this.orderShift) {                       // a failed answer check: rotate who goes first
+      const carry = order.filter((n) => (plan.layers[n] || 0) > 0), rest = order.filter((n) => !((plan.layers[n] || 0) > 0));
+      const k = this.orderShift % Math.max(1, carry.length);
+      order = carry.slice(k).concat(carry.slice(0, k), rest);
+    }
+    const { names, ranges, hostStart } = rangesFromPlan(plan, order);
     this.log({ event: 'plan', layers: plan.layers, host_layers: plan.host_layers, ms_per_token: plan.ms_per_token });
     this.status = 'loading layers';
     await this._apply(plan, names, ranges);
@@ -421,8 +427,32 @@ export class PageFleet {
     const useChain = this.chain && remote.length >= 1 && Date.now() >= this.chainOffUntil;
     const run = useChain ? [new ChainStage(remote), ...stages.filter((st) => !(st instanceof RemoteStage))] : stages;
     this.current = { msPerToken: plan.ms_per_token, layers: plan.layers };
-    this.coordinator = new PageCoordinator(this.edges, run);
+    const co = new PageCoordinator(this.edges, run);
     if (useChain) this.log({ event: 'chain_on', devices: remote.map((st) => st.name) });
+    // 11-28: the crew answers one known question before it's ready. A wrong answer: try the
+    // devices in another order (logged, so the cause shows), and never say ready while wrong.
+    if (this.health) {
+      this.status = 'checking the crew’s answers';
+      let said = '', ok = false;
+      try { const r = await co.generateIds(this.health.ids, 6, {}); said = this.health.text(r.ids || []); ok = this.health.check(said); }
+      catch (e) { said = 'error: ' + String(e && e.message || e).slice(0, 80); }
+      if (no !== this.planNo) return;
+      this.log({ event: ok ? 'health_ok' : 'health_failed', said: said.slice(0, 60), order: names, ranges, chain: useChain });
+      if (!ok) {
+        this.healthFails = (this.healthFails || 0) + 1;
+        this.coordinator = null;                   // a crew that answers wrong takes no questions
+        if (this.healthFails <= Math.max(1, names.length - 1)) {
+          this.orderShift = (this.orderShift || 0) + 1;      // the next plan rotates the order
+          this.status = 'the crew’s check answer was wrong: trying the devices in another order';
+          clearTimeout(this.timer); this.timer = setTimeout(() => this._schedule(), 0);
+          return;
+        }
+        this.status = 'the crew can’t answer correctly right now (checked); waiting for a change';
+        return;
+      }
+      this.healthFails = 0;
+    }
+    this.coordinator = co;
     this.status = 'ready';
     this.everReady = true;
     this.log({ event: 'chat_ready', stages: names.map((n, i) => [n, ranges[i]]), host: hostStart < M.layers ? [hostStart, M.layers] : null });

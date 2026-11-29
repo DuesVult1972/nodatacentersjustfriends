@@ -350,6 +350,16 @@ export class Contributor {
     this.fleet = new PageFleet({ model: kit.model, edges: kit.edges, makeLocal: kit.makeLocal,
                                  say: this.say, log: this.log, onBan: (dev, ms) => this.meet.ban(dev, ms), ...this.fleetOpts });
     if (this.bans) this.fleet.setBans(this.bans);
+    // 11-28 (live: the crew said "ready" and answered nothing for hours): before a crew is ready it
+    // answers one known question; a wrong answer is never shown as ready
+    try {
+      const { tok, chatPrompt } = kit;
+      this.fleet.health = {
+        ids: tok.encode(chatPrompt([{ role: 'user', content: 'What is the capital of France? Answer with one word.' }])),
+        text: (toks) => { const d = tok.decoder(); return toks.map((t) => d(t)).join(''); },
+        check: (t) => /paris/i.test(t),
+      };
+    } catch (e) { /* no tokenizer here: no check */ }
     // words stay on the asker's device, no extra trip: devices call askers back through here
     this.askerLinks = this.askerLinks || new Map();          // 'a:<dev>' -> send(json)
     this.directSessions = this.directSessions || new Map();  // session -> send(json)

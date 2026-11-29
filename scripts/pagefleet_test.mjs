@@ -66,7 +66,19 @@ async function ask(label) {
   return fail;
 }
 let fails = 0;
+// 11-28: the crew answers a known question before it's ready; the first check is made to fail,
+// so the crew must try another device order and only then say ready
+let healthCalls = 0;
+fleet.health = { ids: tok.encode(tokMod.chatPrompt([{ role: 'user', content: 'What is the capital of France? Answer with one word.' }])),
+  text: (toks) => { const d = tok.decoder(); return toks.map((t) => d(t)).join(''); },
+  check: (t) => ++healthCalls > 1 && t.trim().length > 0 };
 await fleet.ready();
+{
+  const hf = events.filter((e) => e.event === 'health_failed'), ho = events.filter((e) => e.event === 'health_ok');
+  const ok = hf.length >= 1 && ho.length >= 1 && JSON.stringify(hf[0].order) !== JSON.stringify(ho[0].order);
+  console.log(`${ok ? 'ok  ' : 'FAIL'} a crew whose check answer is wrong tries another device order before it's ready (said: ${JSON.stringify(ho[0] && ho[0].said)}; ${hf[0] && hf[0].order} -> ${ho[0] && ho[0].order})`);
+  if (!ok) fails++;
+}
 fails += await ask('3 devices');
 // 11-28: the way through the host (when devices can't link to each other), with every message capped
 fleet.chain = false; fleet.coordinator = null; fleet._schedule(); await fleet.ready();
