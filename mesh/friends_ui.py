@@ -45,6 +45,11 @@ html[data-theme="frontier"][data-bg="fog"]   { --cream: #ebede7; --paper: #f8f9f
 html[data-theme="frontier"][data-bg="sage"] body, html[data-theme="frontier"][data-bg="mint"] body,
 html[data-theme="frontier"][data-bg="sky"] body, html[data-theme="frontier"][data-bg="fog"] body {
   background-image: radial-gradient(rgba(30, 60, 40, .06) 1px, transparent 1px); }
+/* 11-29 (Butch): the big word on the homepage */
+.decen { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; text-decoration: none; color: var(--ink); margin: 14px 0 2px; }
+.decen b { font-family: var(--display); font-weight: 900; font-size: 30px; letter-spacing: 2px; color: var(--orange); }
+.decen span { font-size: 14px; color: var(--muted); }
+@media (max-width: 520px) { .decen b { font-size: 24px; } }
 /* "why" next to the name, and its bubble. 11-28 (Butch): it sits under "Centers,", beside "Just Friends" */
 .brand { display: flex; flex-direction: column; align-items: flex-start; flex: none; }
 .brand .mark { padding: 0 4px; }
@@ -1921,7 +1926,7 @@ function paintGear() {
   // updates with every engine line; the rest (settings buttons) must stay put
   if (!$('#gear-mine')) box.innerHTML = '<div id="gear-mine"></div><div id="gear-rest"></div>';
   const gm = $('#gear-mine'); if (gm.dataset.html !== mine) { gm.dataset.html = mine; gm.innerHTML = mine; }
-  const html = `${moveLayers}<div class="card" style="margin-bottom:14px"><b>${me.eligible ? 'You can use the crew' : 'You can’t use the crew yet'}</b>
+  const html = `<a class="card" href="/about" style="display:block;margin-bottom:14px;text-decoration:none;color:inherit"><b>How it works</b> <span class="note">decentralized AI on friends’ devices: who can see what, how it scales, where it’s going →</span></a>${moveLayers}<div class="card" style="margin-bottom:14px"><b>${me.eligible ? 'You can use the crew' : 'You can’t use the crew yet'}</b>
       <div class="note">${esc(me.why || '')}</div>
       ${me.host || WK.started ? '' : '<button class="btn green" id="gear-join" style="margin-top:10px" onclick="go(\'welcome\')">' + (me.eligible ? 'Contribute this device again' : 'Join the crew') + '</button>'}</div>
     <div class="gears">${cards || '<div class="card">No devices in the crew yet.</div>'}
@@ -2001,6 +2006,7 @@ APP_PAGE = (r"""<!doctype html>
 <div id="undo" role="status" aria-live="polite" hidden><span></span><button type="button" onclick="undoDelete()">Undo</button></div>
 <main class="view wrap" id="v-welcome" hidden><div id="welcomebox"></div></main>
 <main class="view wrap" id="v-home" hidden>
+  <a class="decen" href="/about"><b>DECENTRALIZED AI</b><span>run by friends’ devices, not data centers · how it works →</span></a>
   <section class="hero"><img class="fox" id="hero-fox" src="/static/fox/hero_1.webp" alt="Scout the fox tipping his hat">
     <div class="say big"><h1 id="home-h1">Hey friend! Let me gather some information about what you want to do today.</h1>
       <p id="home-p">Type it below. Quick things I’ll answer myself. For big jobs I’ll ask a couple of questions and build a prompt for the crew.</p></div></section>

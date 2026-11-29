@@ -15,6 +15,7 @@ BODY = r"""
   <a class="btn small" href="/">Open the app</a>
 </div></header>
 <main class="wrap about">
+  <div class="kicker">DECENTRALIZED AI</div>
   <h1>AI on friends’ devices, not in a data center</h1>
   <p class="lead">Open the site, press <b>Contribute</b>, and your browser lends its graphics chip to a
   crew of other people’s devices. Together they run an AI model none of them could hold alone.
@@ -37,6 +38,47 @@ BODY = r"""
         with room, it runs on your own device. For big jobs, Scout helps you shape the question for the crew.</li>
       <li><b>Phones help too.</b> A phone that can’t hold layers passes files between devices and
         double-checks other devices’ math, so a device that cheats gets caught.</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>Where it’s going: rivals to the frontier</h2>
+    <ul>
+      <li><b>The goal is frontier-class AI with no data center.</b> Today the crew runs a 30-billion-parameter
+        model. The same design runs much bigger ones (70B, 235B and beyond) once enough devices join to hold them.</li>
+      <li><b>A choice of frontier rivals.</b> As the network grows, several big open models can run side by side,
+        each on its own crews, and you pick the one you want for a job.</li>
+      <li><b>Every device that joins moves it closer.</b> Bigger models need more memory across the crew, not a
+        bigger computer anywhere.</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>Built to scale</h2>
+    <ul>
+      <li><b>More friends, more crews.</b> When a crew has every layer covered, new devices start another copy of the
+        model, so more people are answered at once. Nothing has to be planned or bought.</li>
+      <li><b>Crews fill themselves.</b> A directory sends each new device to the crew that needs it (fast devices with
+        fast, slow with slow) and sends people asking to the least busy crew.</li>
+      <li><b>No central computer to outgrow.</b> The heavy work happens on the devices; the shared part is a small
+        meeting point that only introduces devices to each other.</li>
+      <li><b>Measured today (one crew, two home computers):</b> 6.5 words a second for one person, 18 words a second
+        in total with four people asking at once.</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>Built to keep going</h2>
+    <ul>
+      <li><b>Devices come and go.</b> When one leaves, the crew re-plans with who is left; an answer in progress picks
+        up from the words already written instead of starting over.</li>
+      <li><b>No fixed host.</b> Any capable device can coordinate the crew, and the role moves on its own if it leaves.</li>
+      <li><b>Checks itself.</b> Before a crew says it’s ready it answers a known question, and devices double-check
+        each other’s math, so a broken or cheating device gets caught.</li>
+      <li><b>Keeps answering through outages.</b> A crew that’s running keeps answering even if the meeting point
+        drops for a while.</li>
+      <li><b>Your job survives a closed tab.</b> Close the page mid-answer and it picks up where it left off when you
+        come back.</li>
     </ul>
   </section>
 
@@ -67,13 +109,14 @@ BODY = r"""
     <h2>Where it honestly stands</h2>
     <ul>
       <li><b>Working:</b> the 30B model split across home computers over the public internet (an RTX PC and
-        Macs), with answers that match the reference model exactly. One crew writes about 4 to 9 words a second.</li>
+        Macs), with answers that match the reference model exactly: 6.5 words a second for one person, 18 in total
+        with four at once (measured live, Nov 29, 2026).</li>
       <li><b>Working:</b> hosts moving between browsers, crews recovering when a device or the host drops,
         new code reaching open pages by itself, Scout running on your own device.</li>
       <li><b>Early:</b> it’s an invite-only test with a handful of devices. Expect rough edges, waits while a
         crew loads, and the occasional restart.</li>
-      <li><b>Not yet:</b> bigger models (235B), sharing Scout between devices directly, rewards beyond
-        “helpers go first in line”, and a meeting point that isn’t a single service.</li>
+      <li><b>Not yet:</b> bigger models (70B, 235B) until more devices join, and a meeting point that isn’t a single
+        service.</li>
     </ul>
   </section>
 
@@ -92,6 +135,7 @@ BODY = r"""
 
 EXTRA_CSS = """
 .about { max-width: 760px; padding-top: 18px; }
+.about .kicker { font-family: var(--display); font-weight: 900; font-size: 44px; letter-spacing: 2px; line-height: 1; color: var(--orange); margin: 14px 0 4px; }
 .about h1 { font-family: var(--display); font-size: 30px; line-height: 1.15; margin: 10px 0 10px; }
 .about .lead { font-size: 18px; line-height: 1.5; margin: 0 0 18px; }
 .about .card { margin: 16px 0; padding: 16px 20px; }
