@@ -6,7 +6,7 @@ const { Directory } = await import(ROOT + 'meet/src/directory.js');
 let fails = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) fails++; };
 function makeDir(store = new Map()) {
-  const ctx = { storage: { get: async (k) => store.get(k), put: async (k, v) => { if (typeof k === 'object') for (const [a, b] of Object.entries(k)) store.set(a, b); else store.set(k, v); },
+  const ctx = { storage: { get: async (k) => Array.isArray(k) ? new Map(k.filter((x) => store.has(x)).map((x) => [x, store.get(x)])) : store.get(k), put: async (k, v) => { if (typeof k === 'object') for (const [a, b] of Object.entries(k)) store.set(a, b); else store.set(k, v); },
                             list: async ({ prefix = '' } = {}) => new Map([...store].filter(([k]) => k.startsWith(prefix))), delete: async (k) => store.delete(k) },
                 blockConcurrencyWhile: (fn) => fn() };
   const dd = new Directory(ctx, { NEED_MB: '1000' }); dd._store = store; return dd;
@@ -54,6 +54,19 @@ check(ip.crew === 'net', `a device alone in an empty crew pools with everyone ($
 // and a device that is really part of its crew stays
 const mc = await get(d, { dev: 'macbook1', role: 'device', mem: 700, prev: 'net' });
 check(mc.crew === 'net' && /already/.test(mc.why), 'a device in a real crew stays there');
+// 9. (11-29, Butch) friends, nicknames, leaderboard
+d = makeDir();
+await get(d, { dev: 'friendaa', role: 'device', mem: 700, ref: 'inviter1' });
+await get(d, { dev: 'friendaa', role: 'device', mem: 700, ref: 'inviter1' });           // counted once
+await get(d, { dev: 'friendbb', role: 'device', mem: 700, ref: 'inviter1' });
+await get(d, { dev: 'selfself', role: 'device', mem: 700, ref: 'selfself' });           // never yourself
+d._store.set('w:inviter1', { words: 500, layer_words: 9000 }); d._store.set('w:friendaa', { words: 1200, layer_words: 20000 }); d._store.set('w:lurker01', { words: 0 });
+await d.fetch(new Request('https://dir/profile', { method: 'POST', body: JSON.stringify({ dev: 'friendaa', nick: '  Butch <b>Fox</b>!!  ' }) }));
+const st1 = await (await d.fetch(new Request('https://dir/stats?dev=inviter1'))).json();
+const lb = await (await d.fetch(new Request('https://dir/leaderboard?dev=inviter1'))).json();
+check(st1.friends === 2, `a friend's first contribution with your link counts once (${st1.friends} friends; repeats and yourself don't count)`);
+check(lb.top.length === 2 && lb.top[0].nick === 'Butch Fox' && lb.top[1].you && lb.top[1].friends === 2 && /Fox \d{4}$/.test(lb.top[1].nick) && lb.your_rank === 2,
+  `the leaderboard ranks by words helped, nicknames only (fox names by default), and shows your place (${JSON.stringify(lb.top.map((r) => [r.rank, r.nick, r.words, r.friends]))})`);
 // 8. (11-29 live) a phone offering a little memory joins the answering crew, never a crew of its own
 d = makeDir();
 await report(d, 'net', [{ dev: 'fastpc01', role: 'device', mem: 900, tier: 'fast' }, { dev: 'fastpc02', role: 'device', mem: 900, tier: 'fast' }], true);

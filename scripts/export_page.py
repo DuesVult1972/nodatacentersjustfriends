@@ -181,8 +181,21 @@ try {
 </script><main><img src="/static/fox/hero.webp" alt=""><h1>You need an invite</h1>
 <p>This is a small, invite-only test. Type the code a friend gave you.</p>
 <form onsubmit="event.preventDefault(); location.href='/?token=' + encodeURIComponent(document.getElementById('c').value.trim())">
-<input id="c" placeholder="invite code" autofocus aria-label="Invite code"><button>Join</button></form></main></body></html>
-"""
+<input id="c" placeholder="invite code" autofocus autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Invite code"><button>Join</button></form></main>
+<script>
+// dashes go in by themselves (Butch 11-21; came back 11-29 after the move off the old host): after
+// each finished code word, for a space, and before the number; capitals become small letters.
+// No code word is the start of another, so a finished word is never ambiguous.
+const W = new Set(%%WORDS%%), box = document.getElementById("c");
+box.addEventListener("input", (e) => {
+  if ((e.inputType || "").startsWith("delete") || box.selectionStart !== box.value.length) return;
+  let v = box.value.toLowerCase().replace(/[\\s._]+/g, "-").replace(/-+/g, "-").replace(/([a-z])(\\d)/g, "$1-$2");
+  const parts = v.split("-");
+  if (parts.length <= 4 && W.has(parts[parts.length - 1])) v += "-";
+  if (v !== box.value) box.value = v;
+});
+</script></body></html>
+""".replace("%%WORDS%%", '["acorn", "amber", "anchor", "apple", "arrow", "aspen", "autumn", "badger", "bagel", "bamboo", "banjo", "barn", "basil", "beach", "beacon", "bean", "bear", "beaver", "berry", "birch", "biscuit", "bison", "blossom", "blue", "bluff", "boat", "bonfire", "boot", "brook", "bubble", "buckle", "bunny", "butter", "cabin", "cactus", "camel", "candle", "canoe", "canyon", "caramel", "cargo", "carrot", "castle", "cedar", "cello", "chalk", "cherry", "chess", "chili", "cider", "cinder", "citrus", "clay", "clover", "cloud", "cobalt", "cocoa", "comet", "compass", "coral", "cotton", "cougar", "cove", "coyote", "crane", "creek", "cricket", "crow", "cub", "cupcake", "daisy", "dawn", "delta", "denim", "desert", "dew", "dingo", "dolphin", "dove", "dragon", "drift", "drum", "dune", "eagle", "echo", "elk", "ember", "fable", "falcon", "fawn", "feather", "fern", "fiddle", "field", "fig", "finch", "firefly", "fjord", "flame", "flint", "fog", "forest", "fossil", "fox", "frost", "garden", "gecko", "geyser", "ginger", "glacier", "glade", "gnome", "goat", "gold", "goose", "granite", "grape", "grove", "gull", "harbor", "hazel", "heron", "hickory", "hill", "honey", "horizon", "husky", "iris", "island", "ivy", "jade", "jasper", "jelly", "juniper", "kayak", "kelp", "kettle", "kiwi", "koala", "lagoon", "lake", "lantern", "lark", "lava", "lemon", "lily", "lime", "linen", "llama", "lotus", "lynx", "maple", "marble", "marsh", "meadow", "melon", "mesa", "mint", "moose", "moss", "moth", "mountain", "mule", "nectar", "nest", "nutmeg", "oak", "oasis", "ocean", "olive", "onyx", "orbit", "orchid", "otter", "owl", "paddle", "panda", "pansy", "parrot", "peach", "pebble", "pecan", "pepper", "pine", "pinto", "plum", "pond", "poppy", "prairie", "puffin", "pumpkin", "quail", "quartz", "quill", "rabbit", "radish", "rain", "raven", "reed", "reef", "ridge", "river", "robin", "rocket", "rose", "ruby", "saddle", "sage", "salmon", "sandal", "sequoia", "shell", "sierra", "silver", "sketch", "sky", "slate", "sparrow", "spruce", "squash", "star", "stone", "storm", "sunset", "swan", "tide", "tiger", "timber", "toast", "topaz", "trail", "trout", "tulip", "tundra", "turtle", "valley", "velvet", "violet", "walnut", "walrus", "wave", "whale", "willow", "wind", "wolf", "wren", "yak", "yarrow", "zebra", "zinnia", "acre", "bloom", "gravel", "hammock", "igloo", "nugget"]')
 
 
 NETWORK = """<!doctype html>

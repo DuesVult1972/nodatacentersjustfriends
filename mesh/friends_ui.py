@@ -45,6 +45,10 @@ html[data-theme="frontier"][data-bg="fog"]   { --cream: #ebede7; --paper: #f8f9f
 html[data-theme="frontier"][data-bg="sage"] body, html[data-theme="frontier"][data-bg="mint"] body,
 html[data-theme="frontier"][data-bg="sky"] body, html[data-theme="frontier"][data-bg="fog"] body {
   background-image: radial-gradient(rgba(30, 60, 40, .06) 1px, transparent 1px); }
+#gear-rewards .chip:not(.picked) { opacity: .42; filter: grayscale(1); }
+.lb { margin-top: 6px; display: grid; gap: 4px; }
+.lbrow { display: grid; grid-template-columns: 2.2em 1fr auto; gap: 8px; padding: 4px 8px; border-radius: 8px; }
+.lbrow.you { background: rgba(240, 120, 40, .14); font-weight: 700; }
 /* 11-29 (Butch): the big word on the homepage */
 .decen { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; text-decoration: none; color: var(--ink); margin: 14px 0 2px; }
 .decen b { font-family: var(--display); font-weight: 900; font-size: 30px; letter-spacing: 2px; color: var(--orange); }
@@ -1904,6 +1908,69 @@ function scoutWhere() {
   const dec = store.get('qm_scout_local', null);
   return dec && !dec.ok && dec.why ? 'Scout uses the network: ' + dec.why : 'Scout uses the network.';
 }
+// ---- friends & rewards (11-29, Butch: achievements, a leaderboard for most contribution, and a
+// reason to share with friends). Counts come from the hosts that ran the work, never the device.
+const FOX_ADJ = ['Swift', 'Quiet', 'Clever', 'Brave', 'Sunny', 'Misty', 'Rusty', 'Lucky', 'Nimble', 'Cozy', 'Bold', 'Merry'];
+function foxName(dev) { let h = 0; for (const ch of String(dev)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return `${FOX_ADJ[h % FOX_ADJ.length]} Fox ${1000 + (h >>> 8) % 9000}`; }
+const ACHIEVEMENTS = [
+  ['first', '🌱 First help', 'helped the crew write its first words', (st) => st.words > 0],
+  ['k1', '✍️ 1,000 words', 'helped write 1,000 words', (st) => st.words >= 1000],
+  ['k10', '📚 10,000 words', 'helped write 10,000 words', (st) => st.words >= 10000],
+  ['k100', '🏔️ 100,000 words', 'helped write 100,000 words', (st) => st.words >= 100000],
+  ['f1', '🤝 Brought a friend', 'a friend joined with your invite link', (st) => st.friends >= 1],
+  ['f5', '🏕️ Brought 5 friends', 'five friends joined with your invite link', (st) => st.friends >= 5],
+  ['fast', '⚡ Fast lane', 'this device is one of the fast ones', () => { try { const p = JSON.parse(localStorage.getItem('qm_probe') || 'null'); return !!(p && p.ms_per_layer > 0 && p.ms_per_layer <= 4); } catch (e) { return false; } }],
+];
+let REWARDS = { at: 0, stats: null, board: null, busy: false };
+async function loadRewards(force) {
+  const dev = devId(); if (!dev || REWARDS.busy || (!force && Date.now() - REWARDS.at < 30000)) return;
+  REWARDS.busy = true;
+  try {
+    const [st, lb] = await Promise.all([fetch('/stats?dev=' + encodeURIComponent(dev), { cache: 'no-store' }).then((r) => r.json()),
+                                        fetch('/leaderboard?dev=' + encodeURIComponent(dev), { cache: 'no-store' }).then((r) => r.json())]);
+    REWARDS = { at: Date.now(), stats: st, board: lb, busy: false };
+    // a note when something new unlocks
+    const had = new Set(store.get('ndc_ach', []));
+    const now = ACHIEVEMENTS.filter(([, , , ok]) => ok({ words: st.words || 0, friends: st.friends || 0 })).map(([k]) => k);
+    const fresh = now.filter((k) => !had.has(k));
+    if (fresh.length && had.size + fresh.length > 0) { const a = ACHIEVEMENTS.find(([k]) => k === fresh[0]); if (had.size || fresh.length) clip(`Achievement unlocked: ${a[1]} (${a[2]})`, 'complete', 7000); }
+    store.set('ndc_ach', now);
+  } catch (e) { REWARDS.busy = false; }
+  if (VIEW === 'gear') paintRewards(true);
+}
+function inviteLink() { return location.origin + '/?token=' + encodeURIComponent(token()) + '&ref=' + encodeURIComponent(devId()); }
+window.shareInvite = async () => {
+  const url = inviteLink();
+  try { if (navigator.share) { await navigator.share({ title: 'No Data Centers, Just Friends', text: 'Lend your device to a crew of friends running AI, no data center. Join me:', url }); return; } } catch (e) { return; }
+  try { await navigator.clipboard.writeText(url); clip('Invite link copied. Send it to a friend!', 'complete', 5000); } catch (e) { prompt('Copy your invite link:', url); }
+};
+window.copyInvite = async () => { try { await navigator.clipboard.writeText(inviteLink()); clip('Invite link copied.', 'complete', 4000); } catch (e) {} };
+window.saveNick = async () => {
+  const v = ($('#nick-in') || {}).value || '';
+  try { const r = await (await fetch('/profile', { method: 'POST', body: JSON.stringify({ dev: devId(), nick: v }) })).json(); clip(r.nick ? `You’re ${r.nick} on the leaderboard.` : 'Back to your fox name.', 'complete', 4000); } catch (e) {}
+  loadRewards(true);
+};
+function paintRewards(fromLoad) {
+  const box = $('#gear-rewards'); if (!box) return;
+  if (!fromLoad) loadRewards(false);
+  const dev = devId();
+  if (!dev) { box.innerHTML = ''; return; }
+  const st = REWARDS.stats || { words: 0, friends: 0 }, lb = REWARDS.board;
+  const name = (st.nick || foxName(dev));
+  const got = ACHIEVEMENTS.map(([k, label, why, ok]) => `<span class="chip${ok({ words: st.words || 0, friends: st.friends || 0 }) ? ' picked' : ''}" title="${esc(why)}">${esc(label)}</span>`).join(' ');
+  const rows = lb && lb.top ? lb.top.slice(0, 10).map((r) => `<div class="lbrow${r.you ? ' you' : ''}"><span>${r.rank}.</span><b>${esc(r.nick)}${r.you ? ' (you)' : ''}</b><span>${r.words.toLocaleString()} words${r.friends ? ' · ' + r.friends + ' friend' + (r.friends === 1 ? '' : 's') : ''}</span></div>`).join('') : '';
+  const mine = lb && lb.your_rank && !(lb.top || []).slice(0, 10).some((r) => r.you) ? `<div class="lbrow you"><span>${lb.your_rank}.</span><b>${esc(name)} (you)</b><span>${(st.words || 0).toLocaleString()} words</span></div>` : '';
+  const html = `<div class="card" style="margin-bottom:14px"><b>Friends &amp; rewards</b>
+    <div class="note">You’ve helped the crew write <b>${(st.words || 0).toLocaleString()}</b> words${st.friends ? ` and brought <b>${st.friends}</b> friend${st.friends === 1 ? '' : 's'}` : ''}. Every friend who joins makes the crew faster and brings bigger models closer.</div>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap"><button class="btn small" onclick="shareInvite()">Invite a friend</button><button class="btn alt small" onclick="copyInvite()">Copy my invite link</button></div>
+    <div style="margin-top:12px"><b>Achievements</b><div class="chips" style="margin-top:6px">${got}</div></div>
+    <div style="margin-top:12px"><b>Leaderboard</b> <span class="note">most words helped${lb && lb.people ? ` · ${lb.people} helper${lb.people === 1 ? '' : 's'}` : ''}</span>
+      <div class="lb">${rows || '<div class="note">No one yet: press Contribute and be first.</div>'}${mine}</div></div>
+    <div class="row" style="margin-top:10px;align-items:center;flex-wrap:wrap"><span class="note">Your name on the board:</span>
+      <input id="nick-in" maxlength="24" value="${esc(st.nick || '')}" placeholder="${esc(foxName(dev))}" aria-label="Your name on the leaderboard" style="flex:1;min-width:140px">
+      <button class="btn alt small" onclick="saveNick()">Save</button></div></div>`;
+  if (box.dataset.html !== html && document.activeElement !== $('#nick-in')) { box.dataset.html = html; box.innerHTML = html; }
+}
 function paintGear() {
   const box = $('#gearbox'); if (!box || VIEW !== 'gear') return;
   if (!ST) { box.innerHTML = '<div class="card">Can’t reach the network right now.</div>'; return; }
@@ -1924,7 +1991,8 @@ function paintGear() {
   const moveLayers = window.showDirectoryPicker ? `<div class="card" style="margin-bottom:14px"><b>Move saved layers</b> <span class="note">Same computer, other address (home Wi-Fi vs the website)? Save them to a folder on one, load them on the other before tapping Contribute.</span><div class="row" style="margin-top:8px"><button class="btn alt small" onclick="exportSaved()">Save layers to a folder</button><button class="btn alt small" onclick="importSaved()">Load layers from a folder</button></div>${MOVE_MSG ? `<div class="note" style="margin-top:8px"><b>${esc(MOVE_MSG)}</b></div>` : ''}</div>` : '';
   // two parts, each redrawn only when it changes: the joining device's card
   // updates with every engine line; the rest (settings buttons) must stay put
-  if (!$('#gear-mine')) box.innerHTML = '<div id="gear-mine"></div><div id="gear-rest"></div>';
+  if (!$('#gear-mine')) box.innerHTML = '<div id="gear-mine"></div><div id="gear-rewards"></div><div id="gear-rest"></div>';
+  paintRewards();
   const gm = $('#gear-mine'); if (gm.dataset.html !== mine) { gm.dataset.html = mine; gm.innerHTML = mine; }
   const html = `<a class="card" href="/about" style="display:block;margin-bottom:14px;text-decoration:none;color:inherit"><b>How it works</b> <span class="note">decentralized AI on friends’ devices: who can see what, how it scales, where it’s going →</span></a>${moveLayers}<div class="card" style="margin-bottom:14px"><b>${me.eligible ? 'You can use the crew' : 'You can’t use the crew yet'}</b>
       <div class="note">${esc(me.why || '')}</div>

@@ -26,6 +26,13 @@ const DIR_DEFAULTS = {
   MODEL_TTL_MS: 3600000,     // how long the model description is kept before asking again
 };
 
+// a made-up name from a device's random id (the page uses the same rule): nothing identifying
+const FOX_ADJ = ['Swift', 'Quiet', 'Clever', 'Brave', 'Sunny', 'Misty', 'Rusty', 'Lucky', 'Nimble', 'Cozy', 'Bold', 'Merry'];
+export function foxName(dev) {
+  let h = 0; for (const ch of String(dev)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return `${FOX_ADJ[h % FOX_ADJ.length]} Fox ${1000 + (h >>> 8) % 9000}`;
+}
+
 export class Directory {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -85,6 +92,13 @@ export class Directory {
       const prev = url.searchParams.get('prev') || '';
       const model = (url.searchParams.get('model') || 'default').slice(0, 80);
       const tier = tierOf(url.searchParams.get('tier'));
+      // 11-29 (Butch: reward people for bringing friends): a device that contributes for the first
+      // time with a friend's invite link counts once for that friend
+      const ref = (url.searchParams.get('ref') || '').slice(0, 40);
+      if (role === 'device' && /^[A-Za-z0-9_-]{4,40}$/.test(ref) && ref !== dev && !(await this.ctx.storage.get('ref:' + dev))) {
+        await this.ctx.storage.put('ref:' + dev, { by: ref, at: now });
+        await this.ctx.storage.put('refs:' + ref, ((await this.ctx.storage.get('refs:' + ref)) || 0) + 1);
+      }
       const out = role === 'device' ? await this.placeDevice(dev, mem, prev, model, now, tier) : this.placeVisitor(dev, prev, model);
       return Response.json(out);
     }
@@ -110,7 +124,35 @@ export class Directory {
       const dev = (url.searchParams.get('dev') || '').slice(0, 40);
       if (!/^[A-Za-z0-9_-]{4,40}$/.test(dev)) return Response.json({ error: 'bad device id' }, { status: 400 });
       const t = (await this.ctx.storage.get('w:' + dev)) || { words: 0, layer_words: 0, since: null, last: null };
-      return Response.json({ dev, ...t, network_words: this.total });
+      const friends = (await this.ctx.storage.get('refs:' + dev)) || 0;
+      const nick = (await this.ctx.storage.get('nick:' + dev)) || '';
+      return Response.json({ dev, ...t, friends, nick, network_words: this.total });
+    }
+    // 11-29 (Butch: achievements, a leaderboard for most contribution, rewards for bringing friends)
+    if (url.pathname === '/profile' && req.method === 'POST') {
+      const r = await req.json().catch(() => null);
+      const dev = String((r && r.dev) || '').slice(0, 40);
+      if (!/^[A-Za-z0-9_-]{4,40}$/.test(dev)) return Response.json({ error: 'bad device id' }, { status: 400 });
+      const nick = String((r && r.nick) || '').replace(/<[^>]*>/g, ' ').replace(/[^\p{L}\p{N} ._'-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 24);
+      if (nick) await this.ctx.storage.put('nick:' + dev, nick); else await this.ctx.storage.delete('nick:' + dev);
+      return Response.json({ ok: true, nick });
+    }
+    if (url.pathname === '/leaderboard') {
+      // everyone who helped, ranked by the words they helped the crew write (counted by the hosts,
+      // never by the devices); friends brought shown beside it. Nicknames only.
+      const rows = [];
+      for (const [k, v] of await this.ctx.storage.list({ prefix: 'w:', limit: 5000 })) {
+        if (v && v.words > 0) rows.push({ dev: k.slice(2), words: v.words, layer_words: v.layer_words || 0 });
+      }
+      rows.sort((a, b) => b.words - a.words || b.layer_words - a.layer_words);
+      const top = rows.slice(0, 20);
+      const nicks = await this.ctx.storage.get(top.map((r) => 'nick:' + r.dev));
+      const refs = await this.ctx.storage.get(top.map((r) => 'refs:' + r.dev));
+      const me = (url.searchParams.get('dev') || '').slice(0, 40);
+      const rank = me ? rows.findIndex((r) => r.dev === me) + 1 : 0;
+      return Response.json({ people: rows.length, top: top.map((r, i) => ({ rank: i + 1, nick: nicks.get('nick:' + r.dev) || foxName(r.dev), words: r.words,
+        friends: refs.get('refs:' + r.dev) || 0, you: r.dev === me })), your_rank: rank || null },
+        { headers: { 'Cache-Control': 'no-store' } });
     }
     if (url.pathname === '/crews') {
       const list = [];

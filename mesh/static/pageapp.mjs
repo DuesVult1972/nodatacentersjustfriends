@@ -85,6 +85,9 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     return kit;
   };
   const askKit = mobile ? (phoneWords ? phoneKit : null) : computerKit;
+  // 11-29: an invite link with ?ref= remembers the friend who shared it (their credit comes when
+  // this device first helps); never this device itself
+  try { const ref = new URLSearchParams(location.search).get('ref'); if (ref && /^[A-Za-z0-9_-]{4,40}$/.test(ref) && !ls.get('ndc_ref') && ref !== ls.get('qm_dev')) ls.set('ndc_ref', ref); } catch (e) {}
   // the kit starts loading when someone clicks into the question box, not when they press send
   window.NDC_PREFETCH = () => {
     try { if (askKit && !c.askKitP && !c.fleet) { c.askKitP = askKit(c.model); c.askKitP.catch(() => { c.askKitP = null; }); } } catch (e) {}

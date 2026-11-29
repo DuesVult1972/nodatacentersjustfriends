@@ -242,6 +242,8 @@ export class Contributor {
     try { prev = localStorage.getItem(this._crewKey()) || ''; } catch (e) {}
     const q = new URLSearchParams({ dev: this.dev, role: this.contributing ? 'device' : 'visitor', mem: String(this.memOffer()), prev });
     if (this.contributing) q.set('tier', this.speedTier());
+    // 11-29: the friend whose invite link brought this device (credited once, when it first helps)
+    if (this.contributing) { try { const ref = localStorage.getItem('ndc_ref'); if (ref) q.set('ref', ref); } catch (e) {} }
     if (this.model !== 'default') q.set('model', this.model);
     try {
       const r = await fetch(`${this.crewUrl}${this.crewUrl.includes('?') ? '&' : '?'}${q}`, { cache: 'no-store' });

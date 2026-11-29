@@ -190,7 +190,7 @@ function same(a, b) {               // constant-time compare
 // 11-27 (Butch: "point domain"): on the main domain the new page answers at the address and
 // for everything it needs; every other path still goes to the old host behind the tunnel, so
 // pages already open on the old site keep working until they reload onto the new one
-const OURS_EXACT = new Set(['/', '/index.html', '/invite', '/invite.html', '/network', '/network.html', '/shader.js', '/healthz', '/diag', '/read',
+const OURS_EXACT = new Set(['/', '/index.html', '/invite', '/invite.html', '/network', '/network.html', '/shader.js', '/healthz', '/diag', '/read', '/profile', '/leaderboard',
                             '/meet', '/crew', '/crews', '/stats', '/models', '/scout/tokenizer.js']);
 const OURS_PREFIX = ['/static/', '/hub/', '/kit/', '/install/'];
 const ours = (path) => OURS_EXACT.has(path) || OURS_PREFIX.some((p) => path.startsWith(p)) || FILES_GET.includes(path) || FILES_POST.includes(path);
@@ -235,6 +235,13 @@ export default {
       return env.DIR.get(env.DIR.idFromName(dirName('default'))).fetch(stamp(new Request('https://dir/diag', { method: req.method, body: req.method === 'POST' ? await req.text() : undefined }), env));
     }
     if (path === '/read' && req.method === 'GET') return readPage(url.searchParams.get('url') || '');
+    if (path === '/profile' && req.method === 'POST' && env.DIR) {
+      return env.DIR.get(env.DIR.idFromName(dirName('default'))).fetch(stamp(new Request('https://dir/profile', { method: 'POST', body: await req.text() }), env));
+    }
+    if (path === '/leaderboard' && req.method === 'GET' && env.DIR) {
+      const q = new URLSearchParams({ dev: (url.searchParams.get('dev') || '').slice(0, 40) });
+      return env.DIR.get(env.DIR.idFromName(dirName('default'))).fetch(stamp(new Request('https://dir/leaderboard?' + q), env));
+    }
     if ((path === '/crew' || path === '/crews' || path === '/stats') && req.method === 'GET' && env.DIR) {
       const model = modelKey(env, url.searchParams.get('model'));
       const q = new URLSearchParams(url.search); q.set('model', model); q.delete('token');
