@@ -288,8 +288,68 @@ export async function hubPhoneKit(model, { base = '', fetchFn = fetch, onProgres
            readRows: (ids) => rowsOf(M.head[0], ids), readEmbedRows: M.tied ? null : (ids) => rowsOf(M.embed[0], ids) };
 }
 
+// 11-29: the 4-bit pass on the graphics chip (~1 ms a word instead of ~400 ms in JS on a computer):
+// scores every word, the page picks the finalists and does the exact pass as before
+const WGSL_Q4 = /* wgsl */`
+struct Dims { rows: u32, words: u32, groups: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> Q: array<u32>;        // 8 four-bit codes per u32, code+8
+@group(0) @binding(1) var<storage, read> S: array<f32>;        // one scale per 64 codes
+@group(0) @binding(2) var<storage, read> x: array<f32>;
+@group(0) @binding(3) var<storage, read_write> out: array<f32>;
+@group(0) @binding(4) var<uniform> d: Dims;
+var<workgroup> part: array<f32, 64>;
+@compute @workgroup_size(64)
+fn matvec_q4(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  let r = wid.x + wid.y * 65535u;
+  if (r >= d.rows) { return; }
+  var s = 0.0;
+  for (var j = lid.x; j < d.words; j += 64u) {
+    let w = Q[r * d.words + j];
+    let e = j * 8u;
+    var t = 0.0;
+    for (var k = 0u; k < 8u; k++) { t += (f32((w >> (4u * k)) & 15u) - 8.0) * x[e + k]; }
+    s += t * S[r * d.groups + (e / 64u)];
+  }
+  part[lid.x] = s;
+  workgroupBarrier();
+  for (var k = 32u; k > 0u; k >>= 1u) { if (lid.x < k) { part[lid.x] += part[lid.x + k]; } workgroupBarrier(); }
+  if (lid.x == 0u) { out[r] = part[0]; }
+}`;
+export async function makeQ4Scorer(device, { q, scale, vocab, H }) {
+  const words = H / 8, groups = H / PHONE.group;
+  device.pushErrorScope('out-of-memory');
+  const qb = device.createBuffer({ size: q.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(qb, 0, q.buffer, q.byteOffset, q.byteLength);
+  const sb = device.createBuffer({ size: scale.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(sb, 0, scale.buffer, scale.byteOffset, scale.byteLength);
+  const xb = device.createBuffer({ size: H * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const ob = device.createBuffer({ size: vocab * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const rb = device.createBuffer({ size: vocab * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const ub = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(ub, 0, new Uint32Array([vocab, words, groups, 0]));
+  await device.queue.onSubmittedWorkDone();
+  if (await device.popErrorScope()) throw new Error('no room on the graphics chip for the 4-bit output layer');
+  const pl = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code: WGSL_Q4 }), entryPoint: 'matvec_q4' } });
+  const bg = device.createBindGroup({ layout: pl.getBindGroupLayout(0), entries: [
+    { binding: 0, resource: { buffer: qb } }, { binding: 1, resource: { buffer: sb } }, { binding: 2, resource: { buffer: xb } },
+    { binding: 3, resource: { buffer: ob } }, { binding: 4, resource: { buffer: ub } }] });
+  let turn = Promise.resolve();
+  const run = async (n) => {
+    device.queue.writeBuffer(xb, 0, n);
+    const enc = device.createCommandEncoder(), p = enc.beginComputePass();
+    p.setPipeline(pl); p.setBindGroup(0, bg); p.dispatchWorkgroups(Math.min(vocab, 65535), Math.ceil(vocab / 65535)); p.end();
+    enc.copyBufferToBuffer(ob, 0, rb, 0, vocab * 4);
+    device.queue.submit([enc.finish()]);
+    await rb.mapAsync(GPUMapMode.READ);
+    const out = new Float32Array(rb.getMappedRange().slice(0));
+    rb.unmap();
+    return out;
+  };
+  return (n) => { const r = turn.then(() => run(n)); turn = r.catch(() => {}); return r; };
+}
+
 // readRows(ids) -> Map(id -> Uint16Array(H)) of exact bf16 rows (the caller adds the decoys)
-export function makePhoneEdges({ head, embedKeep = null, norm, eps, eos, model, readRows, readEmbedRows = null }) {
+export function makePhoneEdges({ head, embedKeep = null, norm, eps, eos, model, readRows, readEmbedRows = null, scorer = null }) {
   const { q, scale, keep, vocab, H, common } = head;
   const G = PHONE.group, groups = H / G;
   const bits = new Uint32Array(H), row = new Float32Array(bits.buffer);
@@ -297,10 +357,17 @@ export function makePhoneEdges({ head, embedKeep = null, norm, eps, eos, model, 
   const fetched = new Map();                  // rare rows already fetched this session
   // 11-29 (live: "Hugging Face: HTTP 429" ended an answer mid-way): a refused lookup is tried
   // again after a pause (twice) before it counts as failed
+  // 11-29 (live: every refused lookup waited ~4.5 s and an answer crawled at 0.1 words/s): after
+  // a lookup stays refused, none are tried for 10 minutes; rare words use the 4-bit score meanwhile
+  let refusedUntil = 0;
   const patient = async (reader, list) => {
+    if (Date.now() < refusedUntil) throw new Error('lookups paused: Hugging Face refused recently');
     for (let k = 0; ; k++) {
       try { return await reader(list); }
-      catch (e) { if (k >= 2) throw e; await new Promise((ok) => setTimeout(ok, 1500 * (k + 1))); }
+      catch (e) {
+        if (k >= 1) { refusedUntil = Date.now() + 10 * 60000; throw e; }
+        await new Promise((ok) => setTimeout(ok, 1000));
+      }
     }
   };
   const withDecoys = async (ids, reader) => {
@@ -330,17 +397,21 @@ export function makePhoneEdges({ head, embedKeep = null, norm, eps, eos, model, 
       const inv = 1 / Math.sqrt(ss / H + eps);
       const n = new Float32Array(H);
       for (let i = 0; i < H; i++) n[i] = h[i] * inv * norm[i];
-      // 4-bit pass: the likely words
+      // 4-bit pass: the likely words (on the graphics chip when there is one)
       const K = PHONE.finalists, topV = new Float64Array(K).fill(-Infinity), topI = new Int32Array(K);
       let floor = -Infinity, fi = 0;
+      const all = scorer ? await scorer(n) : null;
       for (let v = 0; v < vocab; v++) {
         let s = 0;
-        const qb = (v * H) >> 1, sb = v * groups;
-        for (let g = 0; g < groups; g++) {
-          let t = 0;
-          const o = qb + ((g * G) >> 1), ni = g * G;
-          for (let i = 0; i < G / 2; i++) { const byte = q[o + i]; t += ((byte & 15) - 8) * n[ni + 2 * i] + ((byte >> 4) - 8) * n[ni + 2 * i + 1]; }
-          s += t * scale[sb + g];
+        if (all) s = all[v];
+        else {
+          const qb = (v * H) >> 1, sb = v * groups;
+          for (let g = 0; g < groups; g++) {
+            let t = 0;
+            const o = qb + ((g * G) >> 1), ni = g * G;
+            for (let i = 0; i < G / 2; i++) { const byte = q[o + i]; t += ((byte & 15) - 8) * n[ni + 2 * i] + ((byte >> 4) - 8) * n[ni + 2 * i + 1]; }
+            s += t * scale[sb + g];
+          }
         }
         if (s > floor) {
           topV[fi] = s; topI[fi] = v;

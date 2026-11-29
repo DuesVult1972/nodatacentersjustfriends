@@ -12,7 +12,7 @@
 // A small classic script in the page (export_page.py APP) catches those requests first and
 // waits here until the network is up.
 import { Contributor, privateCrewOf, scoutRoute } from './contribute.mjs';
-import { loadEdges, savedPhoneKit, makePhoneEdges, hubEdges } from './pagehost.mjs';
+import { loadEdges, savedPhoneKit, makePhoneEdges, hubEdges, makeQ4Scorer } from './pagehost.mjs';
 import { makeTokenizer, chatPrompt, promptFor, REPLY_PREFIX } from './scout_tok.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -63,7 +63,10 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const model = await fetch('/host/model').then(need);
     const tok = makeTokenizer(await fetch('/host/tokenizer.json').then(need));
     const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => say(`getting ready to keep your words on this device: ${Math.round(100 * g / t)}% (once)`) });
-    return { tok, chatPrompt: promptFor(model), edges: makePhoneEdges(kit) };
+    // 11-29: the 4-bit pass on the graphics chip when there is one (~15 ms a word vs ~230 ms in JS)
+    let scorer = null;
+    try { const dev = await gpuDevice(); if (dev) scorer = await makeQ4Scorer(dev, kit.head); } catch (e) { scorer = null; }
+    return { tok, chatPrompt: promptFor(model), edges: makePhoneEdges({ ...kit, scorer }) };
   };
   // 11-29 (Butch: a first question waited ~1.75 min while a computer downloaded the full 1.2 GB
   // first/last step): a computer whose full copy isn't saved yet asks with the compact kit from

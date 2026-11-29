@@ -22,6 +22,8 @@ refusing.stats.maxErr = 1e9;                  // every finalist counts as worth 
 const hr = new Float32Array(kit.head.H); for (let i = 0; i < hr.length; i++) hr[i] = Math.sin(i * 1.7) * 3;
 const w = await refusing.next(hr).then((x) => x, (e) => 'threw: ' + e.message);
 check(Number.isInteger(w) && refusing.stats.approx > 0, `refused lookups don't end the answer (picked ${w}, ${refusing.stats.approx} words scored with the 4-bit copy)`);
+const t1 = Date.now(); await refusing.next(hr);
+check(Date.now() - t1 < 1500, `after a refusal, lookups pause: the next word doesn't wait (${Date.now() - t1} ms)`);
 // a broken piece is refused
 const bad = (u) => String(u).includes('scale.00') ? Promise.resolve(new Response(new Uint8Array(10))) : local(u);
 const err = await sitePhoneKit(MODEL, { fetchFn: bad }).then(() => null, (e) => e.message);
