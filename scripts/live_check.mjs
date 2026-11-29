@@ -88,7 +88,8 @@ if (WHAT === 'resume' || WHAT === 'all2') {
     const out = await ev(`(async () => { const t0 = performance.now(); let r = {};
       for (let i = 0; i < 1600; i++) { await new Promise((ok) => setTimeout(ok, 1000)); r = await (await fetch('/jobs/' + ${JSON.stringify(id)}, { cache: 'no-store' })).json(); if (['ready', 'failed'].includes(r.status)) break; }
       return { status: r.status, text: (r.text || '').slice(0, 160), words: (r.text || '').split(/\s+/).filter(Boolean).length, error: r.error, s: Math.round((performance.now() - t0) / 1000) }; })()`);
-    return { before, ...out };
+    const failed = await ev(`(window.NDC_LOG || []).filter((e) => e.event === 'deep_part_failed')`);
+    return { before, ...out, text: (out.text || '').slice(0, 160), failed };
   });
   console.log('   resume:', JSON.stringify(r));
   check(r.status === 'ready' && r.words > 100 && r.before.length >= 1, `a Deep Brief interrupted by a reload finishes (${r.before.length} parts kept across the reload, ${r.words} words, ${r.s}s after)`);
@@ -98,7 +99,7 @@ if (WHAT === 'phone') {
   const r = await browser((ev) => ev(job({ mode: 'light', messages: [{ role: 'user', content: 'Give me three quick tips for better sleep.' }], max_tokens: 120 }, 600)), { phone: true });
   const n = words(r.text);
   console.log('   phone:', JSON.stringify({ ...r, text: (r.text || '').slice(0, 160) }));
-  check(r.status === 'ready' && n >= 15, `a phone's quick question is answered by the crew (${n} words, first in ${r.first_s}s, done in ${r.total_s}s, ${(n / Math.max(0.1, r.total_s - r.first_s)).toFixed(1)} words/s, model ${r.model})`);
+  check(r.status === 'ready' && n >= 15, `a phone's quick question is answered (${/on this device/.test(r.model || '') ? 'by Scout on the phone' : 'by the crew'}: ${n} words, first in ${r.first_s}s, done in ${r.total_s}s, model ${r.model})`);
 }
 if (WHAT === 'why-scout') {
   const r = await browser((ev) => ev(`(async () => {
