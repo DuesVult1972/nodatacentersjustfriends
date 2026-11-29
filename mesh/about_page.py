@@ -58,6 +58,8 @@ BODY = r"""
         If that matters to you, use a VPN.</li>
       <li><b>The meeting point</b> (one Cloudflare service) sees who is connected and how much memory each
         device offers. Never your words.</li>
+      <li><b>Links you paste</b> are read by the site so the crew can use the page: the site sees which page you
+        linked (not your question).</li>
     </ul>
   </section>
 

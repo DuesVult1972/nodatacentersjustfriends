@@ -9,6 +9,7 @@ globalThis.location = new URL('https://example.test/');
 Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 0 }, configurable: true });
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (u) => { const p = new URL(String(u), location.href).pathname;
+  if (p === '/read') return new Response(JSON.stringify({ url: 'https://example.com/', title: 'Example Domain', text: 'This domain is for use in examples.' }));
   if (p === '/crews') return new Response(JSON.stringify(globalThis.CREWS || { crews: [{ crew: 'net', devices: 2, visitors: 1, mem_mb: 1, need_mb: 1, host: { ready: true, inFlight: 0 } }] }));
   return new Response('{}', { status: 404 }); };
 window.__ndcFetch = globalThis.fetch;
@@ -89,6 +90,12 @@ globalThis.CREWS = undefined; await api.refreshCrews();
   check(whileLoading === 0 && pre >= 1, `the kit starts when the crew is ready, not during the layer download (${whileLoading} -> ${pre})`);
   fakeC.contributing = false; window.NDC_PREFETCH = real; globalThis.CREWS = undefined; await api.refreshCrews();
 }
+// 11-29 (Butch): a link in the question is read and its text goes along with the question
+calls.length = 0;
+j = await post('/jobs', { mode: 'heavy', messages: [{ role: 'user', content: 'Summarize https://example.com please' }] });
+r = await until(j.id);
+check(r.status === 'ready' && calls.some((q) => q.includes('[Page: Example Domain (https://example.com)]') && q.includes('This domain is for use in examples.') && q.includes('My message:\nSummarize https://example.com please')),
+  'a linked page is read and its text goes to the crew with the question');
 // Contribute: the device's status messages reach the app (11-27: a self-calling wrapper overflowed)
 const heard = [];
 window.NDC_PAGEHOST.startWorkerPage({ say: (t) => heard.push(t) });

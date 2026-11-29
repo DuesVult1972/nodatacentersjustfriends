@@ -97,6 +97,40 @@ async function passThrough(req, env, url) {
   return new Response(res.body, { status: res.status, headers: res.headers });
 }
 
+// 11-29 (Butch): read a web page someone pasted into their question: the page's readable text
+// (no scripts, styles, menus), so the crew can use it. Public http(s) pages only, ~3 MB, 10 s.
+// The site sees which page was asked for, never the question.
+async function readPage(target) {
+  let u;
+  try { u = new URL(target); } catch (e) { return Response.json({ error: 'not a web address' }, { status: 400 }); }
+  const host = u.hostname.toLowerCase();
+  if (!/^https?:$/.test(u.protocol) || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')
+      || /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[)/.test(host))
+    return Response.json({ error: 'only public web pages' }, { status: 400 });
+  let res;
+  try {
+    res = await fetch(u.href, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NoDataCentersJustFriends page reader)', Accept: 'text/html,text/plain;q=0.9,*/*;q=0.5' },
+                                redirect: 'follow', signal: AbortSignal.timeout(10000) });
+  } catch (e) { return Response.json({ error: 'could not reach that page' }, { status: 502 }); }
+  if (!res.ok) return Response.json({ error: `that page answered ${res.status}` }, { status: 502 });
+  const type = res.headers.get('Content-Type') || '';
+  if (+(res.headers.get('Content-Length') || 0) > 3e6) return Response.json({ error: 'that page is too big' }, { status: 413 });
+  let title = '', text = '', skip = 0;
+  if (/text\/plain/.test(type)) text = (await res.text()).slice(0, 60000);
+  else if (/html/.test(type)) {
+    const parts = [];
+    const rw = new HTMLRewriter()
+      .on('script, style, noscript, nav, footer, header, svg, form, iframe', { element(el) { skip++; el.onEndTag(() => { skip--; }); } })
+      .on('title', { text(t) { if (title.length < 200) title += t.text; } })
+      .on('p, li, h1, h2, h3, h4, td, th, pre, blockquote, article, section, div', { element() { parts.push('\n'); } })
+      .on('body', { text(t) { if (!skip && parts.length < 40000) parts.push(t.text); } });
+    await rw.transform(res).text();
+    text = parts.join('').replace(/[ \t\r\f\v]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim().slice(0, 60000);
+  } else return Response.json({ error: 'that link is not a web page' }, { status: 415 });
+  return Response.json({ url: res.url || u.href, title: title.trim().replace(/\s+/g, ' '), text, chars: text.length },
+                       { headers: { 'Cache-Control': 'no-store' } });
+}
+
 const SCOUT_MODEL = 'Qwen3-1.7B';
 async function scoutFile(req, url, env) {
   if (req.method !== 'GET' || !env.ASSETS) return null;
@@ -156,7 +190,7 @@ function same(a, b) {               // constant-time compare
 // 11-27 (Butch: "point domain"): on the main domain the new page answers at the address and
 // for everything it needs; every other path still goes to the old host behind the tunnel, so
 // pages already open on the old site keep working until they reload onto the new one
-const OURS_EXACT = new Set(['/', '/index.html', '/invite', '/invite.html', '/network', '/network.html', '/shader.js', '/healthz', '/diag',
+const OURS_EXACT = new Set(['/', '/index.html', '/invite', '/invite.html', '/network', '/network.html', '/shader.js', '/healthz', '/diag', '/read',
                             '/meet', '/crew', '/crews', '/stats', '/models', '/scout/tokenizer.js']);
 const OURS_PREFIX = ['/static/', '/hub/', '/kit/', '/install/'];
 const ours = (path) => OURS_EXACT.has(path) || OURS_PREFIX.some((p) => path.startsWith(p)) || FILES_GET.includes(path) || FILES_POST.includes(path);
@@ -200,6 +234,7 @@ export default {
     if (path === '/diag' && env.DIR) {                 // 11-27: pages report what they're doing
       return env.DIR.get(env.DIR.idFromName(dirName('default'))).fetch(stamp(new Request('https://dir/diag', { method: req.method, body: req.method === 'POST' ? await req.text() : undefined }), env));
     }
+    if (path === '/read' && req.method === 'GET') return readPage(url.searchParams.get('url') || '');
     if ((path === '/crew' || path === '/crews' || path === '/stats') && req.method === 'GET' && env.DIR) {
       const model = modelKey(env, url.searchParams.get('model'));
       const q = new URLSearchParams(url.search); q.set('model', model); q.delete('token');

@@ -261,9 +261,33 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     j.deep = { messages, parts };
   }
 
+  // 11-29 (Butch): links in a question are read first (the site fetches the page's readable text)
+  // and their text goes along with the question. The crew remembers ~2,000 words, so each page
+  // gets a share of ~4,000 characters (Scout on a device: ~1,500).
+  const URLS = /https?:\/\/[^\s<>"')\]]+/g;
+  async function withPages(j, messages, chars) {
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== 'user') return messages;
+    const urls = [...new Set(String(last.content).match(URLS) || [])].slice(0, 3);
+    if (!urls.length) return messages;
+    j.progress = urls.length > 1 ? `Reading the ${urls.length} pages you linked…` : 'Reading the page you linked…';
+    const each = Math.floor(chars / urls.length);
+    const pages = await Promise.all(urls.map(async (u) => {
+      try {
+        const r = await (await fetch('/read?url=' + encodeURIComponent(u), { cache: 'no-store' })).json();
+        if (r.error) return `[${u}: couldn't read it (${r.error})]`;
+        return `[Page: ${r.title || u} (${u})]\n${String(r.text || '').slice(0, each)}`;
+      } catch (e) { return `[${u}: couldn't read it]`; }
+    }));
+    j.progress = '';
+    const note = `Text of the page${urls.length > 1 ? 's' : ''} I linked:\n\n${pages.join('\n\n')}\n\nMy message:\n`;
+    return messages.slice(0, -1).concat([{ ...last, content: note + last.content }]);
+  }
+
   async function runJob(j, body) {
-    const messages = (body.messages || []).slice(-24);
+    let messages = (body.messages || []).slice(-24);
     try {
+      messages = await withPages(j, messages, body.mode === 'light' ? 1500 : 4000);
       if (body.mode === 'light') await runLight(j, messages, Math.min(+body.max_tokens || 900, 900));
       else if (body.split) await deepBrief(j, messages, body.change || '');
       else { j.model = crewModel(); await crewAsk(j, messages, Math.min(+body.max_tokens || 600, 1200), (all) => { j.status = 'processing'; j.text = all; }); }
