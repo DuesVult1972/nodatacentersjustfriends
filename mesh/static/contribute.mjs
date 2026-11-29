@@ -206,6 +206,15 @@ export class Contributor {
   // speed pool (11-27, Butch: "slow devices get pooled with slow devices, fast with fast"): from
   // this device's last test (time per layer), else its graphics chip and memory. A contributor's
   // questions go to its own crew, so fast contributors get fast crews.
+  // 11-29 (Butch: "fast contributors get faster crews"): who goes first in this host's line.
+  // 2 = a fast device carrying work for this crew, 1 = any other device helping, 0 = asking only
+  _priority(from) {
+    const d = this.fleet && this.fleet.devices.get(from);
+    if (!d) return 0;
+    const m = d.measured || {};
+    return m.kind === 'desktop' && m.ms_per_layer > 0 && m.ms_per_layer <= FAST_MS_PER_LAYER ? 2 : 1;
+  }
+
   speedTier() {
     const f = this.facts || {};
     if (!f.webgpu) return 'slow';
@@ -497,7 +506,7 @@ export class Contributor {
         const helps = !!(this.fleet && this.fleet.devices.has(from));
         const ss = { id: m.session, at: Date.now(), co: null, crew: null, done: () => {} };
         try {
-          await this.queue.run(from, helps ? 1 : 0, () => new Promise((done) => {
+          await this.queue.run(from, this._priority(from), () => new Promise((done) => {
             const fleet = this.fleet;
             if (!fleet) { done(); return send({ op: 'error', id: m.id, error: 'this page stopped hosting' }); }
             fleet.inFlight += 1;
@@ -525,7 +534,7 @@ export class Contributor {
         if (!this.fleet || !this.kit) throw new Error(this.role === 'host' ? 'the host is still starting' : 'this page stopped hosting');
         // contributors (their device carries work for this crew) go first in line
         const helps = !!(this.fleet && this.fleet.devices.has(from));
-        const text = await this.queue.run(from, helps ? 1 : 0, () => this._answer(m.messages, Math.min(+m.max_tokens || 400, 1200), {
+        const text = await this.queue.run(from, this._priority(from), () => this._answer(m.messages, Math.min(+m.max_tokens || 400, 1200), {
           onText: (w) => send({ op: 'text', id: m.id, w }),
           onRestart: () => send({ op: 'restart', id: m.id }),
         }), (pos) => send({ op: 'queued', id: m.id, position: pos }));

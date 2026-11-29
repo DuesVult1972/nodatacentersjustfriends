@@ -269,6 +269,10 @@ export class Directory {
     const load = (c) => (c.host ? c.host.inFlight : 0) + c.devices.filter((d) => d.role === 'visitor').length;
     const ready = crews.filter((c) => c.host && c.host.ready).sort((a, b) => load(a) - load(b));
     if (here && here.host && here.host.ready && (!ready.length || load(here) <= load(ready[0]) + 2)) return { crew: here.crew, model, why: 'already here' };
+    // 11-29 (Butch: "fast contributors get faster crews"): someone only asking goes to a ready crew
+    // that isn't a fast one when there is one; fast crews stay for the fast devices carrying them
+    const notFast = ready.filter((c) => this.tierOfCrew(c) !== 'fast');
+    if (notFast.length) return { crew: notFast[0].crew, model, why: 'least busy ready crew (fast crews kept for fast contributors)' };
     if (ready.length) return { crew: ready[0].crew, model, why: 'least busy ready crew' };
     if (crews.length) return { crew: crews.sort((a, b) => this.memOf(b) - this.memOf(a))[0].crew, model, why: 'no crew ready yet: the closest' };
     return { crew: crewSlug(model), model, why: 'first crew' };

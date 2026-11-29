@@ -54,6 +54,12 @@ check(ip.crew === 'net', `a device alone in an empty crew pools with everyone ($
 // and a device that is really part of its crew stays
 const mc = await get(d, { dev: 'macbook1', role: 'device', mem: 700, prev: 'net' });
 check(mc.crew === 'net' && /already/.test(mc.why), 'a device in a real crew stays there');
+// 7. (11-29, Butch: fast contributors get faster crews) someone only asking goes to the slower ready crew
+d = makeDir();
+await report(d, 'net', [{ dev: 'fastpc01', role: 'device', mem: 700, tier: 'fast' }, { dev: 'fastpc02', role: 'device', mem: 700, tier: 'fast' }], true);
+await report(d, 'net-2', [{ dev: 'oldmac01', role: 'device', mem: 700, tier: 'slow' }, { dev: 'oldmac02', role: 'device', mem: 700, tier: 'slow' }], true);
+const vis = await get(d, { dev: 'visitor1', role: 'visitor' });
+check(vis.crew === 'net-2', `an asker goes to the slower crew; the fast one stays for fast contributors (${vis.crew}: ${vis.why})`);
 // 6. (11-28 live) Cloudflare puts the directory to sleep between requests: it wakes up knowing the crews
 d = makeDir();
 await report(d, 'net', [{ dev: 'macbook1', role: 'device', mem: 700 }, { dev: 'pcdesk1', role: 'device', mem: 700 }], true);

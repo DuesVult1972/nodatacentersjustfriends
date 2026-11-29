@@ -24,5 +24,9 @@ check(!a.wiped, 'the words already on screen are not wiped');
 check(a.sent[1].endsWith('\n<<reply starts>>The capital of France'), 'the retry hands the crew the words written so far as the start of its reply');
 const b = await run('Plan it\n<<reply starts>>Here is the plan:\n1.');
 check(b.sent[1].endsWith('<<reply starts>>Here is the plan:\n1.The capital of France'), 'a reply that started pre-written keeps that start');
+// 11-29 (Butch: fast contributors get faster crews): line order at a host
+const fl = { fleet: { devices: new Map([['rtx', { measured: { kind: 'desktop', ms_per_layer: 3.4 } }], ['oldlaptop', { measured: { kind: 'desktop', ms_per_layer: 9 } }], ['phone', { measured: { kind: 'ios', ms_per_layer: 5 } }]]) } };
+const pr = (who) => Contributor.prototype._priority.call(fl, who);
+check(pr('rtx') === 2 && pr('oldlaptop') === 1 && pr('phone') === 1 && pr('stranger') === 0, `a fast contributor goes first, then other helpers, then askers (${pr('rtx')}, ${pr('oldlaptop')}, ${pr('phone')}, ${pr('stranger')})`);
 console.log(fails ? `${fails} FAILED` : 'ANSWERS CARRY ON: ALL PASS');
 process.exit(fails ? 1 : 0);
