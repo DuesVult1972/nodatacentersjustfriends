@@ -1,6 +1,6 @@
 NO DATA CENTERS, JUST FRIENDS - MASTER CHECKLIST (strict)
 Status as of Nov 29, 2026. Rule (Butch 11-28): an item is DONE only if it is 100% built, tested and working on the live site today. Anything partial is NOT DONE, with what's missing.
-Score: 46 done, 41 not done (of 87).
+Score: 47 done, 40 not done (of 87).
 
 Audit and bloat plan: docs/AUDIT_2026-11-27.md
 
@@ -120,7 +120,7 @@ Audit and bloat plan: docs/AUDIT_2026-11-27.md
   [NOT DONE] Working public demo (invite-only test)
   [NOT DONE] Reproducible benchmarks (scripts/bench_concurrency.py) -- NOW: the benchmark script targets the retired Python host
   [DONE]     Architecture and protocols documented (ARCHITECTURE.md)
-  [NOT DONE] Modular codebase: one host design live (the page host); the retired Python host is still in the repo as the test file server (bloat plan in AUDIT_2026-11-27.md)
+  [DONE]     Modular codebase: one host design (the page host); the retired Python host removed 11-29 (17k lines, tag old-python-host-2026-11-29)
   [NOT DONE] License (owner's decision)
   [DONE]     Transparent limitations (this file)
   [DONE]     Public roadmap (this file)
