@@ -394,8 +394,9 @@ export class PageFleet {
     const M = this.model;
     const hostStart = ranges.length ? ranges[ranges.length - 1][1] : 0;
     const no = ++this.planNo;
-    const stages = [];
-    for (const [i, name] of names.entries()) {
+    // 11-28 (live: the Mac sat idle until the PC finished loading): every device loads its
+    // layers at the same time; the chain is assembled in order once all are in
+    const stages = await Promise.all(names.map(async (name, i) => {
       const d = this.devices.get(name);
       if (!d || !d.alive) throw new Error(`${name} left while planning`);
       const [a, b] = ranges[i];
@@ -404,8 +405,8 @@ export class PageFleet {
         d.loaded = [a, b];
         this.log({ event: 'worker_hello', name, layers: [a, b], source: hello && hello.source });
       }
-      stages.push(d.stage);
-    }
+      return d.stage;
+    }));
     if (hostStart < M.layers) {
       if (!this.makeLocal) throw new Error('the host has no engine for its own layers');
       if (!this.local || this.local.range[0] !== hostStart) {
