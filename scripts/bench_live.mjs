@@ -9,6 +9,10 @@ const SITE = process.argv[2] || 'https://nodatacentersjustfriends.com';
 const NS = (process.argv[3] || '1,2,4').split(',').map(Number);
 const TOKEN = readFileSync(homedir() + '/.nodatacentersjustfriends/online/invite_token', 'utf8').trim().slice(0, 100);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// stale test profiles from runs that were stopped early (11-29: 4 GB piled up in the temp folder)
+try { const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  for (const n of fs.readdirSync(os.tmpdir())) if (/^(live|bench|scout|memtest|slice|edges|q4gpu|offline|pb-chrome|ui-chrome|shot)-/.test(n)) {
+    const f = path.join(os.tmpdir(), n); try { if (Date.now() - fs.statSync(f).mtimeMs > 3600e3) fs.rmSync(f, { recursive: true, force: true }); } catch (e) {} } } catch (e) {}
 const DBG = 9750 + Math.floor(Math.random() * 40), dir = mkdtempSync(tmpdir() + '/bench-');
 const ch = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', `--remote-debugging-port=${DBG}`, `--user-data-dir=${dir}`, '--no-first-run', '--enable-unsafe-webgpu', `${SITE}/?token=${encodeURIComponent(TOKEN)}`], { stdio: 'ignore' });
 const Qs = ['Explain how a rainbow forms.', 'Why do cats purr?', 'How does a refrigerator keep food cold?', 'What causes the seasons on Earth?'];

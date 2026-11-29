@@ -10,6 +10,10 @@ const WHAT = process.argv[3] || 'all';
 const TOKEN = readFileSync(homedir() + '/.nodatacentersjustfriends/online/invite_token', 'utf8').trim().slice(0, 100);
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// stale test profiles from runs that were stopped early (11-29: 4 GB piled up in the temp folder)
+try { const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  for (const n of fs.readdirSync(os.tmpdir())) if (/^(live|bench|scout|memtest|slice|edges|q4gpu|offline|pb-chrome|ui-chrome|shot)-/.test(n)) {
+    const f = path.join(os.tmpdir(), n); try { if (Date.now() - fs.statSync(f).mtimeMs > 3600e3) fs.rmSync(f, { recursive: true, force: true }); } catch (e) {} } } catch (e) {}
 let fails = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) fails++; };
 
