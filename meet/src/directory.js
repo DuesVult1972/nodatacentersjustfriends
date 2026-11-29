@@ -228,9 +228,11 @@ export class Directory {
     if (!crews.length) return this.send(dev, mem, { crew: prev && CREW_ID.test(prev) && ours(prev) ? prev : slug }, model, now, 'first crew', tier);
     // a device that carries no layers (a phone: seeds files, checks math) helps the crew that
     // answers, the biggest one; it never starts a crew of its own (11-27: phones did)
-    if (mem <= 0) {
+    // 11-29 (live: an iPhone offering 512 MB started its own "slow" crew, net-7, alone forever): a
+    // device that can't hold an eighth of the model is a helper too, never a crew of its own
+    if (mem <= 0 || mem < need / 8) {
       const best = crews.slice().sort((a, b) => (b.host && b.host.ready ? 1 : 0) - (a.host && a.host.ready ? 1 : 0) || this.memOf(b) - this.memOf(a))[0];
-      return this.send(dev, 0, best, model, now, 'helps a crew (passing files, checking math)', tier);
+      return this.send(dev, mem > 0 ? mem : 0, best, model, now, 'helps a crew (passing files, checking math)', tier);
     }
     // 11-27 (live: two half crews, neither able to load): while no crew answers yet, every device
     // joins the biggest crew, whatever the memory figures say (they are rough: a device's tested

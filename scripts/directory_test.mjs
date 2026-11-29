@@ -54,6 +54,11 @@ check(ip.crew === 'net', `a device alone in an empty crew pools with everyone ($
 // and a device that is really part of its crew stays
 const mc = await get(d, { dev: 'macbook1', role: 'device', mem: 700, prev: 'net' });
 check(mc.crew === 'net' && /already/.test(mc.why), 'a device in a real crew stays there');
+// 8. (11-29 live) a phone offering a little memory joins the answering crew, never a crew of its own
+d = makeDir();
+await report(d, 'net', [{ dev: 'fastpc01', role: 'device', mem: 900, tier: 'fast' }, { dev: 'fastpc02', role: 'device', mem: 900, tier: 'fast' }], true);
+const iph = await get(d, { dev: 'iphone77', role: 'device', mem: 64, tier: 'slow' });
+check(iph.crew === 'net', `a phone with little memory helps the running crew (${iph.crew}: ${iph.why})`);
 // 7. (11-29, Butch: fast contributors get faster crews) someone only asking goes to the slower ready crew
 d = makeDir();
 await report(d, 'net', [{ dev: 'fastpc01', role: 'device', mem: 700, tier: 'fast' }, { dev: 'fastpc02', role: 'device', mem: 700, tier: 'fast' }], true);
