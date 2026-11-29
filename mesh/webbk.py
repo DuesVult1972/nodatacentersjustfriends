@@ -2546,7 +2546,14 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
       }
       if (ok % 256 === 0) say(`memory test: ${ok} of ${cap} MB ok`, 'muted');   // the app's ring fills
       if (ok % CHECK_MB === 0 || ok + SPIKE_STEP_MB > cap) {
-        const [perGb, good] = await sweep();
+        let [perGb, good] = await sweep();
+        // 11-29 (live: the PC stopped at 4 GB of 18 on one slow reading): a slowdown must still be
+        // there on a second reading, after a moment, before it counts
+        if (good && bestPerGb < Infinity && perGb > 3 * bestPerGb && perGb > 2) {
+          await sleepMs(1500);
+          const again = await sweep();
+          if (again[1] && again[0] < perGb) { perGb = again[0]; good = again[1]; }
+        }
         if (good && perGb < Infinity) { lastPerGb = perGb; if (ok >= CHECK_MB * 2 || ok + SPIKE_STEP_MB > cap) bestPerGb = Math.min(bestPerGb, perGb); }
         if (lost) throw new Error('graphics chip connection lost: ' + lost);
         const slow = bestPerGb < Infinity && perGb > 3 * bestPerGb && perGb > 2;
