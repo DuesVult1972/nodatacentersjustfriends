@@ -990,7 +990,11 @@ const BUILD = {
       p.exp();
       const live = m.status === 'queued' || m.status === 'processing';
       setPose(p, m.status === 'failed' ? 'surprised' : live && !m.content ? 'thinking' : 'happy');
-      p.who.textContent = 'Scout' + (m.model ? ' · ' + m.model : '');
+      // 11-29 (Butch, iPhone: "says Scout thinking... using the 30B model"): phones' quick questions
+      // are answered by the crew; say so, and say when it's waiting for the crew to get ready
+      const byCrew = !!m.model && !/1\.7B|on this device/.test(m.model);
+      p.who.textContent = (byCrew ? 'The crew' : 'Scout') + (m.model ? ' · ' + m.model : '');
+      p.think.firstChild.textContent = m.progress ? m.progress + ' ' : byCrew ? 'The crew is answering ' : 'Scout’s thinking ';
       show(p.think, live && !m.content);
       renderBody(p.body, m.content, live);
       show(p.body, !!m.content);

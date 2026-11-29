@@ -114,6 +114,18 @@ check(r.status === 'ready' && calls.some((q) => q.includes('[Page: Example Domai
   check(p1.status === 'ready' && p1.text.startsWith('The capital') && calls.some((q) => q.includes('restart at the end\n<<reply starts>>The capital')),
     `a crew answer picks up from its saved words (${JSON.stringify(p1.text)})`);
 }
+// 11-29 (Butch, iPhone): a question asked while the crew is getting ready waits for it instead of failing
+{
+  globalThis.CREWS = { crews: [{ crew: 'net', devices: 2, visitors: 0, mem_mb: 1, need_mb: 1, host: { ready: false, inFlight: 0, phase: 'loading layers' }, gear: [] }] };
+  await api.refreshCrews();
+  const w = await post('/jobs', { mode: 'heavy', messages: [{ role: 'user', content: 'hi' }] });
+  await new Promise((r) => setTimeout(r, 400));
+  const mid = await get('/jobs/' + w.id);
+  globalThis.CREWS.crews[0].host.ready = true; await api.refreshCrews();
+  let fin = {}; for (let i = 0; i < 80; i++) { fin = await get('/jobs/' + w.id); if (['ready', 'failed'].includes(fin.status)) break; await new Promise((r) => setTimeout(r, 100)); }
+  check(/Waiting for the crew/.test(mid.progress || '') && fin.status === 'ready' && fin.text === 'Hello there.', `a question waits for the crew to be ready, then goes (${mid.progress ? 'waited' : 'did not wait'}, ${fin.status})`);
+  globalThis.CREWS = undefined; await api.refreshCrews();
+}
 // Contribute: the device's status messages reach the app (11-27: a self-calling wrapper overflowed)
 const heard = [];
 window.NDC_PAGEHOST.startWorkerPage({ say: (t) => heard.push(t) });

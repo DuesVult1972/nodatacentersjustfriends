@@ -68,6 +68,31 @@ if (WHAT === 'all' || WHAT === 'crew') {
     check(r.status === 'ready' && n >= 8 && /scatter|light|wavelength/i.test(r.text || ''), `the crew answers with real words (${n} words, first in ${r.first_s}s, done in ${r.total_s}s, ${(n / Math.max(0.1, r.total_s - r.first_s)).toFixed(1)} words/s)`);
   }
 }
+if (WHAT === 'link' || WHAT === 'all2') {
+  // a pasted link: the site reads the page, the crew answers from it (11-29)
+  const r = await browser((ev) => ev(job({ mode: 'heavy', messages: [{ role: 'user', content: 'In two sentences, what does this page say? https://example.com' }], max_tokens: 90 }, 600)));
+  console.log('   link:', JSON.stringify({ ...r, text: (r.text || '').slice(0, 200) }));
+  check(r.status === 'ready' && /documentation|example/i.test(r.text || ''), `the crew answers from a pasted page (${words(r.text)} words)`);
+}
+if (WHAT === 'resume' || WHAT === 'all2') {
+  // a Deep Brief interrupted by a reload picks up where it left off (11-29)
+  const r = await browser(async (ev) => {
+    const id = await ev(`(async () => (await (await fetch('/jobs', { method: 'POST', body: JSON.stringify({ mode: 'heavy', split: true, messages: [{ role: 'user', content: 'Plan a relaxing weekend in Chicago.' }] }) })).json()).id)()`);
+    for (let i = 0; i < 240; i++) {                // wait until at least one research part is done
+      await sleep(5000);
+      const saved = await ev(`(() => { try { const j = JSON.parse(localStorage.getItem('ndc_jobs') || '[]').find((x) => x.id === ${JSON.stringify(id)}); return j && j.ckpt && j.ckpt.parts ? j.ckpt.parts.length : 0; } catch (e) { return 0; } })()`);
+      if (saved >= 1) break;
+    }
+    const before = await ev(`(() => { const j = JSON.parse(localStorage.getItem('ndc_jobs') || '[]').find((x) => x.id === ${JSON.stringify(id)}); return j && j.ckpt ? j.ckpt.parts.map((p) => p.title) : []; })()`);
+    await ev('location.reload(); true'); await sleep(8000);
+    const out = await ev(`(async () => { const t0 = performance.now(); let r = {};
+      for (let i = 0; i < 1600; i++) { await new Promise((ok) => setTimeout(ok, 1000)); r = await (await fetch('/jobs/' + ${JSON.stringify(id)}, { cache: 'no-store' })).json(); if (['ready', 'failed'].includes(r.status)) break; }
+      return { status: r.status, text: (r.text || '').slice(0, 160), words: (r.text || '').split(/\s+/).filter(Boolean).length, error: r.error, s: Math.round((performance.now() - t0) / 1000) }; })()`);
+    return { before, ...out };
+  });
+  console.log('   resume:', JSON.stringify(r));
+  check(r.status === 'ready' && r.words > 100 && r.before.length >= 1, `a Deep Brief interrupted by a reload finishes (${r.before.length} parts kept across the reload, ${r.words} words, ${r.s}s after)`);
+}
 if (WHAT === 'phone') {
   // a phone's quick question: phones don't run Scout, the crew answers it (11-29: is that fast enough?)
   const r = await browser((ev) => ev(job({ mode: 'light', messages: [{ role: 'user', content: 'Give me three quick tips for better sleep.' }], max_tokens: 120 }, 600)), { phone: true });

@@ -190,6 +190,21 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   const newJob = (mode) => { const j = { id: `p${Date.now().toString(36)}${(seq++).toString(36)}`, t0: Date.now(), mode, status: 'queued', text: '', model: '', error: '', queue_position: 0, progress: '', cancelled: false }; JOBS.set(j.id, j); return j; };
   const crewAsk = async (j, messages, maxTokens, onText) => {
     if (j.cancelled) throw new Error('cancelled');
+    // 11-29 (Butch, iPhone: a question "failed since the crew isn't ready yet"): wait for the crew
+    // (up to 15 minutes) instead of failing, and say so
+    const crewReady = () => {           // not known yet (the list hasn't loaded): don't wait on it
+      const list = crewsSeen.crews || []; if (!list.length) return true;
+      const m = list.find((x) => x.crew === c.crew) || list[0]; return !!(m && m.host && m.host.ready);
+    };
+    if (!crewReady()) {
+      const was = j.progress;
+      for (let i = 0; i < 180 && !crewReady() && !j.cancelled; i++) {
+        j.progress = 'Waiting for the crew to finish getting ready (your question goes out the moment it is)';
+        await new Promise((ok) => setTimeout(ok, 5000));
+        if (i % 3 === 2) await pollCrews();
+      }
+      j.progress = was;
+    }
     const out = await c.chat(messages, { maxTokens, onText: (w, all) => { if (!j.cancelled && onText) onText(all); },
                               onRestart: () => { if (onText) onText(''); }, onQueued: (n) => { j.queue_position = n; } });
     // 11-28 (live: a Deep Brief finished with nothing on screen): the finished answer is what
