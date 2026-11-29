@@ -13,7 +13,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let fails = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) fails++; };
 
-async function browser(fn) {
+async function browser(fn, { phone = false } = {}) {
   const DBG = 9700 + Math.floor(Math.random() * 90), dir = mkdtempSync(tmpdir() + '/live-');
   const ch = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${DBG}`, `--user-data-dir=${dir}`, '--no-first-run', '--enable-unsafe-webgpu', `${SITE}/?token=${encodeURIComponent(TOKEN)}`], { stdio: 'ignore' });
   try {
@@ -22,6 +22,14 @@ async function browser(fn) {
     let id = 0; const pend = new Map(); ws.onmessage = (e) => { const m = JSON.parse(e.data); if (pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } };
     const ev = (expr) => new Promise((r) => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method: 'Runtime.evaluate', params: { expression: expr, awaitPromise: true, returnByValue: true } })); })
       .then((m) => m.result.exceptionDetails ? { error: JSON.stringify(m.result.exceptionDetails).slice(0, 300) } : m.result.result.value);
+    if (phone) {
+      const send = (method, params) => new Promise((r) => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+      await send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.7 Mobile/15E148 Safari/604.1', platform: 'iPhone' });
+      await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+      await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+      await send('Page.reload', {});
+      await sleep(3000);
+    }
     for (let i = 0; i < 60 && !(await ev('!!window.NDC_APP || !!window.__ndcFetch')); i++) await sleep(500);
     return await fn(ev);
   } finally { ch.kill('SIGKILL'); setTimeout(() => rmSync(dir, { recursive: true, force: true }), 1500); }
@@ -59,6 +67,13 @@ if (WHAT === 'all' || WHAT === 'crew') {
     console.log('   crew:', JSON.stringify(r).slice(0, 400));
     check(r.status === 'ready' && n >= 8 && /scatter|light|wavelength/i.test(r.text || ''), `the crew answers with real words (${n} words, first in ${r.first_s}s, done in ${r.total_s}s, ${(n / Math.max(0.1, r.total_s - r.first_s)).toFixed(1)} words/s)`);
   }
+}
+if (WHAT === 'phone') {
+  // a phone's quick question: phones don't run Scout, the crew answers it (11-29: is that fast enough?)
+  const r = await browser((ev) => ev(job({ mode: 'light', messages: [{ role: 'user', content: 'Give me three quick tips for better sleep.' }], max_tokens: 120 }, 600)), { phone: true });
+  const n = words(r.text);
+  console.log('   phone:', JSON.stringify({ ...r, text: (r.text || '').slice(0, 160) }));
+  check(r.status === 'ready' && n >= 15, `a phone's quick question is answered by the crew (${n} words, first in ${r.first_s}s, done in ${r.total_s}s, ${(n / Math.max(0.1, r.total_s - r.first_s)).toFixed(1)} words/s, model ${r.model})`);
 }
 if (WHAT === 'why-scout') {
   const r = await browser((ev) => ev(`(async () => {
