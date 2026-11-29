@@ -1,12 +1,12 @@
 NO DATA CENTERS, JUST FRIENDS - MASTER CHECKLIST (strict)
-Status as of Nov 28, 2026. Rule (Butch 11-28): an item is DONE only if it is 100% built, tested and working on the live site today. Anything partial is NOT DONE, with what's missing.
-Score: 41 done, 46 not done (of 87).
+Status as of Nov 29, 2026. Rule (Butch 11-28): an item is DONE only if it is 100% built, tested and working on the live site today. Anything partial is NOT DONE, with what's missing.
+Score: 46 done, 41 not done (of 87).
 
 Audit and bloat plan: docs/AUDIT_2026-11-27.md
 
 1. CORE INFRASTRUCTURE
 ----------------------
-  [NOT DONE] Genuine distributed frontier-class inference: the 30B model runs split across home devices; 235B not yet run -- NOW: the live crew is not answering right now (private askers get no words); 235B never run
+  [NOT DONE] Genuine distributed frontier-class inference: the 30B model runs split across home devices; 235B not yet run -- NOW: the 30B answers live (11-29); 235B never run
   [DONE]     Operation across the public internet (WebRTC between homes, Cloudflare meeting point)
   [DONE]     Cross-platform browser computation (WebGPU, WebGL and CPU paths)
   [DONE]     Heterogeneous hardware (RTX PC and Apple M3/M4 in one crew; phones as helpers)
@@ -45,7 +45,7 @@ Audit and bloat plan: docs/AUDIT_2026-11-27.md
 
 3. PERFORMANCE
 --------------
-  [NOT DONE] Usable speed: ~4 words/s for one person, ~9 in total per crew (30B) -- NOW: crew too slow / not answering live today
+  [NOT DONE] Usable speed: ~4 words/s for one person, ~9 in total per crew (30B) -- NOW: 4-6 words/s live; a computer's first question waited ~1.75 min (compact kit built 11-29, not yet proven live)
   [DONE]     Concurrent answers and batching
   [NOT DONE] Minimize idle computation (hidden tabs work; idle crews don't pick up other work)
   [NOT DONE] Network latency: chain mode and plans weigh round trips; still one hop per device per word
@@ -66,7 +66,7 @@ Audit and bloat plan: docs/AUDIT_2026-11-27.md
   [DONE]     Hardware with no net benefit carries nothing
   [NOT DONE] Prevent contribution spoofing: devices can't credit themselves (only the lease holder's count is accepted); a dishonest host could still inflate counts
   [NOT DONE] No one user monopolizes a crew (one running + one waiting each) -- NOW: a Deep Brief can still hold every slot (audit item 1, your call)
-  [NOT DONE] Frontier access regardless of hardware (visitors can ask) -- NOW: blocked by the live empty-answer bug
+  [DONE]     Frontier access regardless of hardware (visitors can ask) -- live 11-29: a visitor's computer asked and got a correct answer
 
 5. RESILIENCE
 -------------
@@ -83,9 +83,9 @@ Audit and bloat plan: docs/AUDIT_2026-11-27.md
 
 6. INTELLIGENCE
 ---------------
-  [NOT DONE] Original model quality (answers match the reference exactly) -- NOW: exact in tests; the live crew returns no words right now
+  [DONE]     Original model quality (answers match the reference exactly) -- proven live 11-29: correct answers on the live crew; whole-model offline proof (scripts/offline_crew.mjs)
   [NOT DONE] Scout: fast local assistant. OFF since the old host retired: no public 4-bit Qwen3-1.7B in the packing devices read (the community AWQ copies use zero points); routing and on-device Scout code are built -- NOW: works on computers with a graphics chip (live check passed); phones get no Scout yet
-  [NOT DONE] Deep Brief in the page: plan, waves of 4 parts at once, one brief, changes (pageapp_test with a stand-in crew); not yet run on the live crew
+  [DONE]     Deep Brief in the page: plan, waves of 4 parts at once, one brief, changes (pageapp_test with a stand-in crew); not yet run on the live crew -- live 11-29: a 423-word brief from the live crew
   [NOT DONE] New information during a running job
   [NOT DONE] Persistent conversation context (per session)
   [NOT DONE] Web research, files, tools: gone with the old host (browsers can't fetch other sites; needs the meeting point to fetch)
@@ -116,7 +116,7 @@ Audit and bloat plan: docs/AUDIT_2026-11-27.md
 
 9. OPEN SOURCE AND ADOPTION
 ---------------------------
-  [NOT DONE] Clear mission and README -- NOW: README still describes the retired Python host (the new /about page is current)
+  [DONE]     Clear mission and README -- README describes the page host (11-28); the site's /about page for visitors
   [NOT DONE] Working public demo (invite-only test)
   [NOT DONE] Reproducible benchmarks (scripts/bench_concurrency.py) -- NOW: the benchmark script targets the retired Python host
   [DONE]     Architecture and protocols documented (ARCHITECTURE.md)
@@ -124,4 +124,4 @@ Audit and bloat plan: docs/AUDIT_2026-11-27.md
   [NOT DONE] License (owner's decision)
   [DONE]     Transparent limitations (this file)
   [DONE]     Public roadmap (this file)
-  [NOT DONE] Easy onboarding for developers: CONTRIBUTING.md, every test runs on one computer (11-27) -- NOW: CONTRIBUTING still points tests at the retired Python host
+  [DONE]     Easy onboarding for developers: CONTRIBUTING.md, every test runs on one computer (11-27) -- CONTRIBUTING: test file server, run_all_tests.sh, live_check (11-28)
