@@ -140,7 +140,7 @@ if (WHAT === 'deep') {
   const r = await browser((ev) => ev(job({ mode: 'heavy', split: true, messages: [{ role: 'user', content: 'Plan a 2-day trip to Charleston, SC.' }] }, 2400)));
   console.log('   deep brief:', JSON.stringify({ ...r, text: (r.text || '').slice(0, 200) }));
   if (process.env.FULL) console.log('----- FULL BRIEF -----\n' + r.text + '\n----- END -----');
-  check(r.status === 'ready' && /## Recommendation/.test(r.text || ''), `Deep Brief finishes with a brief (${words(r.text)} words, ${r.total_s}s)`);
+  check(r.status === 'ready' && /## The answer/.test(r.text || ''), `Deep Brief finishes with a brief (${words(r.text)} words, ${r.total_s}s)`);
 }
 console.log(fails ? `${fails} FAILED` : 'LIVE CHECK: ALL PASS');
 setTimeout(() => process.exit(fails ? 1 : 0), 2000);

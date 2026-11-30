@@ -520,11 +520,17 @@ export function localStage(engine) {
   return {
     name: 'local', engine,
     async forward(session, pos, X, n) {
-      engine.useSession(session);
-      if (n > 1 && engine.forwardBatch) return engine.forwardBatch(X, n, pos);
-      const out = new Float32Array(n * H);
-      for (let r = 0; r < n; r++) out.set(await engine.forward(X.subarray(r * H, (r + 1) * H), pos + r), r * H);
-      return out;
+      // 11-30: one-word steps of different conversations run together here too (stepJoined)
+      if (n === 1 && engine.stepJoined) return engine.stepJoined(session, pos, X);
+      const run = async () => {
+        engine.useSession(session);
+        if (n > 1 && engine.forwardBatch) return engine.forwardBatch(X, n, pos);
+        const out = new Float32Array(n * H);
+        for (let r = 0; r < n; r++) out.set(await engine.forward(X.subarray(r * H, (r + 1) * H), pos + r), r * H);
+        return out;
+      };
+      // one caller at a time on the engine (a question's opening words while others step)
+      return engine.exclusive ? engine.exclusive(run) : run();
     },
     reset(session) { engine.reset(session); },
   };

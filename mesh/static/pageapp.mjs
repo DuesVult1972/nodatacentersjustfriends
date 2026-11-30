@@ -259,7 +259,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   const NEXT_PROMPT = (req, facts) => `I'm researching this request for someone: "${req}"\nWhat I've worked out so far:\n${facts}\n\nList the 2-3 things to research next that build on these findings (not questions to ask them).${REPLY_PREFIX}Next I'll research:\n1.`;
   const BLIND_SPOT = "What would an experienced expert flag about this request that the person hasn't asked about or likely hasn't thought of? Give the 3-5 that matter most (risks, costs, timing, rules, smarter alternatives), each with one line on why and what to do.";
   const PART_RULES = "Answer only your part, concretely (names, numbers, ranges where you know them). Only name real places, businesses and airports you are sure of. Where a detail about the person is missing, assume something sensible and say so in a few words. Under 160 words. Then end with a line 'KEY FACTS:' followed by 2-3 short lines the rest of the plan must know.";
-  const BRIEF_ONE = (req, facts) => `The person asked:\n\n${req}\n\nResearch done for them, part by part (key facts):\n\n${facts}\n\nWrite their brief: one well-reasoned document, not a list of the parts. Resolve conflicts between parts. Only real places you are sure of. Exactly these sections:\n## Recommendation\n(2-4 sentences: what to do and why)\n## The plan\n(the concrete plan in order, with the numbers that matter; under 250 words)\n## Things you didn't ask about\n(3-5 bullets from the expert research, each with what to do)\n## Decisions left to you\n(2-4 numbered choices only the person can make, each with the default the plan assumed). Keep it consistent: decisions must match the plan above.`;
+  const BRIEF_ONE = (req, facts) => `The person asked:\n\n${req}\n\nResearch done for them, part by part (key facts):\n\n${facts}\n\nWrite their answer as ONE well-reasoned piece, the way an expert who did all this work would answer them: answer exactly what they asked first, then fold in everything the research found (including what it worked out next) as if you knew it all along. Never mention parts, research or waves. Resolve conflicts. Only real places you are sure of. Exactly these sections:\n## The answer\n(2-4 sentences: the direct answer to what they asked, what to do and why)\n## The plan\n(the concrete plan in order, with the numbers that matter; under 250 words)\n## Things you didn't ask about\n(3-5 bullets from the expert research, each with what to do)\n## Decisions left to you\n(2-4 numbered choices only the person can make, each with the default the plan assumed). Keep it consistent: decisions must match the plan above.`;
   const parseList = (text, cap = 6) => {
     let t = stripThink(text); if (!t.trimStart().startsWith('1.')) t = '1.' + t;
     const out = [], seen = new Set();
@@ -317,8 +317,19 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const wave1 = topics.slice(0, WAVE - 1).concat([['What you might not have thought of', BLIND_SPOT]]);
     const rest = topics.slice(WAVE - 1);
     await wave(wave1, '', `Wave 1 (${wave1.length} at once)`);
-    // a second wave only for topics the plan named that didn't fit the first (no extra planning step)
-    if (rest.length) await wave(rest.slice(0, WAVE), facts().slice(0, 1800), `Wave 2 (${Math.min(WAVE, rest.length)} at once, building on wave 1)`);
+    // 11-30 (Butch: wave 2 back, #179): the crew reads what wave 1 found and names what to work
+    // out next on top of it (topics the plan named that didn't fit wave 1 go first); wave 2
+    // answers those all at once, carrying wave 1's key facts
+    if (parts.length && !ck.next) {
+      j.progress = 'Reading what wave 1 found and planning wave 2…';
+      let next = [];
+      try { next = parseList(await crewAsk(j, [{ role: 'user', content: NEXT_PROMPT(request.slice(-2000), facts().slice(0, 1800)) }], PLAN_TOKENS)); }
+      catch (e) { (window.NDC_LOG ||= []).push({ event: 'deep_next_failed', error: String(e && e.message || e).slice(0, 160) }); }
+      const seen = new Set(parts.map((p) => p.title.toLowerCase()));
+      ck.next = rest.concat(next).filter(([t]) => !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase())).slice(0, WAVE);
+      saveJobs();
+    }
+    if (ck.next && ck.next.length) await wave(ck.next, facts().slice(0, 1800), `Wave 2 (${ck.next.length} at once, building on wave 1)`);
     if (!parts.length) throw new Error('no part finished');
     j.progress = 'Writing your brief…';
     const before = ck.brief || '';                     // words of the brief written before a reload

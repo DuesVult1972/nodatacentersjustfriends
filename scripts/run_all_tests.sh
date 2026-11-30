@@ -19,5 +19,6 @@ run words_local_direct env DIRECT=1 node scripts/words_local_test.mjs $O $R
 run words_local_phone env PHONE=1 DIRECT=1 node scripts/words_local_test.mjs $O $R
 run relay             env RELAY=1 node scripts/contribute_test.mjs $O $R
 run memtest_browser   node scripts/memtest_browser_test.mjs
+run joined_browser    node scripts/joined_browser_test.mjs
 run page_browser      node scripts/page_browser_test.mjs $O $R
 run python            .venv/bin/python3 -m unittest discover -s tests -t .

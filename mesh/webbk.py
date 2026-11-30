@@ -1996,6 +1996,7 @@ export async function createEngine(shardUrl, opts = {}) {
   // Scout on a device: the edges (token embeddings, also the output layer since
   // small Qwen3 models tie them, + final norm), uploaded like any slice.
   let turn = Promise.resolve();
+  const joinQ = []; let joinBusy = false;    // steps waiting to run together (stepJoined)
   let headT = null;
   if (opts.headUrl) {
     const hm = await (await fetch(opts.headUrl + (opts.headUrl.includes('?') ? '&' : '?') + 'meta=1',
@@ -2079,6 +2080,42 @@ export async function createEngine(shardUrl, opts = {}) {
     // final norm + output layer + argmax; returns the next token id (wantNext).
     // one caller at a time (Scout on this device + Scout's pool share an engine)
     exclusive(fn) { const r = turn.then(fn, fn); turn = r.catch(() => {}); return r; },
+    // 11-30 (Butch: real batching back, #179): one-word steps of different conversations that
+    // are waiting here at the same time run as ONE pass (forwardMulti): the slow part of a pass
+    // is reading the layer weights, so 4 conversations cost about what 1 does. A step that finds
+    // nothing else waiting runs at once, as before (no added wait for a lone answer).
+    joinedSteps: { joined: 0, passes: 0 },
+    stepJoined(session, startPos, input) {
+      const E = this;
+      return new Promise((ok, bad) => {
+        joinQ.push({ session, start_pos: startPos, input, ok, bad });
+        if (joinBusy) return;
+        joinBusy = true;
+        (async () => {
+          await null;                                   // steps sent at the same moment all join
+          try {
+            while (joinQ.length) {
+              const take = [], seen = new Set();          // one row per conversation per pass
+              for (let i = 0; i < joinQ.length && take.length < MAX_SESSIONS;) {
+                if (seen.has(joinQ[i].session)) { i++; continue; }
+                seen.add(joinQ[i].session); take.push(joinQ.splice(i, 1)[0]);
+              }
+              try {
+                const out = await E.exclusive(async () => {
+                  if (take.length === 1) { useSession(take[0].session); return await E.forward(take[0].input, take[0].start_pos); }
+                  const X = new Float32Array(take.length * H);
+                  take.forEach((t, i) => X.set(t.input, i * H));
+                  return await E.forwardMulti(X, take.map((t) => ({ session: t.session, start_pos: t.start_pos })));
+                });
+                E.joinedSteps.passes += 1; E.joinedSteps.joined += take.length;
+                take.forEach((t, i) => t.ok(out.slice(i * H, (i + 1) * H)));
+              } catch (e) { take.forEach((t) => t.bad(e)); }
+            }
+          } finally { joinBusy = false; }
+        })();
+      });
+    },
+    get maxSessions() { return MAX_SESSIONS; },
     async step(tokenId, startPos, wantNext) {
       if (!headT) throw new Error('this engine has no input/output layers loaded');
       useSession('local');
@@ -4490,16 +4527,21 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
             return o;
           };
           const t0 = performance.now();
-          // an E shared with Scout on this device takes turns with it
-          out = E.exclusive ? await E.exclusive(compute) : await compute();
+          // 11-30: a one-word step joins the other conversations' steps waiting here (one pass);
+          // an E shared with Scout on this device takes turns with it either way
+          if (n === 1 && E.stepJoined) out = await E.stepJoined(header.session, header.start_pos, input);
+          else out = E.exclusive ? await E.exclusive(compute) : await compute();
           const ms = performance.now() - t0;
           say('forward #' + header.id + ' done in ' + ms.toFixed(1) + ' ms', 'ok');
           const tm = E.timing;
           if (tm.n >= 20) {
             reportDiag(`timing over ${tm.n} passes (${E.manifest.layers} layers): ` +
                        `encode+submit ${(tm.encode / tm.n).toFixed(1)} ms, ` +
-                       `gpu+readback wait ${(tm.wait / tm.n).toFixed(1)} ms per pass`);
+                       `gpu+readback wait ${(tm.wait / tm.n).toFixed(1)} ms per pass` +
+                       // 11-30: how many one-word steps joined each pass (1.0 = none joined)
+                       (E.joinedSteps && E.joinedSteps.passes ? `; steps joined ${(E.joinedSteps.joined / E.joinedSteps.passes).toFixed(2)} per pass over ${E.joinedSteps.passes} passes` : ''));
             tm.n = 0; tm.encode = 0; tm.wait = 0;
+            if (E.joinedSteps) { E.joinedSteps.joined = 0; E.joinedSteps.passes = 0; }
           }
           try {
             let payload = out;

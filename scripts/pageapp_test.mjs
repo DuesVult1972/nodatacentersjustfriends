@@ -24,7 +24,7 @@ const fakeC = { role: 'device', crew: 'net', meet: { host: 'h' }, fleet: null, f
     let out;
     if (q.includes("Here's what I'll research")) out = ' **Weather**: best months\n2. **Flights**: prices from Charlotte\n3. Hotels - areas to stay\n4. Budget: daily costs\n5. Parks: tickets';
     else if (q.includes('Next I\'ll research')) out = ' Car rental: costs\n2. Beaches: which ones';
-    else if (q.includes('Write their brief')) out = '## Recommendation\nGo in April.\n## The plan\n...';
+    else if (q.includes('Write their answer as ONE')) out = '## The answer\nGo in April.\n## The plan\n...';
     else if (q.includes('Your part:')) out = 'Some research.\nKEY FACTS:\n- fact one';
     else if (q === 'restart at the end') { if (onText) onText('Half', 'Half'); if (onRestart) onRestart(); return 'The whole answer.'; }
     else if (q === 'how many cups in a quart?') out = q.includes('research') ? '' : 'Four cups.';
@@ -46,10 +46,14 @@ calls.length = 0; maxAtOnce = 0;
 j = await post('/jobs', { mode: 'heavy', split: true, messages: [{ role: 'user', content: 'Plan a trip to Florida' }] });
 r = await until(j.id);
 console.log('      crew calls:', calls.length, 'at most at once:', maxAtOnce);
-check(r.status === 'ready' && r.text.startsWith('## Recommendation'), 'Deep Brief finishes with one brief');
+check(r.status === 'ready' && r.text.startsWith('## The answer'), 'Deep Brief finishes with one brief');
 check(calls.filter((q) => q.includes('Your part:')).length >= 5, 'it researched the planned parts plus what you might not have thought of');
 check(maxAtOnce >= 4, 'parts ran at once (a wave of 4)');
-check(!calls.some((q) => q.includes("Next I'll research")), 'no extra planning step between waves (11-29: Deep Brief takes about half the crew work)');
+// 11-30 (Butch: wave 2 back, #179): the crew plans wave 2 from what wave 1 found, and wave 2 carries wave 1's facts
+check(calls.some((q) => q.includes("Next I'll research") && q.includes('fact one')), 'wave 2 is planned from what wave 1 found');
+check(calls.some((q) => q.includes('Your part: Car rental') && q.includes("Already worked out")) && calls.some((q) => q.includes('Your part: Budget') && q.includes("Already worked out")),
+  "wave 2 answers the plan's leftovers and the new topics, carrying wave 1's facts");
+check(calls.some((q) => q.includes('Write their answer as ONE') && q.includes('Car rental')), 'the brief merges both waves into one answer');
 const rv = await post('/jobs/' + j.id + '/revise', { change: 'we are driving' });
 r = await until(rv.id);
 check(r.status === 'ready' && calls.some((q) => q.includes('Update from the person: we are driving')), 'a change re-runs the brief with the update');
@@ -109,7 +113,7 @@ check(r.status === 'ready' && calls.some((q) => q.includes('[Page: Example Domai
   const until2 = async (id) => { for (let i = 0; i < 300; i++) { const j = await (await api2.handle(new URL('/jobs/' + id, location.href), {})).json(); if (['ready', 'failed'].includes(j.status)) return j; await new Promise((r) => setTimeout(r, 20)); } return {}; };
   const d1 = await until2('pdeep1'), p1 = await until2('pplain1');
   const redone = calls.filter((q) => q.includes('Your part: Weather') || q.includes('Your part: Flights') || q.includes("Here's what I'll research")).length;
-  check(d1.status === 'ready' && d1.text.startsWith('## Recommendation') && redone === 0 && calls.some((q) => q.includes('Your part: Hotels')),
+  check(d1.status === 'ready' && d1.text.startsWith('## The answer') && redone === 0 && calls.some((q) => q.includes('Your part: Hotels')),
     `a Deep Brief picks up after a reload: finished parts kept, only the rest asked (${redone} redone)`);
   check(p1.status === 'ready' && p1.text.startsWith('The capital') && calls.some((q) => q.includes('restart at the end\n<<reply starts>>The capital')),
     `a crew answer picks up from its saved words (${JSON.stringify(p1.text)})`);
