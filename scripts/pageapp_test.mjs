@@ -22,8 +22,8 @@ const fakeC = { role: 'device', crew: 'net', meet: { host: 'h' }, fleet: null, f
     await new Promise((r) => setTimeout(r, 30));
     now--;
     let out;
-    if (q.includes("Here's what I'll research")) out = ' **Weather**: best months\n2. **Flights**: prices from Charlotte\n3. Hotels - areas to stay\n4. Budget: daily costs\n5. Parks: tickets';
-    else if (q.includes('Next I\'ll research')) out = ' Car rental: costs\n2. Beaches: which ones';
+    if (q.includes('The questions people ask next')) out = ' **Weather**: best months\n2. **Flights**: prices from Charlotte\n3. Hotels - areas to stay\n4. Budget: daily costs\n5. Parks: tickets';
+    else if (q.includes("What they'll ask next")) out = ' Car rental: costs\n2. Beaches: which ones';
     else if (q.includes('Write their answer as ONE')) out = '## The answer\nGo in April.\n## The plan\n...';
     else if (q.includes('Your part:')) out = 'Some research.\nKEY FACTS:\n- fact one';
     else if (q === 'restart at the end') { if (onText) onText('Half', 'Half'); if (onRestart) onRestart(); return 'The whole answer.'; }
@@ -50,8 +50,11 @@ check(r.status === 'ready' && r.text.startsWith('## The answer'), 'Deep Brief fi
 check(calls.filter((q) => q.includes('Your part:')).length >= 5, 'it researched the planned parts plus what you might not have thought of');
 check(maxAtOnce >= 4, 'parts ran at once (a wave of 4)');
 // 11-30 (Butch: wave 2 back, #179): the crew plans wave 2 from what wave 1 found, and wave 2 carries wave 1's facts
-check(calls.some((q) => q.includes("Next I'll research") && q.includes('fact one')), 'wave 2 is planned from what wave 1 found');
-check(calls.some((q) => q.includes('Your part: Car rental') && q.includes("Already worked out")) && calls.some((q) => q.includes('Your part: Budget') && q.includes("Already worked out")),
+check(calls.some((q) => q.includes("What they'll ask next") && q.includes('fact one')), 'wave 2 is planned from what wave 1 found');
+// 11-30 (Butch: forecast the next questions): wave 1 = the answer itself + the 2 likeliest next questions + the expert flags
+check(calls.some((q) => q.includes('Your part: Answer their request itself')) && calls.some((q) => q.includes('Your part: Answer the question they will ask next: "Weather: best months"')),
+  'wave 1 answers the request and the predicted next questions');
+check(calls.some((q) => q.includes('Car rental: costs') && q.includes("Already worked out")) && calls.some((q) => q.includes('Budget: daily costs') && q.includes("Already worked out")),
   "wave 2 answers the plan's leftovers and the new topics, carrying wave 1's facts");
 check(calls.some((q) => q.includes('Write their answer as ONE') && q.includes('Car rental')), 'the brief merges both waves into one answer');
 const rv = await post('/jobs/' + j.id + '/revise', { change: 'we are driving' });
@@ -69,7 +72,7 @@ check(r.status === 'ready' && r.text === 'The whole answer.', 'an answer whose s
 // 11-28 (Butch: "a 4 part answer.. not sure why"): a request one answer covers gets one answer
 calls.length = 0;
 const planOne = fakeC.chat.bind(fakeC);
-fakeC.chat = async (m, o) => (m[m.length - 1].content.includes("Here's what I'll research") ? (o.onText && o.onText(' Answer it directly.', ''), ' Answer it directly.') : planOne(m, o));
+fakeC.chat = async (m, o) => (m[m.length - 1].content.includes('The questions people ask next') ? (o.onText && o.onText(' Answer it directly.', ''), ' Answer it directly.') : planOne(m, o));
 j = await post('/jobs', { mode: 'heavy', split: true, messages: [{ role: 'user', content: 'how many cups in a quart?' }] });
 r = await until(j.id);
 fakeC.chat = planOne;
@@ -112,7 +115,7 @@ check(r.status === 'ready' && calls.some((q) => q.includes('[Page: Example Domai
   const api2 = await startApp({ code: 't2', page: { hasWebGPU: () => false }, makeContributor: () => fakeC });
   const until2 = async (id) => { for (let i = 0; i < 300; i++) { const j = await (await api2.handle(new URL('/jobs/' + id, location.href), {})).json(); if (['ready', 'failed'].includes(j.status)) return j; await new Promise((r) => setTimeout(r, 20)); } return {}; };
   const d1 = await until2('pdeep1'), p1 = await until2('pplain1');
-  const redone = calls.filter((q) => q.includes('Your part: Weather') || q.includes('Your part: Flights') || q.includes("Here's what I'll research")).length;
+  const redone = calls.filter((q) => q.includes('Your part: Weather') || q.includes('Your part: Flights') || q.includes('The questions people ask next')).length;
   check(d1.status === 'ready' && d1.text.startsWith('## The answer') && redone === 0 && calls.some((q) => q.includes('Your part: Hotels')),
     `a Deep Brief picks up after a reload: finished parts kept, only the rest asked (${redone} redone)`);
   check(p1.status === 'ready' && p1.text.startsWith('The capital') && calls.some((q) => q.includes('restart at the end\n<<reply starts>>The capital')),

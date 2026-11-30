@@ -254,17 +254,23 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   // waves at once through the crew, write one brief
   // 11-29 (Butch: "deep brief needs work"; live it took ~9 min): one wave of 4, shorter parts, a
   // tighter brief: about half the crew work
-  const WAVE = 4, PART_TOKENS = 260, PLAN_TOKENS = 200, BRIEF_TOKENS = 800, FACTS_CHARS = 360;
-  const PLAN_PROMPT = (req) => `I'm researching this request for someone: "${req}"\nList the 3 things I most need to research and work out to give them a great answer (not questions to ask them). If one direct answer covers it (a simple question, a quick fact, a short how-to), list only: 1. Answer it directly.${REPLY_PREFIX}Here's what I'll research:\n1.`;
-  const NEXT_PROMPT = (req, facts) => `I'm researching this request for someone: "${req}"\nWhat I've worked out so far:\n${facts}\n\nList the 2-3 things to research next that build on these findings (not questions to ask them).${REPLY_PREFIX}Next I'll research:\n1.`;
+  const WAVE = 4, PART_TOKENS = 260, PLAN_TOKENS = 160, BRIEF_TOKENS = 900, FACTS_CHARS = 360;
+  // 11-30 (Butch: "forecasts out 3 more prompts the user will likely ask and loads it into one
+  // brief"): the crew predicts the questions people ask next, as an expert who has helped many
+  // people with the same request (trial on the live crew, scripts/predict_trial.mjs: practical
+  // next steps; asking for "their next questions" plainly drifted, e.g. to an interviewer's)
+  const PLAN_PROMPT = (req) => `You're an expert who has helped hundreds of people with requests like this one: "${req}"\nOnce people get the answer, what 3 questions do they almost always ask next? Most common first. Write each as the person would ask it, about their own situation. If one short direct answer fully covers the request (a quick fact, a simple question, a short how-to), list only: 1. Answer it directly.${REPLY_PREFIX}The questions people ask next:\n1.`;
+  const NEXT_PROMPT = (req, facts) => `You're an expert helping someone with this request: "${req}"\nThey now know this:\n${facts}\n\nHaving read that, what 2-3 questions would they ask next? Questions they haven't had answered yet, about their own situation, most likely first. Write each as the person would ask it.${REPLY_PREFIX}What they'll ask next:\n1.`;
+  const ANSWER_PART = 'Answer their request itself, directly and completely: the concrete answer they came for.';
+  const askNext = (q) => `Answer the question they will ask next: "${q}"`;
   const BLIND_SPOT = "What would an experienced expert flag about this request that the person hasn't asked about or likely hasn't thought of? Give the 3-5 that matter most (risks, costs, timing, rules, smarter alternatives), each with one line on why and what to do.";
   const PART_RULES = "Answer only your part, concretely (names, numbers, ranges where you know them). Only name real places, businesses and airports you are sure of. Where a detail about the person is missing, assume something sensible and say so in a few words. Under 160 words. Then end with a line 'KEY FACTS:' followed by 2-3 short lines the rest of the plan must know.";
-  const BRIEF_ONE = (req, facts) => `The person asked:\n\n${req}\n\nResearch done for them, part by part (key facts):\n\n${facts}\n\nWrite their answer as ONE well-reasoned piece, the way an expert who did all this work would answer them: answer exactly what they asked first, then fold in everything the research found (including what it worked out next) as if you knew it all along. Never mention parts, research or waves. Resolve conflicts. Only real places you are sure of. Exactly these sections:\n## The answer\n(2-4 sentences: the direct answer to what they asked, what to do and why)\n## The plan\n(the concrete plan in order, with the numbers that matter; under 250 words)\n## Things you didn't ask about\n(3-5 bullets from the expert research, each with what to do)\n## Decisions left to you\n(2-4 numbered choices only the person can make, each with the default the plan assumed). Keep it consistent: decisions must match the plan above.`;
+  const BRIEF_ONE = (req, facts) => `The person asked:\n\n${req}\n\nWhat was worked out for them, part by part (key facts), including answers to the questions they're likely to ask next:\n\n${facts}\n\nWrite their answer as ONE well-reasoned piece, the way an expert who did all this work would answer them: answer exactly what they asked first, then answer the questions they'll ask next before they have to ask. Never mention parts, research or waves. Resolve conflicts. Only real places you are sure of. Exactly these sections:\n## The answer\n(the direct answer to what they asked, what to do and why; under 200 words)\n## What you'll ask next\n(each likely next question in bold, then its answer in 2-4 sentences)\n## Things you didn't ask about\n(3-5 bullets from the expert research, each with what to do)\n## Decisions left to you\n(2-4 numbered choices only the person can make, each with the default assumed). Keep it consistent.`;
   const parseList = (text, cap = 6) => {
     let t = stripThink(text); if (!t.trimStart().startsWith('1.')) t = '1.' + t;
     const out = [], seen = new Set();
     for (const m of t.matchAll(/^\s*\d+\.\s*(.+)$/gm)) {
-      const clean = m[1].replace(/[*_`#]/g, '').trim();
+      const clean = m[1].replace(/[*_`#]/g, '').trim().replace(/^["“”']+|["“”']+$/g, '').trim();
       if (clean.length < 6 || seen.has(clean.toLowerCase())) continue;
       seen.add(clean.toLowerCase());
       const mm = clean.match(/^([^:\-–—]{2,60}?)\s*[:\-–—]\s+(.+)$/);
@@ -285,7 +291,8 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     if (change) request += `\n\nUpdate from the person: ${change}`;
     j.model = crewModel(); j.status = 'processing';
     const ck = j.ckpt = j.ckpt || {};                  // saved progress (picks up after a reload)
-    j.progress = ck.topics ? 'Picking up where it left off…' : 'Scout is planning what to research…';
+    j.progress = ck.topics ? 'Picking up where it left off…' : 'Predicting what you’ll ask next…';
+    if (!ck.topics) ck.v = 2;                          // 11-30: topics are predicted next questions
     let topics = ck.topics || parseList(await crewAsk(j, [{ role: 'user', content: PLAN_PROMPT(request.slice(-3000)) }], PLAN_TOKENS));
     ck.topics = topics; saveJobs();
     // 11-28 (Butch: "a 4 part answer.. not sure why for my prompt"): a request one answer covers
@@ -314,19 +321,22 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       if (again.length) { j.progress = `Trying ${again.length} part${again.length > 1 ? 's' : ''} again: ${again.map(([t]) => t).join(' · ')}`; await Promise.all(again.map(one)); }
     };
     const facts = () => parts.map((p, i) => `${i + 1}. ${p.title}: ${splitFacts(p.text)[1]}`).join('\n');
-    const wave1 = topics.slice(0, WAVE - 1).concat([['What you might not have thought of', BLIND_SPOT]]);
-    const rest = topics.slice(WAVE - 1);
+    // wave 1: the answer itself, the 2 most likely next questions, what an expert would flag;
+    // the third predicted question goes to wave 2 with whatever reading wave 1 brings up
+    const asQ = ([t, q]) => [t, ck.v === 2 ? askNext(q) : q];
+    const wave1 = [['The answer', ANSWER_PART]].concat(topics.slice(0, WAVE - 2).map(asQ), [['What you might not have thought of', BLIND_SPOT]]);
+    const rest = topics.slice(WAVE - 2).map(asQ);
     await wave(wave1, '', `Wave 1 (${wave1.length} at once)`);
     // 11-30 (Butch: wave 2 back, #179): the crew reads what wave 1 found and names what to work
     // out next on top of it (topics the plan named that didn't fit wave 1 go first); wave 2
     // answers those all at once, carrying wave 1's key facts
     if (parts.length && !ck.next) {
-      j.progress = 'Reading what wave 1 found and planning wave 2…';
+      j.progress = 'Reading what wave 1 found: what will you ask next?…';
       let next = [];
       try { next = parseList(await crewAsk(j, [{ role: 'user', content: NEXT_PROMPT(request.slice(-2000), facts().slice(0, 1800)) }], PLAN_TOKENS)); }
       catch (e) { (window.NDC_LOG ||= []).push({ event: 'deep_next_failed', error: String(e && e.message || e).slice(0, 160) }); }
       const seen = new Set(parts.map((p) => p.title.toLowerCase()));
-      ck.next = rest.concat(next).filter(([t]) => !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase())).slice(0, WAVE);
+      ck.next = rest.concat(next.map(asQ)).filter(([t]) => !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase())).slice(0, WAVE);
       saveJobs();
     }
     if (ck.next && ck.next.length) await wave(ck.next, facts().slice(0, 1800), `Wave 2 (${ck.next.length} at once, building on wave 1)`);
