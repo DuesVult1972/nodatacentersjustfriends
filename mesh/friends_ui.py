@@ -49,6 +49,25 @@ html[data-theme="frontier"][data-bg="sky"] body, html[data-theme="frontier"][dat
 .lb { margin-top: 6px; display: grid; gap: 4px; }
 .lbrow { display: grid; grid-template-columns: 2.2em 1fr auto; gap: 8px; padding: 4px 8px; border-radius: 8px; }
 .lbrow.you { background: rgba(240, 120, 40, .14); font-weight: 700; }
+/* 11-29 (Butch): pick the crew's model; bigger ones unlock as friends join */
+.modelbtn { display: block; width: 100%; text-align: left; margin: 10px 0 2px; padding: 10px 14px; border: 2px dashed var(--ink); border-radius: var(--r); background: var(--card); cursor: pointer; font: inherit; }
+.modelbtn span { color: var(--muted); font-size: 14px; }
+#models-back { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 30; }
+#models-back[hidden], #models-pop[hidden] { display: none; }
+#models-pop { position: fixed; z-index: 31; left: 50%; top: 6vh; transform: translateX(-50%); width: min(560px, 94vw); max-height: 86vh; overflow: auto;
+  background: var(--card); border: var(--bw) solid var(--ink); border-radius: var(--r); box-shadow: var(--pop); padding: 16px 18px; }
+#models-pop h3 { font-family: var(--display); margin: 0 0 4px; font-size: 22px; }
+#models-pop .x { position: absolute; top: 8px; right: 10px; background: none; border: 0; font-size: 24px; cursor: pointer; }
+.mrow { border: 2px solid var(--ink); border-radius: 12px; padding: 10px 12px; margin-top: 10px; background: var(--white); }
+.mrow.locked { opacity: .62; background: var(--paper); }
+.mrow.locked:hover, .mrow.locked.open { opacity: 1; }
+.mrow .top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; cursor: pointer; }
+.mrow .top b { font-size: 16px; }
+.mrow .tag { font-size: 12px; }
+.mrow .more { display: none; margin-top: 8px; font-size: 14px; line-height: 1.45; }
+.mrow:hover .more, .mrow.open .more { display: block; }
+.mbar { height: 8px; border: 2px solid var(--ink); border-radius: 99px; overflow: hidden; margin: 6px 0; background: var(--white); }
+.mbar i { display: block; height: 100%; background: var(--orange); }
 /* 11-29 (Butch): the big word on the homepage */
 .decen { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; text-decoration: none; color: var(--ink); margin: 14px 0 2px; }
 .decen b { font-family: var(--display); font-weight: 900; font-size: 30px; letter-spacing: 2px; color: var(--orange); }
@@ -1908,6 +1927,60 @@ function scoutWhere() {
   const dec = store.get('qm_scout_local', null);
   return dec && !dec.ok && dec.why ? 'Scout uses the network: ' + dec.why : 'Scout uses the network.';
 }
+// ---- pick the crew's model (11-29, Butch): the live one first; bigger open models unlock as the
+// network grows. Sizes are approximate 4-bit downloads (what a crew must hold between its devices).
+const CREW_MODELS = [
+  { id: 'qwen3-30b', name: 'Qwen3 30B', by: 'Alibaba Qwen', gb: 17, live: true,
+    good: 'Fast, capable all-rounder: everyday questions, writing, planning, summaries, Deep Briefs.',
+    how: 'A mixture of experts: 30 billion parameters, about 3 billion active per word, so it runs well on two home computers.' },
+  { id: 'gpt-oss-120b', name: 'gpt-oss 120B', by: 'OpenAI (open weights)', gb: 65,
+    good: 'Strong reasoning and step-by-step problem solving; good with tools and structured answers.',
+    how: 'OpenAI’s open-weight model: about 117 billion parameters, ~5 billion active per word.' },
+  { id: 'qwen3-235b', name: 'Qwen3 235B', by: 'Alibaba Qwen', gb: 125,
+    good: 'Frontier-class general model: harder reasoning, long documents, many languages, careful writing.',
+    how: '235 billion parameters, ~22 billion active per word. The crew’s first big goal.' },
+  { id: 'glm-4.5', name: 'GLM-4.5', by: 'Zhipu AI', gb: 190,
+    good: 'Agent-style work: multi-step tasks, tool use, coding help and long plans.',
+    how: '355 billion parameters, ~32 billion active per word.' },
+  { id: 'qwen3-coder-480b', name: 'Qwen3 Coder 480B', by: 'Alibaba Qwen', gb: 260,
+    good: 'Code: writing, fixing and explaining programs across whole projects.',
+    how: '480 billion parameters, ~35 billion active per word, trained for coding.' },
+  { id: 'deepseek-v3', name: 'DeepSeek V3.1', by: 'DeepSeek', gb: 370,
+    good: 'Top-tier reasoning, math and code; thinks step by step when asked.',
+    how: '671 billion parameters, ~37 billion active per word.' },
+  { id: 'kimi-k2', name: 'Kimi K2', by: 'Moonshot AI', gb: 560,
+    good: 'Long, agentic tasks and coding; strong at following complex instructions.',
+    how: 'About 1 trillion parameters, ~32 billion active per word: the biggest on this list.' },
+];
+let NET_GB = null;
+async function openModels() {
+  $('#models-back').hidden = false; $('#models-pop').hidden = false;
+  paintModels();
+  try { const r = await (await fetch('/crews', { cache: 'no-store' })).json(); NET_GB = (r.crews || []).reduce((a, c) => a + (c.mem_mb || 0), 0) / 1024; } catch (e) {}
+  paintModels();
+}
+window.openModels = openModels;
+window.closeModels = () => { $('#models-back').hidden = true; $('#models-pop').hidden = true; };
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#models-pop').hidden) closeModels(); });
+function paintModels() {
+  const net = NET_GB;
+  $('#models-sub').textContent = net == null ? 'Bigger open models unlock as more friends join.'
+    : net < 1 ? 'No devices are online right now. Each friend who joins adds their device’s memory. Tap a model to read about it.'
+    : `The network can hold about ${Math.round(net)} GB of model right now. Each friend who joins adds their device’s memory. Tap a model to read about it.`;
+  const rows = CREW_MODELS.map((m) => {
+    const pct = net == null ? 0 : Math.min(100, Math.round(100 * net / m.gb));
+    const need = net == null ? '' : m.live ? '' : `${Math.round(net)} of ~${m.gb} GB`;
+    return `<div class="mrow${m.live ? '' : ' locked'}" onclick="this.classList.toggle('open')">
+      <div class="top"><b>${m.live ? '✅' : '🔒'} ${esc(m.name)}</b><span class="note">${esc(m.by)}</span>
+        <span class="tag ${m.live ? 'on' : 'wait'}">${m.live ? 'running now' : 'unlocks when more contributors join'}</span></div>
+      <div class="more"><b>Good for:</b> ${esc(m.good)}<br><span class="note">${esc(m.how)}</span>
+        ${m.live ? '' : `<div class="mbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>
+        <div class="note">Network memory: ${need || 'checking…'} needed (an estimate: the 4-bit model split across devices)</div>
+        <div class="row" style="margin-top:8px"><button class="btn small" onclick="event.stopPropagation(); shareInvite()">Invite friends to unlock it</button></div>`}</div></div>`;
+  }).join('');
+  $('#models-list').innerHTML = rows;
+}
+
 // ---- friends & rewards (11-29, Butch: achievements, a leaderboard for most contribution, and a
 // reason to share with friends). Counts come from the hosts that ran the work, never the device.
 const FOX_ADJ = ['Swift', 'Quiet', 'Clever', 'Brave', 'Sunny', 'Misty', 'Rusty', 'Lucky', 'Nimble', 'Cozy', 'Bold', 'Merry'];
@@ -2056,6 +2129,9 @@ APP_PAGE = (r"""<!doctype html>
   </nav>
 </div></header>
 <button id="setup-strip" hidden onclick="go('welcome')" aria-live="polite"><svg class="gearspin on" viewBox="0 0 64 44" aria-hidden="true"><g class="g1"><path d="M22 4l3 0 1 5 4 2 4-3 2 2-3 4 2 4 5 1 0 3-5 1-2 4 3 4-2 2-4-3-4 2-1 5-3 0-1-5-4-2-4 3-2-2 3-4-2-4-5-1 0-3 5-1 2-4-3-4 2-2 4 3 4-2z"/><circle cx="23.5" cy="20.5" r="5"/></g><g class="g2"><path d="M47 18l2 0 1 3 2 1 3-2 1 1-2 3 1 2 3 1 0 2-3 1-1 2 2 3-1 1-3-2-2 1-1 3-2 0-1-3-2-1-3 2-1-1 2-3-1-2-3-1 0-2 3-1 1-2-2-3 1-1 3 2 2-1z"/><circle cx="48" cy="30" r="3.4"/></g></svg><span id="strip-t"></span><span class="strip-more">details</span><i id="strip-bar"></i></button>
+<div id="models-back" hidden onclick="closeModels()"></div>
+<div id="models-pop" role="dialog" aria-labelledby="models-h" hidden><button class="x" onclick="closeModels()" aria-label="Close">×</button>
+  <h3 id="models-h">Pick the crew’s model</h3><div class="note" id="models-sub"></div><div id="models-list"></div></div>
 <div id="why-pop" role="dialog" aria-labelledby="why-h" hidden><button class="x" onclick="toggleWhy(false)" aria-label="Close">×</button>
   <h3 id="why-h">Why this exists</h3>
   <ul>
@@ -2079,6 +2155,7 @@ APP_PAGE = (r"""<!doctype html>
     <div class="say big"><h1 id="home-h1">Hey friend! Let me gather some information about what you want to do today.</h1>
       <p id="home-p">Type it below. Quick things I’ll answer myself. For big jobs I’ll ask a couple of questions and build a prompt for the crew.</p></div></section>
   <div id="crewcard" class="crewcard" role="status" aria-live="polite" hidden></div>
+  <button class="modelbtn" id="model-btn" type="button" onclick="openModels()" aria-haspopup="dialog">Crew model: <b>Qwen3 30B</b> <span>· see what unlocks next ▾</span></button>
   <div id="homebox"></div>
 </main>
 <main class="view wrap" id="v-chats" hidden>
