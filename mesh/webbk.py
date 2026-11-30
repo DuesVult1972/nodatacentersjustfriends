@@ -4183,6 +4183,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
     let chain = Promise.resolve();
     ws.addEventListener('message', () => { lastHeard = performance.now(); });
     const onFrame = (event) => {
+      let joinable = false;
       try {                                    // WebRTC signals: never queued behind a load
         const v = new DataView(event.data), jl = v.getUint32(0);
         if (jl < 20000) {
@@ -4191,14 +4192,21 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
           // 11-25 time warp on the chain: the lanes still wanted for a session; words
           // from dead lanes are skipped, not computed (ahead of the queue on purpose)
           if (h.op === 'cancel') { lastHeard = performance.now(); liveLanes.set(h.session, new Set(h.live)); return; }
+          // 11-30: a one-word step doesn't wait in line behind other conversations' steps: it
+          // goes straight to the engine, where steps waiting at the same time run as one pass
+          // (stepJoined). Live, every pass ran alone while frames were handled one at a time.
+          if (h.op === 'forward' && h.n === 1) { const E = h.pool === 'scout' ? scoutEngine : engine; joinable = !!(E && E.stepJoined); }
         }
       } catch (e) { /* not a signal: the handler below reports bad frames */ }
       event.arrived = performance.now();       // per-hop timing: queue wait
       lastWork = performance.now();
       lastHeard = performance.now();
       busy += 1;
-      chain = chain.then(() => handle(event)).catch((e) => say('handler: ' + e, 'bad'))
-        .finally(() => { busy -= 1; lastHeard = performance.now(); });
+      const done = () => { busy -= 1; lastHeard = performance.now(); };
+      // a step still runs after everything that arrived before it (a load, a reset, a
+      // question's opening words), but nothing that arrives later waits for it
+      if (joinable) { chain.then(() => handle(event)).catch((e) => say('handler: ' + e, 'bad')).finally(done); return; }
+      chain = chain.then(() => handle(event)).catch((e) => say('handler: ' + e, 'bad')).finally(done);
     };
     ws.onmessage = onFrame;
 
