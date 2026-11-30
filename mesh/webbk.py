@@ -1997,6 +1997,10 @@ export async function createEngine(shardUrl, opts = {}) {
   // small Qwen3 models tie them, + final norm), uploaded like any slice.
   let turn = Promise.resolve();
   const joinQ = []; let joinBusy = false;    // steps waiting to run together (stepJoined)
+  const joinRecent = new Map();              // conversation -> when its last step came (stepJoined)
+  // a yield that background tabs don't slow down (timers there wake about once a second)
+  const joinYield = (() => { const ch = new MessageChannel(); const q = []; ch.port1.onmessage = () => { const f = q.shift(); if (f) f(); };
+    return () => new Promise((r) => { q.push(r); ch.port2.postMessage(0); }); })();
   let headT = null;
   if (opts.headUrl) {
     const hm = await (await fetch(opts.headUrl + (opts.headUrl.includes('?') ? '&' : '?') + 'meta=1',
@@ -2084,9 +2088,18 @@ export async function createEngine(shardUrl, opts = {}) {
     // are waiting here at the same time run as ONE pass (forwardMulti): the slow part of a pass
     // is reading the layer weights, so 4 conversations cost about what 1 does. A step that finds
     // nothing else waiting runs at once, as before (no added wait for a lone answer).
-    joinedSteps: { joined: 0, passes: 0 },
+    // Live (11-30), steps never met: 4 conversations going round a ring of devices spread out
+    // evenly, each arriving while the device was idle. So a step waits a moment (JOIN_WAIT_MS,
+    // about one pass) for the other conversations that are stepping right now; once they run
+    // as one pass they leave together and reach the next device together, so they stay joined.
+    // A lone conversation never waits.
+    joinedSteps: { joined: 0, passes: 0, waited_ms: 0 },
+    joinWaitMs: 150,                                // the most a step waits for company
     stepJoined(session, startPos, input) {
       const E = this;
+      const now = performance.now(), was = joinRecent.get(session);
+      const gap = was ? now - was.last : 0;          // how often this conversation comes round
+      joinRecent.set(session, { last: now, period: !was ? 0 : !was.period ? gap : 0.6 * was.period + 0.4 * gap });
       return new Promise((ok, bad) => {
         joinQ.push({ session, start_pos: startPos, input, ok, bad });
         if (joinBusy) return;
@@ -2095,6 +2108,24 @@ export async function createEngine(shardUrl, opts = {}) {
           await null;                                   // steps sent at the same moment all join
           try {
             while (joinQ.length) {
+              // wait for the other conversations due here soon: each one's next step is expected
+              // one round after its last (its period). Wait only for those due within half a
+              // round, never for one that's overdue (finished, or dropped)
+              const w0 = performance.now();
+              for (;;) {
+                const now = performance.now(), here = new Set(joinQ.map((t) => t.session));
+                let until = 0;
+                for (const [s, r] of joinRecent) {
+                  if (now - r.last > 3000) { joinRecent.delete(s); continue; }
+                  if (here.has(s) || !r.period) continue;
+                  const eta = r.last + r.period - now;
+                  if (eta < -10 || eta > Math.min(E.joinWaitMs, r.period / 2)) continue;
+                  until = Math.max(until, now + Math.max(0, eta) + 4);
+                }
+                if (!until || here.size >= MAX_SESSIONS || now >= until) break;
+                await joinYield();
+              }
+              E.joinedSteps.waited_ms += performance.now() - w0;
               const take = [], seen = new Set();          // one row per conversation per pass
               for (let i = 0; i < joinQ.length && take.length < MAX_SESSIONS;) {
                 if (seen.has(joinQ[i].session)) { i++; continue; }
@@ -4547,9 +4578,9 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
                        `encode+submit ${(tm.encode / tm.n).toFixed(1)} ms, ` +
                        `gpu+readback wait ${(tm.wait / tm.n).toFixed(1)} ms per pass` +
                        // 11-30: how many one-word steps joined each pass (1.0 = none joined)
-                       (E.joinedSteps && E.joinedSteps.passes ? `; steps joined ${(E.joinedSteps.joined / E.joinedSteps.passes).toFixed(2)} per pass over ${E.joinedSteps.passes} passes` : ''));
+                       (E.joinedSteps && E.joinedSteps.passes ? `; steps joined ${(E.joinedSteps.joined / E.joinedSteps.passes).toFixed(2)} per pass over ${E.joinedSteps.passes} passes, waited ${(E.joinedSteps.waited_ms / E.joinedSteps.passes).toFixed(1)} ms a pass` : ''));
             tm.n = 0; tm.encode = 0; tm.wait = 0;
-            if (E.joinedSteps) { E.joinedSteps.joined = 0; E.joinedSteps.passes = 0; }
+            if (E.joinedSteps) { E.joinedSteps.joined = 0; E.joinedSteps.passes = 0; E.joinedSteps.waited_ms = 0; }
           }
           try {
             let payload = out;
