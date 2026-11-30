@@ -88,11 +88,25 @@ if (WHAT === 'resume' || WHAT === 'all2') {
       if (saved >= 1) break;
     }
     const before = await ev(`(() => { const j = JSON.parse(localStorage.getItem('ndc_jobs') || '[]').find((x) => x.id === ${JSON.stringify(id)}); return j && j.ckpt ? j.ckpt.parts.map((p) => p.title) : []; })()`);
-    await ev('location.reload(); true'); await sleep(8000);
+    await Promise.race([ev('location.reload(); true'), sleep(5000)]); await sleep(8000);
+    // watch the job after the reload: status, progress, words so far (every 30 s, printed)
+    for (let k = 0; k < 60; k++) {
+      const snap = await Promise.race([ev(`(async () => { const r = await (await fetch('/jobs/' + ${JSON.stringify(id)}, { cache: 'no-store' })).json();
+        const sj = (() => { try { return JSON.parse(localStorage.getItem('ndc_jobs') || '[]').find((x) => x.id === ${JSON.stringify(id)}); } catch (e) { return null; } })();
+        return { status: r.status, progress: (r.progress || '').slice(0, 70), words: (r.text || '').split(/\\s+/).filter(Boolean).length, parts: sj && sj.ckpt ? sj.ckpt.parts.length : null, brief_saved: sj && sj.ckpt ? (sj.ckpt.brief || '').length : null,
+          log: (window.NDC_LOG || []).filter((e) => /chat_retry|answer_|deep_part/.test(e.event || '')).slice(-3) }; })()`), sleep(20000).then(() => ({ hung: true }))]);
+      console.log('   after reload +' + (k * 30) + 's:', JSON.stringify(snap).slice(0, 400));
+      if (snap && (snap.status === 'ready' || snap.status === 'failed')) break;
+      await sleep(30000);
+    }
     const out = await ev(`(async () => { const t0 = performance.now(); let r = {};
       for (let i = 0; i < 1600; i++) { await new Promise((ok) => setTimeout(ok, 1000)); r = await (await fetch('/jobs/' + ${JSON.stringify(id)}, { cache: 'no-store' })).json(); if (['ready', 'failed'].includes(r.status)) break; }
-      return { status: r.status, text: (r.text || '').slice(0, 160), words: (r.text || '').split(/\s+/).filter(Boolean).length, error: r.error, s: Math.round((performance.now() - t0) / 1000) }; })()`);
+      const sj = (() => { try { return JSON.parse(localStorage.getItem('ndc_jobs') || '[]').find((x) => x.id === ${JSON.stringify(id)}); } catch (e) { return null; } })();
+      return { status: r.status, text: r.text || '', words: (r.text || '').split(/\\s+/).filter(Boolean).length, error: r.error, s: Math.round((performance.now() - t0) / 1000),
+        parts: sj && sj.ckpt ? sj.ckpt.parts.map((p) => p.title.slice(0, 30) + ' ' + p.text.length) : null, brief_saved: sj && sj.ckpt ? (sj.ckpt.brief || '').length : null,
+        log: (window.NDC_LOG || []).filter((e) => /chat_retry|answer_|deep_part|restart/.test(e.event || '')).slice(-12) }; })()`);
     const failed = await ev(`(window.NDC_LOG || []).filter((e) => e.event === 'deep_part_failed')`);
+    if (process.env.FULL) console.log('----- FULL BRIEF (after reload) -----\n' + out.text + '\n----- END -----');
     return { before, ...out, text: (out.text || '').slice(0, 160), failed };
   });
   console.log('   resume:', JSON.stringify(r));
@@ -125,6 +139,7 @@ if (WHAT === 'why-scout') {
 if (WHAT === 'deep') {
   const r = await browser((ev) => ev(job({ mode: 'heavy', split: true, messages: [{ role: 'user', content: 'Plan a 2-day trip to Charleston, SC.' }] }, 2400)));
   console.log('   deep brief:', JSON.stringify({ ...r, text: (r.text || '').slice(0, 200) }));
+  if (process.env.FULL) console.log('----- FULL BRIEF -----\n' + r.text + '\n----- END -----');
   check(r.status === 'ready' && /## Recommendation/.test(r.text || ''), `Deep Brief finishes with a brief (${words(r.text)} words, ${r.total_s}s)`);
 }
 console.log(fails ? `${fails} FAILED` : 'LIVE CHECK: ALL PASS');

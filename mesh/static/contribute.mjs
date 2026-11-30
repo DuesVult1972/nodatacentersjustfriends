@@ -468,7 +468,12 @@ export class Contributor {
     const sessions = new Map();          // session -> { id, co, crew, done, at }
     const endSession = (sid) => { const ss = sessions.get(sid); if (ss) { sessions.delete(sid); ss.done(); } };
     link.addEventListener('close', () => { this.chatLinks.delete(link); if (this.askerLinks && this.askerLinks.get('a:' + from) === send) this.askerLinks.delete('a:' + from); for (const sid of [...sessions.keys()]) { this.directSessions && this.directSessions.delete(sid); endSession(sid); } });
-    const idle = setInterval(() => { for (const [sid, ss] of sessions) if (Date.now() - ss.at > 120000) endSession(sid); }, 15000);
+    const idle = setInterval(() => {                 // the limit is read each time (tests shorten it)
+      const idleMs = this.pvIdleMs || 120000;
+      // a direct session's steps never pass through here, so quiet means nothing: it ends when the
+      // asker says so, when its link closes, or after 10 minutes of no word from it at all
+      for (const [sid, ss] of sessions) if (Date.now() - ss.at > (this.directSessions && this.directSessions.has(sid) ? Math.max(600000, idleMs) : idleMs)) endSession(sid);
+    }, 1000);
     link.addEventListener('close', () => clearInterval(idle));
     const sendFrame = (h, f32) => { try { link.send(encodeFrame(h, f32 ? new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength) : undefined)); } catch (e) {} };
     const onFrame = async (buf) => {
@@ -493,6 +498,10 @@ export class Contributor {
         if (new Uint8Array(buf)[0] !== 0x7b) return onFrame(buf);          // a binary frame, not '{'
       }
       let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return; }
+      // 11-29 (live: Deep Brief's brief cut off mid-word): on the direct path the host never sees
+      // the steps, so the asker says it's still there; without this the host ended the session
+      // after 2 minutes and wiped the devices' memory of it mid-answer
+      if (m.op === 'alive') { const ss = sessions.get(m.session); if (ss) ss.at = Date.now(); return; }
       if (m.op === 'end') {
         const ss = sessions.get(m.session);
         if (ss && ss.co && this.fleet && m.words > 0) this.fleet._credit(ss.crew || [], Math.min(+m.words || 0, 4000));   // direct: the asker counts its words
@@ -607,7 +616,7 @@ export class Contributor {
     // direct mode: links to the chain's first and last device, set up through the host
     const me = 'a:' + this.dev;
     const pcs = [];
-    let firstLink = null, chain = null, words = 0;
+    let firstLink = null, chain = null, words = 0, alive = null;
     const answers = new Map();           // sid -> resolve(answer sdp)
     // 11-29 (live: Deep Brief's 4 parts at once never finished): the last device answers all of
     // this page's questions over ONE link it opens back to us, so the waiting replies are shared
@@ -670,6 +679,7 @@ export class Contributor {
     try {
       link.send(JSON.stringify({ op: 'begin', id: beginId, session, direct: typeof RTCPeerConnection !== 'undefined' }));
       const g = await go;
+      alive = setInterval(() => { try { link.send(JSON.stringify({ op: 'alive', session })); } catch (e) {} }, Math.min(30000, (this.pvIdleMs || 120000) / 4));
       if (g && g.chain) {
         chain = g.chain;
         // 11-29: one link to the first device for all of this page's questions (it keeps one per asker)
@@ -718,6 +728,7 @@ export class Contributor {
       }
       return text;
     } finally {
+      clearInterval(alive);
       try { link.send(JSON.stringify({ op: 'end', session, words })); } catch (e) {}
       for (const pc of pcs) { try { pc.close(); } catch (e) {} }
       unlisten2(); unlisten1();

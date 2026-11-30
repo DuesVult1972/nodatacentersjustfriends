@@ -149,6 +149,15 @@ try {
     }
   }
   check(same === 6, 'both ways give the exact reference answers (3 questions each)');
+  // 11-29 (live: a Deep Brief's brief was cut mid-word): a private answer that lasts longer than
+  // the host's idle limit still finishes (the asker tells the host it's alive)
+  if (DIRECT) {                            // the direct path is where the host can't see the steps
+    for (const p of Object.values(people)) p.pvIdleMs = 6000;
+    const [p0, want0] = Object.entries(ref)[0];
+    const t0 = Date.now(); const r0 = await ask('private', p0);
+    check(r0.text === want0 && Date.now() - t0 > 6000, `a private answer longer than the host's idle limit finishes whole (${((Date.now() - t0) / 1000).toFixed(1)} s vs a 6 s limit)`);
+    for (const p of Object.values(people)) p.pvIdleMs = 0;
+  }
   // 11-29 (live: Deep Brief's 4 parts at once never finished on the private path): 4 private
   // questions at once, from one asker, all finish with the right words
   {
