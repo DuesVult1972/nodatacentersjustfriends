@@ -227,7 +227,22 @@ export async function hubRows(model, { base = '', fetchFn = fetch } = {}) {
     }));
     return out;
   };
-  return { meta: M, readRows: (ids) => rowsOf(M.head[0], ids), readEmbedRows: M.tied ? null : (ids) => rowsOf(M.embed[0], ids) };
+  // 12-01 plan A: through the site (Cloudflare keeps each row; one request per 16 rows); straight
+  // from Hugging Face only if the site can't (plan B)
+  const viaSite = async (side, ids) => {
+    const out = new Map();
+    for (let i = 0; i < ids.length; i += 16) {
+      const part = ids.slice(i, i + 16);
+      const r = await fetchFn(`${base}/rows`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, side, ids: part }) });
+      if (!r.ok) throw new Error('site rows: HTTP ' + r.status);
+      const buf = await r.arrayBuffer();
+      if (buf.byteLength !== part.length * rowBytes) throw new Error('site rows: short');
+      part.forEach((id, k) => out.set(id, new Uint16Array(buf.slice(k * rowBytes, (k + 1) * rowBytes))));
+    }
+    return out;
+  };
+  const either = (side, off) => (ids) => viaSite(side, ids).catch(() => rowsOf(off, ids));
+  return { meta: M, readRows: either('head', M.head[0]), readEmbedRows: M.tied ? null : either('embed', M.embed[0]) };
 }
 
 export async function sitePhoneKit(model, { base = '', fetchFn = fetch, onProgress = null, only = null } = {}) {

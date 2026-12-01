@@ -12,6 +12,7 @@ run() { local name=$1; shift; local t0=$(date +%s); local out; out=$("$@" 2>&1);
   [ $code -ne 0 ] || echo "$last" | grep -q "FAIL" && echo "$out" | grep -E "^FAIL|DIFF|Error" | head -5 | sed 's/^/      /'
   rm -rf /tmp/ndcjf-meet-* 2>/dev/null; }
 for t in directory credit fairqueue reserve storage_cap scout_route sticky climb pageapp stall prompt kit continue; do run $t node scripts/${t}_test.mjs $O $R; done
+run rows              node scripts/rows_test.mjs
 for t in hub_edges hub; do run $t node scripts/${t}_test.mjs $O $R; done
 for t in pagefleet parity mathcheck contribute outage private crews meet_reconnect; do run $t node scripts/${t}_test.mjs $O $R; done
 run words_local       node scripts/words_local_test.mjs $O $R

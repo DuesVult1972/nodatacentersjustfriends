@@ -191,8 +191,51 @@ function same(a, b) {               // constant-time compare
 // for everything it needs; every other path still goes to the old host behind the tunnel, so
 // pages already open on the old site keep working until they reload onto the new one
 const OURS_EXACT = new Set(['/', '/index.html', '/invite', '/invite.html', '/network', '/network.html', '/shader.js', '/healthz', '/diag', '/read', '/profile', '/leaderboard',
-                            '/meet', '/crew', '/crews', '/stats', '/models', '/scout/tokenizer.js']);
+                            '/meet', '/crew', '/crews', '/stats', '/models', '/scout/tokenizer.js', '/rows']);
 const OURS_PREFIX = ['/static/', '/hub/', '/kit/', '/install/'];
+// 12-01 (Butch: "if huggyface rate limits us so often we need a better plan A"): the exact word rows
+// a phone needs (rare words; each real one hidden among decoys) come through here, kept in
+// Cloudflare's cache for a year, so Hugging Face sees one client fetching each row once, not every
+// household. Up to 16 rows per request (one request per step; the free plan's request count
+// stays small). Nothing is logged; the rows asked for are the same ones Hugging Face saw before.
+const ROWS_MAX = 16;
+const recipes = new Map();
+async function rowsFor(req, env, url, ctx) {
+  const b = await req.json().catch(() => null);
+  const model = String((b && b.model) || ''), side = b && b.side, ids = b && b.ids;
+  if (!/^[A-Za-z0-9._-]{1,80}$/.test(model) || !['head', 'embed'].includes(side) || !Array.isArray(ids) || !ids.length || ids.length > ROWS_MAX)
+    return Response.json({ error: 'bad request' }, { status: 400 });
+  let rec = recipes.get(model);
+  if (!rec) {
+    const r = env.ASSETS ? await env.ASSETS.fetch(new Request(new URL(`/hub/${encodeURIComponent(model)}/edges.json`, url.origin))) : null;
+    if (!r || !r.ok) return Response.json({ error: 'unknown model' }, { status: 404 });
+    rec = await r.json();
+    let at = 0; rec.segs = rec.parts.map(([fi, s0, e, op]) => { const len = op === 1 ? (e - s0) * 2 : e - s0; const g = { fi, s: s0, op, a0: at, a1: at + len }; at += len; return g; });
+    recipes.set(model, rec);
+  }
+  const M = rec.meta, rowBytes = M.hidden * 2, off = side === 'head' ? M.head[0] : M.embed && M.embed[0];
+  if (off == null || (side === 'embed' && M.tied)) return Response.json({ error: 'no such rows' }, { status: 400 });
+  if (!ids.every((id) => Number.isInteger(id) && id >= 0 && id < M.vocab)) return Response.json({ error: 'bad row' }, { status: 400 });
+  const cache = caches.default;
+  const out = new Uint8Array(ids.length * rowBytes);
+  try {
+    await Promise.all(ids.map(async (id, i) => {
+      const key = new Request(`https://rows.ndcjf/${encodeURIComponent(model)}/${rec.rev}/${side}/${id}`);
+      let hit = await cache.match(key);
+      if (hit) { out.set(new Uint8Array(await hit.arrayBuffer()), i * rowBytes); return; }
+      const a = off + id * rowBytes, g = rec.segs.find((x) => x.op === 0 && a >= x.a0 && a + rowBytes <= x.a1);
+      if (!g) throw new Error('row not in the recipe');
+      const start = g.s + a - g.a0;
+      const r = await fetch(`https://huggingface.co/${rec.repo}/resolve/${rec.rev}/${rec.files[g.fi]}`, { headers: { Range: `bytes=${start}-${start + rowBytes - 1}` } });
+      if (r.status !== 206) throw new Error('Hugging Face: HTTP ' + r.status);
+      const buf = await r.arrayBuffer();
+      if (buf.byteLength !== rowBytes) throw new Error('short row');
+      out.set(new Uint8Array(buf), i * rowBytes);
+      ctx.waitUntil(cache.put(key, new Response(buf, { headers: { 'Cache-Control': 'public, max-age=31536000, immutable' } })));
+    }));
+  } catch (e) { return Response.json({ error: String(e.message || e) }, { status: 502 }); }
+  return new Response(out, { headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' } });
+}
 const ours = (path) => OURS_EXACT.has(path) || OURS_PREFIX.some((p) => path.startsWith(p)) || FILES_GET.includes(path) || FILES_POST.includes(path);
 
 export default {
@@ -243,6 +286,7 @@ export default {
       }
       return env.DIR.get(env.DIR.idFromName(dirName('default'))).fetch(stamp(new Request('https://dir/diag', { method: req.method, body }), env));
     }
+    if (path === '/rows' && req.method === 'POST') return rowsFor(req, env, url, ctx);
     if (path === '/read' && req.method === 'GET') return readPage(url.searchParams.get('url') || '');
     if (path === '/profile' && req.method === 'POST' && env.DIR) {
       return env.DIR.get(env.DIR.idFromName(dirName('default'))).fetch(stamp(new Request('https://dir/profile', { method: 'POST', body: await req.text() }), env));
