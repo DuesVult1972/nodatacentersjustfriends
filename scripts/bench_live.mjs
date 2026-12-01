@@ -39,11 +39,6 @@ try {
   })()`);
   console.log('warming up (the first question loads what a visitor needs to ask privately)…');
   const w = await run(1); console.log('warm-up:', JSON.stringify(w));
-  // 11-30: GROUPS=0,2,4 runs each group size (the page's questions' words sent together) side by side
-  for (const g of (process.env.GROUPS || '').split(',').filter((x) => x !== '').concat(process.env.GROUPS ? [] : [null])) {
-    if (g !== null) { await ev(`localStorage.setItem('ndc_group', '${+g}'), true`); console.log(`-- words sent together: ${+g < 2 ? 'off' : 'groups of ' + g}`); }
-    for (const n of NS) { const r = await run(n); console.log(`${n} at once: ${r.words_per_s} words/s in total (${r.words} words, ${r.seconds} s)${r.ok ? '' : '  SOME FAILED'}`); }
-  }
-  if (process.env.GROUPS) await ev(`localStorage.removeItem('ndc_group'), true`);
+  for (const n of NS) { const r = await run(n); console.log(`${n} at once: ${r.words_per_s} words/s in total (${r.words} words, ${r.seconds} s)${r.ok ? '' : '  SOME FAILED'}`); }
 } finally { ch.kill('SIGKILL'); setTimeout(() => rmSync(dir, { recursive: true, force: true }), 1500); }
 setTimeout(() => process.exit(0), 2000);

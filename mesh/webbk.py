@@ -3963,8 +3963,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
               const b = m.data instanceof ArrayBuffer ? m.data : m.data.buffer;
               const v = new DataView(b), jl = v.getUint32(0);
               const head = JSON.parse(new TextDecoder().decode(new Uint8Array(b, 8, jl)));
-              // 11-30: grouped words (forward_multi) are chain work too
-              if ((head.op !== 'forward' && head.op !== 'forward_multi') || head.id) { reportDiag('dropped a "' + head.op + '" frame from device ' + h.from + ' (only the chain\'s work is allowed)'); return; }
+              if (head.op !== 'forward' || head.id) { reportDiag('dropped a "' + head.op + '" frame from device ' + h.from + ' (only the chain\'s work is allowed)'); return; }
             } catch (e) { return; }
             onFrame({ data: m.data });
           };
@@ -4703,31 +4702,9 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
             payload = new Uint16Array(out.length);
             for (let i = 0; i < out.length; i++) payload[i] = toHalf(out[i]);
           }
-          // 11-30 (Butch: real batching back): a page asking several questions sends their next
-          // words together down the chain; each device runs them as one pass and hands them on
-          // together, so they stay together from the first device to the last
-          if (header.route && header.route.length) {
-            const next = header.route[0];
-            const link = await relayTo(next);
-            if (!link || link.readyState !== 'open') {
-              ws.send(encodeFrame({ op: 'forward', ok: false, id: header.reply_id, error: 'no chain link to ' + next }, new Uint8Array(0)));
-              return;
-            }
-            link.send(encodeFrame({ op: 'forward_multi', items, n, hidden, wire: header.wire === 'f16' ? 'f16' : 'f32',
-                                    route: header.route.slice(1), reply_id: header.reply_id, id: 0, last: header.last,
-                                    ...(header.reply_to ? { reply_to: header.reply_to } : {}) }, payload));
-            return;
-          }
-          const fin = encodeFrame({ op: 'forward_multi', ok: true, id: header.reply_id || header.id, ms: +ms.toFixed(2),
-                                    wire: header.wire === 'f16' ? 'f16' : 'f32', q_ms: +queued.toFixed(1),
-                                    page_ms: +(performance.now() - tStart - ms).toFixed(1) }, payload);
-          if (header.reply_id && header.reply_to) {        // last device: straight back to the asker
-            const link = await relayTo(header.reply_to);
-            if (link && link.readyState === 'open') { link.send(fin); return; }
-            ws.send(encodeFrame({ op: 'forward', ok: false, id: header.reply_id, error: 'no link to the asker' }, new Uint8Array(0)));
-            return;
-          }
-          ws.send(fin);
+          ws.send(encodeFrame({ op: 'forward_multi', ok: true, id: header.id, ms: +ms.toFixed(2),
+                                wire: header.wire === 'f16' ? 'f16' : 'f32', q_ms: +queued.toFixed(1),
+                                page_ms: +(performance.now() - tStart - ms).toFixed(1) }, payload));
           return;
         }
         if (header.op === 'reset') {
@@ -4770,7 +4747,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
       } catch (e) {
         say('error handling ' + header.op + ': ' + e.message);
         // a step on the chain answers to the asker's reply id (the host passes it on)
-        if (header.reply_id && (header.op === 'forward' || header.op === 'forward_multi')) {
+        if (header.reply_id && header.op === 'forward') {
           ws.send(encodeFrame({ op: 'forward', ok: false, id: header.reply_id, error: String(e.message) }, new Uint8Array(0)));
           return;
         }

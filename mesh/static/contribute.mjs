@@ -703,47 +703,6 @@ export class Contributor {
         const out = await fwdDirect(pos, X, n);
         return out.subarray((n - 1) * H, n * H);
       };
-      // 11-30 (Butch: real batching back, #179): this page's questions on the same chain send
-      // their next words TOGETHER, one frame down the chain, and every device runs them as one
-      // pass (the slow part of a pass is reading the weights, so 4 cost about what 1 does).
-      // No guessing and no timers: the page knows which of its questions are writing, and a
-      // group goes when every one of them has its next word ready (at most 4).
-      const groups = this._pvGroups || (this._pvGroups = new Map());
-      const gkey = chain ? chain.first + '>' + chain.route.join('>') : '';
-      const grp = firstLink ? (groups.get(gkey) || (groups.set(gkey, { live: new Set(), pending: [], n: 0 }), groups.get(gkey))) : null;
-      const stats = this.pvGroupStats || (this.pvGroupStats = { frames: 0, rows: 0 });
-      // group size (11-30): off until live tests pick the fastest (ndc_group = 2 or 4; 0 = off)
-      const gmax = () => { try { return Math.max(0, Math.min(4, +(localStorage.getItem('ndc_group') || 0))); } catch (e) { return 0; } };
-      const flush = () => {
-        const G = gmax();
-        if (!grp || !grp.pending.length) return;
-        if (G < 2) { for (const t of grp.pending.splice(0)) t.send1().then(t.ok, t.bad); return; }
-        if (grp.pending.length < Math.min(G, grp.live.size)) return;
-        const take = grp.pending.splice(0, G);
-        if (take.length === 1) { const t = take[0]; t.send1().then(t.ok, t.bad); return; }
-        stats.frames += 1; stats.rows += take.length;
-        const rid = 'g' + beginId + ':' + (++grp.n);
-        const t0 = take[0];
-        const timer = setTimeout(() => { directWaits.delete(rid); for (const t of take) t.bad(Object.assign(new Error('the crew did not answer in 30 s'), { restart: true })); }, 30000);
-        directWaits.set(rid, {
-          ok: (all) => { clearTimeout(timer); take.forEach((t, i) => t.ok(all.slice(i * H, (i + 1) * H))); },
-          bad: (e) => { clearTimeout(timer); for (const t of take) t.bad(e); } });
-        const rows = new Float32Array(take.length * H);
-        take.forEach((t, i) => rows.set(t.X, i * H));
-        try {
-          t0.link.send(encodeFrame({ op: 'forward_multi', n: take.length, items: take.map((t) => ({ session: t.session, start_pos: t.pos })),
-                                     hidden: H, wire: 'f16', id: 0, route: t0.route, reply_id: rid, reply_to: t0.me, last: t0.last },
-                                   new Uint8Array(toF16(rows).buffer)));
-        } catch (e) { directWaits.delete(rid); clearTimeout(timer); for (const t of take) t.bad(Object.assign(e, { restart: true })); }
-      };
-      if (grp) grp.flush = flush;
-      const stepWord = (pos, X) => {
-        if (!grp) return step(pos, X, 1);
-        return new Promise((ok, bad) => {
-          grp.pending.push({ session, pos, X, ok, bad, link: firstLink, route: chain.route, me, last: chain.last, send1: () => step(pos, X, 1) });
-          flush();
-        });
-      };
       const ids = tok.encode(chatPrompt(messages));
       const X = new Float32Array(ids.length * H);
       for (let r = 0; r < ids.length; r++) X.set(await edges.embed(ids[r]), r * H);   // a phone may fetch a rare word's row
@@ -759,20 +718,16 @@ export class Contributor {
       let next = await edges.next(out);
       const dec = tok.decoder();
       let text = '', n = 0, pos = ids.length;
-      if (grp) grp.live.add(session);              // writing: the group waits for this question's words
       while (!edges.eos.has(next) && n < maxTokens) {
         n++; words = n;
         const w = dec(next); text += w; if (onText) onText(w, text);
         if (n === maxTokens) break;
-        out = await stepWord(pos, await edges.embed(next));
+        out = await step(pos, await edges.embed(next), 1);
         pos += 1;
         next = await edges.next(out);
       }
       return text;
     } finally {
-      // done writing: the others no longer wait for this question
-      const g = this._pvGroups && chain && this._pvGroups.get(chain.first + '>' + chain.route.join('>'));
-      if (g && g.live.delete(session) && g.flush) g.flush();
       clearInterval(alive);
       try { link.send(JSON.stringify({ op: 'end', session, words })); } catch (e) {}
       for (const pc of pcs) { try { pc.close(); } catch (e) {} }

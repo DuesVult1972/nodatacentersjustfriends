@@ -161,17 +161,12 @@ try {
   // 11-29 (live: Deep Brief's 4 parts at once never finished on the private path): 4 private
   // questions at once, from one asker, all finish with the right words
   {
-    if (DIRECT) localStorage.setItem('ndc_group', '4');   // 11-30: words sent together (off by default until live tests pick)
     const qs = Object.entries(ref); const four = [qs[0], qs[1], qs[2], qs[0]];
     const t0 = Date.now();
     const rs = await Promise.race([Promise.all(four.map(([p]) => ask('private', p))), sleep(240000).then(() => null)]);
     const okAll = rs && rs.every((r, i) => r.text === four[i][1]);
     check(okAll, `4 private questions at once all finish with the right words (${rs ? ((Date.now() - t0) / 1000).toFixed(0) + ' s' : 'HUNG for 4 min'})`);
     if (rs && !okAll) rs.forEach((r, i) => { if (r.text !== four[i][1]) console.log(`  DIFF (4 at once #${i}) ${JSON.stringify(r.text)}`); });
-    // 11-30 (Butch: real batching back): on the direct path the asker sends its questions' next
-    // words together, one frame down the chain (every device runs them as one pass)
-    if (DIRECT) { const g = people.private.pvGroupStats || { frames: 0, rows: 0 };
-      check(g.frames >= 5 && g.rows / g.frames > 2.5, `the 4 questions' words went down the chain together (${g.frames} grouped frames, ${(g.rows / Math.max(1, g.frames)).toFixed(2)} words each)`); }
   }
   const textAsks = events.filter((e) => e.event === 'chat_ask' && e.who === 'laptop').length - asksBefore;
   check(textAsks === 3, `the host got text only from the plain asker (${textAsks} text questions, all from "plain")`);
