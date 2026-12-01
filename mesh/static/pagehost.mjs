@@ -395,22 +395,31 @@ export function makePhoneEdges({ head, embedKeep = null, embed4 = null, norm, ep
   const exactRow = async (id, embedSide) => {
     if (embedSide && embedKeep) {
       if (id < common) return widenCopy(embedKeep, id * H);
-      if (embed4 && (!lookups || !readEmbedRows)) {        // 4-bit input row, no lookup
-        const out = new Float32Array(H), qb = (id * H) >> 1, sb = id * groups;
-        for (let g = 0; g < groups; g++) { const sc = embed4.scale[sb + g], o = qb + ((g * G) >> 1);
-          for (let i = 0; i < G / 2; i++) { const byte = embed4.q[o + i]; out[g * G + 2 * i] = ((byte & 15) - 8) * sc; out[g * G + 2 * i + 1] = ((byte >> 4) - 8) * sc; } }
-        return out;
-      }
-      const got = await withDecoys([id], readEmbedRows);
-      return widenCopy(got.get(id), 0);
+      if (embed4 && (!lookups || !readEmbedRows)) return row4(embed4.q, embed4.scale, id);   // 4-bit input row, no lookup
+      // 12-01 (live, iPad: a Deep Brief failed after 3 tries with "lookups paused: Hugging Face
+      // refused"): a rare word in the question whose exact row can't be fetched uses the 4-bit
+      // copy, like rare words in the answer already did, instead of failing the whole answer
+      try { const got = await withDecoys([id], readEmbedRows); return widenCopy(got.get(id), 0); }
+      catch (e) { if (!embed4) throw e; this_stats().approxIn = (this_stats().approxIn || 0) + 1; return row4(embed4.q, embed4.scale, id); }
     }
     if (id < common) return widenCopy(keep, id * H);
-    if (!fetched.has(id)) await withDecoys([id], readRows);
+    if (!fetched.has(id)) {
+      try { await withDecoys([id], readRows); }
+      catch (e) { this_stats().approxIn = (this_stats().approxIn || 0) + 1; return row4(q, scale, id); }   // tied: the head's 4-bit row is the input row
+    }
     return widenCopy(fetched.get(id), 0);
   };
+  const row4 = (qa, sa, id) => {
+    const out = new Float32Array(H), qb = (id * H) >> 1, sb = id * groups;
+    for (let g = 0; g < groups; g++) { const sc = sa[sb + g], o = qb + ((g * G) >> 1);
+      for (let i = 0; i < G / 2; i++) { const byte = qa[o + i]; out[g * G + 2 * i] = ((byte & 15) - 8) * sc; out[g * G + 2 * i + 1] = ((byte >> 4) - 8) * sc; } }
+    return out;
+  };
+  const stats = { rare: 0, words: 0 };
+  const this_stats = () => stats;
   return {
     vocab, hidden: H, model, eos: new Set(eos || []), phone: true,
-    stats: { rare: 0, words: 0 },
+    stats,
     async embed(id) { return exactRow(id, !!embedKeep); },
     async next(h) {
       let ss = 0;

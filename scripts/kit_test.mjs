@@ -24,6 +24,14 @@ const w = await refusing.next(hr).then((x) => x, (e) => 'threw: ' + e.message);
 check(Number.isInteger(w) && refusing.stats.approx > 0, `refused lookups don't end the answer (picked ${w}, ${refusing.stats.approx} words scored with the 4-bit copy)`);
 const t1 = Date.now(); await refusing.next(hr);
 check(Date.now() - t1 < 1500, `after a refusal, lookups pause: the next word doesn't wait (${Date.now() - t1} ms)`);
+// 12-01 (live, iPad: a Deep Brief failed with "lookups paused: Hugging Face refused"): a rare word
+// in the QUESTION whose lookup is refused uses the 4-bit row too, so the answer still goes on
+const refuseAll = () => Promise.reject(new Error('Hugging Face: HTTP 429'));
+const phoneNoNet = makePhoneEdges({ ...kit, readRows: refuseAll, readEmbedRows: refuseAll });
+const r1 = await phoneNoNet.embed(150000).then((v) => v, (e) => 'threw: ' + e.message);
+const r2 = await phoneNoNet.embed(150001).then((v) => v, (e) => 'threw: ' + e.message);   // while lookups are paused
+check(r1 instanceof Float32Array && r2 instanceof Float32Array && phoneNoNet.stats.approxIn === 2,
+  `a rare question word whose lookup is refused (and the next, while paused) gets its 4-bit row (${typeof r1 === 'string' ? r1 : 'ok'}, ${typeof r2 === 'string' ? r2 : 'ok'})`);
 // a computer's first questions: no lookups at all, rare words' inputs from the 4-bit table
 const noNet = () => Promise.reject(new Error('no lookups allowed'));
 const quiet = makePhoneEdges({ ...kit, readRows: noNet, readEmbedRows: noNet, lookups: false });
