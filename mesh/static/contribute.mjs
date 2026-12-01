@@ -370,6 +370,8 @@ export class Contributor {
         ids: tok.encode(chatPrompt([{ role: 'user', content: 'What is the capital of France? Answer with one word.' }])),
         text: (toks) => { const d = tok.decoder(); return toks.map((t) => d(t)).join(''); },
         check: (t) => /paris/i.test(t),
+        // 12-01 (Butch: plans "need to be tested", not estimated): a chain is timed on real words
+        speedIds: tok.encode(chatPrompt([{ role: 'user', content: 'Count from 1 to 40, separated by commas.' }])),
       };
     } catch (e) { /* no tokenizer here: no check */ }
     // words stay on the asker's device, no extra trip: devices call askers back through here

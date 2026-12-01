@@ -241,6 +241,7 @@ export class PageFleet {
     let cand;
     try { cand = this._candidate(); } catch (e) { return; }
     const now = this.current ? this.current.msPerToken : Infinity;
+    if (this._rejected(cand.plan)) return;            // tried within the hour: measured slower
     let gain = 1 - cand.plan.ms_per_token / now;
     let uses = (cand.plan.layers[d.name] || 0) > 0;
     // freeing the host is worth a change on its own unless the new chain is much slower
@@ -259,9 +260,11 @@ export class PageFleet {
     if (!this.coordinator || this.upgrading) return;
     let cand;
     try { cand = this._candidate(); } catch (e) { return; }
+    if (this._rejected(cand.plan)) return;
     const g = 1 - cand.plan.ms_per_token / this.current.msPerToken;
     const frees = cand.freesReserve && this.usesReserve() && g > -this.upgrade.freeCost;
     if (g < this.upgrade.gain && !frees) return;   // still a clear win (or frees the host)?
+    const before = this.current;                    // measured; switched back to if the new one is slower
     const M = this.model;
     const { names, ranges } = rangesFromPlan(cand.plan, stickyOrder(cand.plan, cand.devs.map((d) => d.name), this._held()));
     this.upgrading = true;
@@ -274,6 +277,8 @@ export class PageFleet {
       const [a, b] = ranges[i];
       if (!d.loaded || d.loaded[0] !== a || d.loaded[1] !== b) { await d.stage.load(M.model_id, a, b); d.loaded = [a, b]; }
     }
+    // the running chain's measured speed (a chain from before timing existed is timed now)
+    if (before && before.measuredMs == null && this.coordinator) before.measuredMs = await this._measure(this.coordinator);
     // 2. between answers: hold new ones, let the running ones finish, then swap
     const old = this.coordinator;
     this.coordinator = null;
@@ -282,7 +287,16 @@ export class PageFleet {
     this.lastUpgrade = Date.now();
     try {
       await this._apply(cand.plan, names, ranges);
-      this.log({ event: 'upgraded', ms_per_token: cand.plan.ms_per_token });
+      this.log({ event: 'upgraded', ms_per_token: cand.plan.ms_per_token, measured_ms: this.current && this.current.measuredMs, was_measured_ms: before && before.measuredMs });
+      // 12-01: the new chain is kept only if it measured faster (10% allowed for noise); else the
+      // old one comes back (its devices still hold their layers) and this plan isn't tried for an hour
+      const was = before && before.measuredMs, now = this.current && this.current.measuredMs;
+      if (was && now && now > was * (1 + (this.upgrade.revertMargin ?? 0.1)) && before.plan) {
+        (this.rejectedPlans = this.rejectedPlans || new Map()).set(this._sig(cand.plan.layers), Date.now() + 3600e3);
+        this.log({ event: 'upgrade_reverted', measured_ms: now, was_measured_ms: was, why: 'the new chain measured slower' });
+        this.coordinator = null; this.status = 'switching back: the new chain measured slower';
+        await this._apply(before.plan, before.names, before.ranges);
+      }
     } catch (e) {
       this.coordinator = old;                           // keep answering on the old chain
       this.status = 'ready';
@@ -420,7 +434,7 @@ export class PageFleet {
     const remote = stages.filter((st) => st instanceof RemoteStage);
     const useChain = this.chain && remote.length >= 1 && Date.now() >= this.chainOffUntil;
     const run = useChain ? [new ChainStage(remote), ...stages.filter((st) => !(st instanceof RemoteStage))] : stages;
-    this.current = { msPerToken: plan.ms_per_token, layers: plan.layers };
+    this.current = { msPerToken: plan.ms_per_token, layers: plan.layers, plan, names, ranges, measuredMs: null };
     const co = new PageCoordinator(this.edges, run);
     if (useChain) this.log({ event: 'chain_on', devices: remote.map((st) => st.name) });
     // 11-28: the crew answers one known question before it's ready, and never says ready while
@@ -447,6 +461,12 @@ export class PageFleet {
         return;
       }
     }
+    // 12-01 (Butch: "it shouldnt just be an estimate, it needs to be tested"): the chain is timed
+    // on real words before it takes questions; upgrades compare these measured speeds
+    const ms = await this._measure(co);
+    if (no !== this.planNo) return;
+    this.current.measuredMs = ms;
+    if (ms) this.log({ event: 'speed_measured', ms_per_word: ms, estimate_ms: plan.ms_per_token, order: names, ranges });
     this.coordinator = co;
     this.status = 'ready';
     this.everReady = true;
@@ -455,6 +475,21 @@ export class PageFleet {
     this._scheduleChecks(this.check.firstMs);
     this._seedHelpers();
   }
+
+  // ms per word on real words (16 of them after the first), or null when there's nothing to time with
+  async _measure(co) {
+    if (!this.health || !this.health.speedIds || this.measureWords === 0) return null;
+    const n = this.measureWords || 16, times = [];
+    try {
+      this.status = 'timing the crew';
+      await co.generateIds(this.health.speedIds, n + 1, { onToken: () => times.push(performance.now()) });
+    } catch (e) { return null; }
+    if (times.length < 4) return null;
+    return Math.round(10 * (times[times.length - 1] - times[0]) / (times.length - 1)) / 10;
+  }
+
+  _sig(layers) { return Object.entries(layers || {}).filter(([, k]) => k > 0).sort().map(([n, k]) => n + ':' + k).join(','); }
+  _rejected(plan) { const t = (this.rejectedPlans || new Map()).get(this._sig(plan.layers)); return !!t && Date.now() < t; }
 
   // -- helpers keep pieces for others (Decision #180/#181, 11-27 in the page host) ----------
   // Devices that carry no layers keep a few layer pieces in storage and hand them to devices

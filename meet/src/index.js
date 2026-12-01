@@ -534,7 +534,7 @@ export class Meet {
   }
 
   effective(p) {
-    return p.score * (p.owner ? Number(this.env.OWNER_BONUS || 2) : 1);
+    return p.score;          // 12-01 (Butch: "any device can be host, my macbook shouldnt have any special code"): no owner bonus
   }
 
   best(exclude, prefer) {

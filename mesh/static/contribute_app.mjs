@@ -76,8 +76,8 @@ export async function main({ code = '' } = {}) {
     return { model, edges, tok: makeTokenizer(tokData), chatPrompt: promptFor(model),
              makeLocal: (a, b) => engine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }) };
   };
-  // Butch's own machines say so once (?owner=<key>, remembered): they count double when the
-  // meeting point picks a host (OWNER_BONUS), so hosting stays with Butch unless clearly beaten
+  // Butch's own machines say so once (?owner=<key>, remembered): only for a friends-only crew's
+  // trusted hosts (HOST_TRUST); 12-01: they no longer count double when the host is picked
   let owner = new URLSearchParams(location.search).get('owner') || '';
   try { if (owner) localStorage.setItem('ndc_owner', owner); else owner = localStorage.getItem('ndc_owner') || ''; } catch (e) {}
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';

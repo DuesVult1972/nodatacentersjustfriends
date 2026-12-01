@@ -3,8 +3,9 @@
 // nothing is told who hosts. Real meeting point (Cloudflare's local runner), real WebRTC
 // (node-datachannel), real device page code, the 0.6B test model.
 //   1. laptop + 2 phones join: the laptop wins the lease, hosts, answers like the Python host
-//   2. a stronger desktop joins: after the hold the laptop drains and hands over; everyone
-//      relinks to the desktop; same answers
+//   2. a desktop better suited to hosting joins (12-01: its layers are worth less to the crew,
+//      so it coordinates and the faster laptop carries): after the hold the laptop drains and
+//      hands over; everyone relinks to the desktop; same answers
 //   3. the desktop vanishes: the lease falls back to the laptop; same answers
 //
 //   node scripts/contribute_test.mjs http://127.0.0.1:8795 /tmp/qm-sim/reference.json
@@ -68,7 +69,9 @@ try {
   // what each browser "measures" (the score formula is the real one)
   const FACTS = {
     laptop: { webgpu: true, memoryMb: 8192, msPerLayer: 20, uploadMbps: 10, plugged: true },
-    desktop: { webgpu: true, memoryMb: 16384, msPerLayer: 4, uploadMbps: 20, plugged: true },
+    // 12-01 (Butch: fast devices shouldn't get stuck hosting): the host is the device whose layers
+    // matter least, so the one that takes over is the smaller, slower desktop
+    desktop: { webgpu: true, memoryMb: 4096, msPerLayer: 30, uploadMbps: 20, plugged: true },
     'phone-a': { webgpu: false, mobile: true }, 'phone-b': { webgpu: false, mobile: true },
   };
   function join(name) {
@@ -139,7 +142,7 @@ try {
   const inflight = people.visitor.chat([{ role: 'user', content: Object.keys(ref)[0] }], { maxTokens: 24 });
   if (hostNow().dev !== 'laptop') { console.log('  WRONG HOST: the laptop should host'); fails++; }
 
-  // 2. a stronger device joins: takes over after the hold, with a drain
+  // 2. a device better suited to hosting joins: takes over after the hold, with a drain
   const t1 = Date.now();
   await join('desktop');
   for (let i = 0; i < 400 && !(hostNow() && hostNow().dev === 'desktop'); i++) await sleep(250);

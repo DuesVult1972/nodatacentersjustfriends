@@ -40,7 +40,9 @@ const fleet = new PageFleet({ model, edges, budgets, hostMax: 4, workers: 3, set
   upgrade: { gain: 0.15, holdMs: 3000, everyMs: 0 },
   // test only: the late devices are measured as a fast big one and a barely better one
   measureOverride: (name, m) => name === 'dev-fast' ? { ms_per_layer: m.ms_per_layer / 4, budget_mb: 30 * model.layer_bytes / 1e6 }
-                             : name === 'dev-meh' ? { round_trip_ms: m.round_trip_ms } : null,
+                             : name === 'dev-meh' ? { round_trip_ms: m.round_trip_ms }
+                             // 12-01: claims to be fast, but its link is slow: the estimate says upgrade, timing says no
+                             : name === 'dev-liar' ? { ms_per_layer: m.ms_per_layer / 8, budget_mb: 40 * model.layer_bytes / 1e6, round_trip_ms: 1 } : null,
   makeLocal: (a, b) => page.createCpuEngine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }),
   log: (e) => { events.push(e); if (['device_measured', 'probe_failed', 'plan', 'chat_ready', 'worker_lost', 'answer_restarted', 'answer_continued', 'plan_waiting', 'upgrade_check', 'upgrade_start', 'upgraded', 'upgrade_failed', 'chain_on', 'chain_off', 'health_ok', 'health_failed'].includes(e.event)) console.log('  ' + JSON.stringify(e)); } });
 const links = {};
@@ -120,6 +122,25 @@ await new Promise((r) => setTimeout(r, 6000));
 const churn = JSON.stringify(fleet.current.layers) !== before || events.filter((e) => e.event === 'upgraded').length > 1;
 console.log(churn ? 'CHURN: re-planned for a small gain' : 'barely-better device: no re-plan (kept the chain)');
 if (churn) fails++;
+// 12-01 (Butch: plans "need to be tested", not estimated): a device whose numbers promise a faster
+// chain but whose link is slow: the crew switches, times the new chain on real words, finds it
+// slower and switches back (and doesn't try that plan again)
+{
+  fleet.health.speedIds = tok.encode(tokMod.chatPrompt([{ role: 'user', content: 'Count from 1 to 40, separated by commas.' }]));
+  fleet.measureWords = 8;
+  const keep = JSON.stringify(fleet.current.layers);
+  const [hostEnd, devEnd] = linkPair(120);
+  page.workerMain({ shardUrl: '/shard', wsUrl: '', connect: () => devEnd, onStatus: () => {} });
+  links['dev-liar'] = hostEnd; await fleet.add(hostEnd, 'dev-liar');
+  for (let i = 0; i < 400 && !events.some((e) => e.event === 'upgrade_reverted'); i++) await new Promise((r) => setTimeout(r, 250));
+  for (let i = 0; i < 400 && fleet.status !== 'ready'; i++) await new Promise((r) => setTimeout(r, 250));
+  const rv = events.find((e) => e.event === 'upgrade_reverted');
+  const back = JSON.stringify(fleet.current.layers) === keep;
+  const ok = rv && back && rv.measured_ms > rv.was_measured_ms;
+  console.log(ok ? `estimate said faster, timing said slower (${rv.was_measured_ms} -> ${rv.measured_ms} ms a word): switched back` : 'NO SWITCH BACK ' + JSON.stringify({ rv, back, now: fleet.current.layers }));
+  if (!ok) fails++;
+  fails += await ask('after switching back');
+}
 console.log(fails ? `${fails} FAILED` : 'PAGE FLEET: ALL PASS');
 fleet.close();
 process.exit(fails ? 1 : 0);

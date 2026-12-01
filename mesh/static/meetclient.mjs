@@ -335,21 +335,23 @@ export class MeetClient {
   close() { this.closed = true; clearInterval(this.renewTimer); clearTimeout(this.retryTimer); try { this.ws.close(); } catch (e) {} }
 }
 
-// How capable this device is of hosting (Butch 11-26: "that device taking over as host if
-// deemed faster/more capable"). The meeting point moves the lease to a candidate whose
-// score beats the host's by 25% for 3 minutes (Butch's machines count double until launch).
-// 0 = can't host. What the host role needs:
+// How suited this device is to host. 0 = can't host. What the host role needs:
 //   - a graphics chip (WebGPU) with room for the output layer + its own working memory
-//     (the 30B's output layer is 622 MB in bfloat16; the 235B's about the same)
-//   - a steady link to everyone: low round trip to the meeting point, and upload
-//   - staying put: plugged in, online a while (a phone on battery is a poor host)
-//   - speed for its own last layers + word picking (ms per layer from its probe)
+//   - a steady link to everyone (low round trip, upload) and staying put (plugged in, online a while)
+// 12-01 (Butch: "make sure super fast devices dont get stuck hosting.. would hate for a 5090 to be
+// designated host"; "any device can be host, my macbook shouldnt have any special code"): the host
+// only coordinates (the crew's layers are on devices), so among devices that can host, the one whose
+// layers are worth LEAST to the crew hosts: more memory and a faster chip mean it should carry
+// layers instead. The meeting point moves the lease to a candidate whose score beats the host's by
+// 25% for 3 minutes; every device is scored the same way.
 export function hostScore({ webgpu = false, memoryMb = 0, needMb = 1200, msPerLayer = 50, rttMs = 100,
                             uploadMbps = 5, plugged = true, onlineMin = 0, mobile = false } = {}) {
   if (!webgpu || memoryMb < needMb || mobile) return 0;
-  const room = Math.min(memoryMb / needMb, 4);              // more memory: more of its own layers, more answers at once
-  const speed = Math.min(20 / Math.max(msPerLayer, 0.5), 10); // 2 ms/layer -> 10, 20 ms/layer -> 1
+  const room = Math.min(memoryMb / needMb, 32);                 // how many layers' worth it could carry
+  const speed = Math.min(20 / Math.max(msPerLayer, 0.25), 80);  // how fast it would run them
+  const worth = room * speed;                                   // its value as a layer carrier
   const link = Math.min(uploadMbps / 10, 3) * (100 / (100 + rttMs));
   const steady = (plugged ? 1 : 0.3) * Math.min(1, 0.3 + onlineMin / 15);
-  return Math.round(100 * room * speed * link * steady) / 100;
+  // steeper than 1/worth so similar devices still separate past the meeting point's 25% margin
+  return Math.round(1e6 * link * steady / Math.pow(10 + worth, 1.5)) / 100;
 }
