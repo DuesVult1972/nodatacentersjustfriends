@@ -91,5 +91,7 @@ await report(d, 'net', [{ dev: 'pc1', role: 'device', mem: 700, tier: 'fast' }, 
 await report(d, 'net-9', [], false);
 const ph1 = await get(d, { dev: 'iphone1', role: 'device', mem: 200, tier: 'fast' });
 check(ph1.crew === 'net', `a phone-sized device joins the crew that answers, not an empty one (${ph1.crew}: ${ph1.why})`);
+const ph2 = await (await d.fetch(new Request('https://dir/crew?' + new URLSearchParams({ dev: 'iphone2', role: 'device', mem: 4096, tier: 'fast', phone: '1' })))).json();
+check(ph2.crew === 'net', `a phone offering 4 GB still helps the crew that answers (${ph2.crew}: ${ph2.why})`);
 console.log(fails ? `${fails} FAILED` : 'DIRECTORY: ALL PASS');
 process.exit(fails ? 1 : 0);

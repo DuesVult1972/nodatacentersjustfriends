@@ -92,6 +92,7 @@ export class Directory {
       const prev = url.searchParams.get('prev') || '';
       const model = (url.searchParams.get('model') || 'default').slice(0, 80);
       const tier = tierOf(url.searchParams.get('tier'));
+      const phone = url.searchParams.get('phone') === '1';   // 12-01: phones and tablets help, never start crews
       // 11-29 (Butch: reward people for bringing friends): a device that contributes for the first
       // time with a friend's invite link counts once for that friend
       const ref = (url.searchParams.get('ref') || '').slice(0, 40);
@@ -99,7 +100,7 @@ export class Directory {
         await this.ctx.storage.put('ref:' + dev, { by: ref, at: now });
         await this.ctx.storage.put('refs:' + ref, ((await this.ctx.storage.get('refs:' + ref)) || 0) + 1);
       }
-      const out = role === 'device' ? await this.placeDevice(dev, mem, prev, model, now, tier) : this.placeVisitor(dev, prev, model);
+      const out = role === 'device' ? await this.placeDevice(dev, mem, prev, model, now, tier, phone) : this.placeVisitor(dev, prev, model);
       return Response.json(out);
     }
     // 11-27: what each page is doing (its last events), so a stuck device can be diagnosed
@@ -245,7 +246,7 @@ export class Directory {
     return list;
   }
 
-  async placeDevice(dev, mem, prev, model, now, tier = '') {
+  async placeDevice(dev, mem, prev, model, now, tier = '', phone = false) {
     const need = await this.needMb(model);
     const full = need * this.cfg.FILL;
     const crews = this.crewsOf(model);
@@ -272,7 +273,9 @@ export class Directory {
     // answers, the biggest one; it never starts a crew of its own (11-27: phones did)
     // 11-29 (live: an iPhone offering 512 MB started its own "slow" crew, net-7, alone forever): a
     // device that can't hold an eighth of the model is a helper too, never a crew of its own
-    if (mem <= 0 || mem < need / 8) {
+    // 12-01 (live: an iPhone offering 4 GB was sent to an empty crew, alone): a phone or tablet
+    // (its memory test is capped low and its browser may drop it any time) is always a helper
+    if (mem <= 0 || mem < need / 8 || phone) {
       const best = crews.slice().sort((a, b) => (b.host && b.host.ready ? 1 : 0) - (a.host && a.host.ready ? 1 : 0) || this.memOf(b) - this.memOf(a))[0];
       return this.send(dev, mem > 0 ? mem : 0, best, model, now, 'helps a crew (passing files, checking math)', tier);
     }
