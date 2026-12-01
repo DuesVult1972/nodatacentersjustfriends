@@ -52,6 +52,20 @@ window.run = async (url, H) => {
   return { steps: A.length, passes, joined, worstCos: +worstCos.toFixed(6), worstRel: +worstRel.toExponential(2),
            one_by_one_ms: +sepMs.toFixed(1), joined_ms: +joinMs.toFixed(1), lone_ms: +loneMs.toFixed(1) };
 };
+// 11-30: the load-time swap check. One slow reading (a busy moment) doesn't stop a load; a
+// slowdown that repeats does. Slowness is made by delaying the GPU's "done" answers.
+window.slowLoad = async (url, slowCalls) => {
+  const Q = GPUQueue.prototype, B = GPUBuffer.prototype, wd = Q.onSubmittedWorkDone, ma = B.mapAsync;
+  let armed = 0;
+  const late = (f) => async function (...a) { const r = await f.apply(this, a); if (armed > 0) { armed--; await new Promise((ok) => setTimeout(ok, 60)); } return r; };
+  Q.onSubmittedWorkDone = late(wd); B.mapAsync = late(ma);
+  try {
+    const said = [];
+    const E = await createEngine(url, { maxCtx: 16, maxSessions: 1, onStatus: (t) => said.push(String(t)), onLayerStart: (l) => { if (l === 2) armed = slowCalls; } });
+    return { loaded: true, layers: E.manifest.end - E.manifest.start, rechecked: said.some((t) => /one slow reading/.test(t)) };
+  } catch (e) { return { loaded: false, error: String(e.message || e).slice(0, 160) }; }
+  finally { Q.onSubmittedWorkDone = wd; B.mapAsync = ma; }
+};
 window.ready = true;
 </script>`;
 const srv = http.createServer((req, res) => {
@@ -91,6 +105,14 @@ try {
   };
   const fix = JSON.parse(readFileSync(FIX + 'model', 'utf8'));
   check('dense test model, 2 layers: joined steps match one at a time', await ev(`run('/shard?start=0&end=2', ${fix.hidden})`));
+  {
+    const one = await ev(`slowLoad('/shard?start=0&end=4', 4)`);
+    const ok1 = one && one.loaded && one.layers === 4 && one.rechecked; if (!ok1) fails++;
+    console.log(`${ok1 ? 'ok  ' : 'FAIL'} one slow reading while loading doesn't stop the load: ${JSON.stringify(one)}`);
+    const rep = await ev(`slowLoad('/shard?start=0&end=4', 40)`);
+    const ok2 = rep && !rep.loaded && /partial:2:.*3 times/.test(rep.error); if (!ok2) fails++;
+    console.log(`${ok2 ? 'ok  ' : 'FAIL'} a slowdown that repeats still stops it (GPU swapping): ${JSON.stringify(rep)}`);
+  }
   if (process.env.MOE) {
     const big = JSON.parse(readFileSync(ROOT + 'mesh/static/hostfiles/model.json', 'utf8'));
     check("the crew's 30B (experts), 1 real layer: joined steps match one at a time", await ev(`run('/shard?model=${BIG}&start=0&end=1', ${big.hidden})`));

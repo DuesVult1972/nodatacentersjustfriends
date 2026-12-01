@@ -1468,7 +1468,16 @@ export async function createEngine(shardUrl, opts = {}) {
       if (chk && !chk.finite) throw partial(layer, 'wrong numbers from ' + chk.key);
       if (chk) {
         if (baseMs === null) baseMs = chk.ms;
-        else if (chk.ms > Math.max(4 * baseMs, baseMs + 8)) throw partial(layer, `layer ran ${(chk.ms / baseMs).toFixed(1)}x slower than the first`);
+        else if (chk.ms > Math.max(4 * baseMs, baseMs + 8)) {
+          // 11-30 (live: the RTX stopped at 3 layers from one slow reading just after its page
+          // reopened, and the crew then counted it as holding 3): a slow layer is measured twice
+          // more; only a slowdown that repeats means the GPU is swapping
+          const again = [];
+          for (let k = 0; k < 2; k++) { try { const c = await checkLayer(layer); if (c) again.push(c.ms); } catch (e) {} }
+          const best = again.length ? Math.min(...again) : chk.ms;
+          if (best > Math.max(4 * baseMs, baseMs + 8)) throw partial(layer, `layer ran ${(best / baseMs).toFixed(1)}x slower than the first (3 times)`);
+          sayP(`layer ${layer}: one slow reading (${chk.ms.toFixed(1)} ms), fine on re-check (${best.toFixed(1)} ms)`, 'muted');
+        }
       }
       sayP(`layer ${layer} proven (${n} of ${total})`, 'ok');
       if (opts.onLayerDone) await opts.onLayerDone(layer, m, n, total);
