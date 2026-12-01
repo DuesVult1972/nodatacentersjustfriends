@@ -388,9 +388,13 @@ export function makePhoneEdges({ head, embedKeep = null, embed4 = null, norm, ep
     for (const id of ids) fetched.set(id, got.get(id));
     return got;
   };
+  // 11-30: a row handed out is its own copy, made when it's read: the shared buffer was copied a
+  // step later, and when several answers asked at the same instant (their words sent together)
+  // one could overwrite another's row in between (jumbled words, phone test)
+  const widenCopy = (u16, off) => new Float32Array(widenFrom(u16, off));
   const exactRow = async (id, embedSide) => {
     if (embedSide && embedKeep) {
-      if (id < common) return widenFrom(embedKeep, id * H);
+      if (id < common) return widenCopy(embedKeep, id * H);
       if (embed4 && (!lookups || !readEmbedRows)) {        // 4-bit input row, no lookup
         const out = new Float32Array(H), qb = (id * H) >> 1, sb = id * groups;
         for (let g = 0; g < groups; g++) { const sc = embed4.scale[sb + g], o = qb + ((g * G) >> 1);
@@ -398,16 +402,16 @@ export function makePhoneEdges({ head, embedKeep = null, embed4 = null, norm, ep
         return out;
       }
       const got = await withDecoys([id], readEmbedRows);
-      return widenFrom(got.get(id), 0);
+      return widenCopy(got.get(id), 0);
     }
-    if (id < common) return widenFrom(keep, id * H);
+    if (id < common) return widenCopy(keep, id * H);
     if (!fetched.has(id)) await withDecoys([id], readRows);
-    return widenFrom(fetched.get(id), 0);
+    return widenCopy(fetched.get(id), 0);
   };
   return {
     vocab, hidden: H, model, eos: new Set(eos || []), phone: true,
     stats: { rare: 0, words: 0 },
-    async embed(id) { return new Float32Array(await exactRow(id, !!embedKeep)); },
+    async embed(id) { return exactRow(id, !!embedKeep); },
     async next(h) {
       let ss = 0;
       for (let i = 0; i < H; i++) ss += h[i] * h[i];
