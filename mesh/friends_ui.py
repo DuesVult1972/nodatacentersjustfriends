@@ -414,6 +414,19 @@ table.regions th, table.regions td { text-align: left; padding: 7px 6px; border-
 .gears { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
 .gear h3 { margin: 0 0 4px; font-size: 17px; }
 .gear.this { background: #fff3c4; }
+/* 12-01 (Butch: "whole gear page is too cluttered visually"): one line per device, extras fold away */
+.glist { display: grid; gap: 2px; margin-top: 8px; }
+.grow { border-radius: 10px; }
+.grow > summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 7px 8px; }
+.grow > summary::-webkit-details-marker, details.fold > summary::-webkit-details-marker { display: none; }
+.grow.this > summary { background: #fff3c4; border-radius: 10px; }
+.grow .what { font-size: 13px; color: var(--muted); }
+.grow .note { padding: 0 8px 8px; }
+details.fold > summary { list-style: none; cursor: pointer; font-weight: 800; display: flex; justify-content: space-between; align-items: center; }
+details.fold > summary::after { content: '+'; font-size: 20px; line-height: 1; }
+details.fold[open] > summary::after { content: '–'; }
+details.fold > .inner { margin-top: 10px; }
+.gear-foot { text-align: center; margin: 18px 0 8px; font-size: 14px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 """
 
@@ -1921,11 +1934,10 @@ function paintMap() {
 }
 // ---- gear ---------------------------------------------------------------------------------
 function scoutWhere() {
-  if (LOCAL.state === 'ready') return `Scout runs on this device (${LOCAL.model})` + (LOCAL.scout && LOCAL.scout.msPerToken ? `, about ${Math.round(LOCAL.scout.msPerToken)} ms per word` : '') + '. Quick answers never leave it.' + (WK.servesScout ? ' It also serves Scout to friends whose devices can’t run it.' : '');
-  if (LOCAL.state === 'loading') return `Scout is loading onto this device (${LOCAL.model})` + (LOCAL.proven ? `: ${LOCAL.proven} layers proven` : LOCAL.pct ? `: ${LOCAL.pct}%` : '') + '. Until then Scout answers from the network.';
-  if (LOCAL.state === 'failed') return 'Scout uses the network: ' + LOCAL.why;
-  const dec = store.get('qm_scout_local', null);
-  return dec && !dec.ok && dec.why ? 'Scout uses the network: ' + dec.why : 'Scout uses the network.';
+  // 12-01 (Butch: "word salad, most read as notes"): one plain line
+  if (LOCAL.state === 'ready') return 'On this device: your quick answers never leave it.';
+  if (LOCAL.state === 'loading') return 'Getting onto this device' + (LOCAL.pct ? ` (${LOCAL.pct}%)` : '') + '. Until then it answers from the network.';
+  return 'Answers from the network (this device can’t run it).';
 }
 // ---- pick the crew's model (11-29, Butch): the live one first; bigger open models unlock as the
 // network grows. Sizes are approximate 4-bit downloads (what a crew must hold between its devices).
@@ -2023,6 +2035,9 @@ window.saveNick = async () => {
   try { const r = await (await fetch('/profile', { method: 'POST', body: JSON.stringify({ dev: devId(), nick: v }) })).json(); clip(r.nick ? `You’re ${r.nick} on the leaderboard.` : 'Back to your fox name.', 'complete', 4000); } catch (e) {}
   loadRewards(true);
 };
+const GEAR_OPEN = new Set();   // which folded parts are open (kept across repaints)
+window.gearFold = (el, k) => { if (el.open) GEAR_OPEN.add(k); else GEAR_OPEN.delete(k); };
+const isOpen = (k) => GEAR_OPEN.has(k) ? ' open' : '';
 function paintRewards(fromLoad) {
   const box = $('#gear-rewards'); if (!box) return;
   if (!fromLoad) loadRewards(false);
@@ -2033,15 +2048,15 @@ function paintRewards(fromLoad) {
   const got = ACHIEVEMENTS.map(([k, label, why, ok]) => `<span class="chip${ok({ words: st.words || 0, friends: st.friends || 0 }) ? ' picked' : ''}" title="${esc(why)}">${esc(label)}</span>`).join(' ');
   const rows = lb && lb.top ? lb.top.slice(0, 10).map((r) => `<div class="lbrow${r.you ? ' you' : ''}"><span>${r.rank}.</span><b>${esc(r.nick)}${r.you ? ' (you)' : ''}</b><span>${r.words.toLocaleString()} words${r.friends ? ' · ' + r.friends + ' friend' + (r.friends === 1 ? '' : 's') : ''}</span></div>`).join('') : '';
   const mine = lb && lb.your_rank && !(lb.top || []).slice(0, 10).some((r) => r.you) ? `<div class="lbrow you"><span>${lb.your_rank}.</span><b>${esc(name)} (you)</b><span>${(st.words || 0).toLocaleString()} words</span></div>` : '';
-  const html = `<div class="card" style="margin-bottom:14px"><b>Friends &amp; rewards</b>
-    <div class="note">You’ve helped the crew write <b>${(st.words || 0).toLocaleString()}</b> words${st.friends ? ` and brought <b>${st.friends}</b> friend${st.friends === 1 ? '' : 's'}` : ''}. Every friend who joins makes the crew faster and brings bigger models closer.</div>
-    <div class="row" style="margin-top:10px;flex-wrap:wrap"><button class="btn small" onclick="shareInvite()">Invite a friend</button><button class="btn alt small" onclick="copyInvite()">Copy my invite link</button></div>
-    <div style="margin-top:12px"><b>Achievements</b><div class="chips" style="margin-top:6px">${got}</div></div>
-    <div style="margin-top:12px"><b>Leaderboard</b> <span class="note">most words helped${lb && lb.people ? ` · ${lb.people} helper${lb.people === 1 ? '' : 's'}` : ''}</span>
-      <div class="lb">${rows || '<div class="note">No one yet: press Contribute and be first.</div>'}${mine}</div></div>
-    <div class="row" style="margin-top:10px;align-items:center;flex-wrap:wrap"><span class="note">Your name on the board:</span>
-      <input id="nick-in" maxlength="24" value="${esc(st.nick || '')}" placeholder="${esc(foxName(dev))}" aria-label="Your name on the leaderboard" style="flex:1;min-width:140px">
-      <button class="btn alt small" onclick="saveNick()">Save</button></div></div>`;
+  const html = `<div class="card" style="margin-bottom:14px"><b>Friends</b>
+    <div class="note">You’ve helped write <b>${(st.words || 0).toLocaleString()}</b> words${st.friends ? ` and brought <b>${st.friends}</b> friend${st.friends === 1 ? '' : 's'}` : ''}. Every friend makes the crew faster.</div>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap"><button class="btn small" onclick="shareInvite()">Invite a friend</button></div>
+    <details class="fold" style="margin-top:12px"${isOpen('rw')} ontoggle="gearFold(this,'rw')"><summary class="note">Leaderboard &amp; achievements</summary><div class="inner">
+      <div class="chips">${got}</div>
+      <div class="lb" style="margin-top:10px">${rows || '<div class="note">No one yet: press Contribute and be first.</div>'}${mine}</div>
+      <div class="row" style="margin-top:10px;align-items:center;flex-wrap:wrap"><span class="note">Your name:</span>
+        <input id="nick-in" maxlength="24" value="${esc(st.nick || '')}" placeholder="${esc(foxName(dev))}" aria-label="Your name on the leaderboard" style="flex:1;min-width:140px">
+        <button class="btn alt small" onclick="saveNick()">Save</button><button class="btn alt small" onclick="copyInvite()">Copy invite link</button></div></div></details></div>`;
   if (box.dataset.html !== html && document.activeElement !== $('#nick-in')) { box.dataset.html = html; box.innerHTML = html; }
 }
 function paintGear() {
@@ -2049,40 +2064,42 @@ function paintGear() {
   if (!ST) { box.innerHTML = '<div class="card">Can’t reach the network right now.</div>'; return; }
   if (!$('#gear-mine')) box.innerHTML = '';
   const me = ST.me || {};
-  const cards = (ST.gear || []).map((d) => {
-    const tag = d.state === 'serving' ? '<span class="tag on">helping</span>' : d.state === 'standby' ? '<span class="tag wait">standing by</span>' : '<span class="tag">missing</span>';
-    return `<div class="card gear ${d.this ? 'this' : ''}"><h3>${esc(d.name)}${d.this ? ' · this device' : ''}</h3>${tag}` +
-      `<div class="note" style="margin-top:6px">${d.layers ? 'Carries layers ' + d.layers.join('–') + (d.pool === 'scout' ? ' of Scout’s model (Scout’s pool)' : ' of the crew model') + (d.pool === 'crew+scout' ? ', and serves Scout to others from its own copy' : '') : 'No assignment right now'}` +
-      `${d.model ? '<br>' + esc(d.model) : d.kind ? '<br>' + esc(d.kind) : ''}${d.ms_per_layer && d.ms_per_layer < 1e5 ? ' · ' + d.ms_per_layer + ' ms per layer' : ''}` +
-      `${d.memory_mb ? ' · held ' + d.memory_mb + ' MB in its memory test' : ''}` +
-      `<br>Verified work: ${d.work || 0} piece${d.work === 1 ? '' : 's'}</div></div>`;
-  }).join('');
+  const tagOf = (st) => st === 'serving' ? '<span class="tag on">helping</span>' : st === 'standby' ? '<span class="tag wait">standing by</span>' : '<span class="tag">missing</span>';
+  const rowsHtml = (ST.gear || []).map((d) => {
+    const what = d.layers ? (d.pool === 'scout' ? 'Scout ' : 'layers ') + d.layers.join('–') : 'no job yet';
+    const facts = [d.model || d.kind, d.ms_per_layer && d.ms_per_layer < 1e5 ? d.ms_per_layer + ' ms a layer' : '', d.memory_mb ? (d.memory_mb / 1024).toFixed(1) + ' GB tested' : '',
+                   `${d.work || 0} checked piece${d.work === 1 ? '' : 's'}`, d.pool === 'crew+scout' ? 'also serves Scout' : ''].filter(Boolean).map(esc).join(' · ');
+    const k = 'd:' + d.name;
+    return `<details class="grow${d.this ? ' this' : ''}"${isOpen(k)} ontoggle="gearFold(this,${esc(JSON.stringify(k))})"><summary><b>${esc(d.name)}${d.this ? ' (this one)' : ''}</b><span class="what">${esc(what)}</span>${tagOf(d.state)}</summary><div class="note">${facts}</div></details>`;
+  }).join('') + (ST.host_layers ? `<details class="grow"><summary><b>Host</b><span class="what">${ST.host_layers} layers</span><span class="tag on">helping</span></summary><div class="note">Coordinates the crew and carries its last layers.</div></details>` : '');
   const mine = WK.started ? `<div class="card" style="margin-bottom:14px"><b>This device</b> <span class="tag ${isOnline() ? 'on' : WK.cls === 'err' ? '' : 'wait'}">${isOnline() ? 'helping' : WK.cls === 'err' ? 'problem' : 'joining'}</span>
-      <div class="note">${esc(WK.now)}</div><div class="row" style="margin-top:8px"><button class="btn alt small" onclick="go('welcome')">See the steps</button>
-      <button class="btn alt small" id="clear-saved" onclick="clearSaved()">Remove saved layers</button><button class="btn alt small" id="stop-help" onclick="stopHelping()">Stop helping</button></div></div>` : '';
-  // always shown on desktop Chrome: load BEFORE Contribute so nothing downloads twice
-  const moveLayers = window.showDirectoryPicker ? `<div class="card" style="margin-bottom:14px"><b>Move saved layers</b> <span class="note">Same computer, other address (home Wi-Fi vs the website)? Save them to a folder on one, load them on the other before tapping Contribute.</span><div class="row" style="margin-top:8px"><button class="btn alt small" onclick="exportSaved()">Save layers to a folder</button><button class="btn alt small" onclick="importSaved()">Load layers from a folder</button></div>${MOVE_MSG ? `<div class="note" style="margin-top:8px"><b>${esc(MOVE_MSG)}</b></div>` : ''}</div>` : '';
+      <div class="note">${esc(WK.now)}</div><div class="row" style="margin-top:8px"><button class="btn alt small" onclick="go('welcome')">Details</button><button class="btn alt small" id="stop-help" onclick="stopHelping()">Stop helping</button></div></div>` : '';
+  // desktop Chrome only: move saved layers between this site and another address (load BEFORE Contribute)
+  const moveLayers = window.showDirectoryPicker ? `<div style="margin-top:14px"><b>Saved layers</b> <div class="note">Moving between addresses on this computer? Save them to a folder, then load them on the other before Contribute.</div><div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="btn alt small" onclick="exportSaved()">Save to a folder</button><button class="btn alt small" onclick="importSaved()">Load from a folder</button><button class="btn alt small" id="clear-saved" onclick="clearSaved()">Remove saved layers</button></div>${MOVE_MSG ? `<div class="note" style="margin-top:8px"><b>${esc(MOVE_MSG)}</b></div>` : ''}</div>`
+    : `<div style="margin-top:14px"><button class="btn alt small" id="clear-saved" onclick="clearSaved()">Remove saved layers</button></div>`;
   // two parts, each redrawn only when it changes: the joining device's card
   // updates with every engine line; the rest (settings buttons) must stay put
-  if (!$('#gear-mine')) box.innerHTML = '<div id="gear-mine"></div><div id="gear-rewards"></div><div id="gear-rest"></div>';
+  if (!$('#gear-mine')) box.innerHTML = '<div id="gear-mine"></div><div id="gear-rest-top"></div><div id="gear-rewards"></div><div id="gear-rest"></div>';
   paintRewards();
   const gm = $('#gear-mine'); if (gm.dataset.html !== mine) { gm.dataset.html = mine; gm.innerHTML = mine; }
-  const html = `<a class="card" href="/about" style="display:block;margin-bottom:14px;text-decoration:none;color:inherit"><b>How it works</b> <span class="note">decentralized AI on friends’ devices: who can see what, how it scales, where it’s going →</span></a>${moveLayers}<div class="card" style="margin-bottom:14px"><b>${me.eligible ? 'You can use the crew' : 'You can’t use the crew yet'}</b>
+  // can't use the crew yet (or not contributing): say so at the top, with the one button
+  const top = (!me.eligible || !(me.host || WK.started)) ? `<div class="card" style="margin-bottom:14px"><b>${me.eligible ? 'You can use the crew' : 'You can’t use the crew yet'}</b>
       <div class="note">${esc(me.why || '')}</div>
-      ${me.host || WK.started ? '' : '<button class="btn green" id="gear-join" style="margin-top:10px" onclick="go(\'welcome\')">' + (me.eligible ? 'Contribute this device again' : 'Join the crew') + '</button>'}</div>
-    <div class="gears">${cards || '<div class="card">No devices in the crew yet.</div>'}
-      ${ST.host_layers ? `<div class="card gear"><h3>Host Mac</h3><span class="tag on">helping</span><div class="note" style="margin-top:6px">Carries ${ST.host_layers} layers and runs the camp</div></div>` : ''}</div>
-    <div class="card" style="margin-top:14px"><b>Models</b><div class="note" id="scout-where">${esc(scoutWhere())}</div><div class="note" id="scout-net">Scout on the network: ${esc(ST.scout.where === 'pool' && ST.scout.pool ? `runs on a pool of ${ST.scout.pool.devices.length} device${ST.scout.pool.devices.length === 1 ? '' : 's'} (${ST.scout.pool.devices.join(', ')})` : ST.scout.where === 'host' ? 'runs on the host Mac' : 'off')} — ${ST.scout.available ? 'ready' : esc(ST.scout.why)}<br>
-      Crew: ${esc(ST.crew.model)} (Preview; the 235B is the goal, not live yet) — ${ST.crew.available ? 'ready' : esc(ST.crew.why)}<br>
-      Scout builds a prompt with you for requests of ${ST.route.min_words}+ words or ones asking for deeper work (${esc(ST.route.keywords.slice(0, 6).join(', '))}…).
-      Say “ask the crew” or “just you, Scout” to steer it.</div></div>
-    <div class="card" style="margin-top:14px"><b>Settings</b><div class="row" style="margin-top:8px">
-      <button class="btn alt" id="set-theme" onclick="toggleTheme()"></button><button class="btn alt" id="set-motion" onclick="toggleCalm()"></button><button class="btn alt" id="set-quotes" onclick="toggleQuotes()"></button></div>
+      ${me.host || WK.started ? '' : '<button class="btn green" id="gear-join" style="margin-top:10px" onclick="go(\'welcome\')">' + (me.eligible ? 'Contribute this device again' : 'Join the crew') + '</button>'}</div>` : '';
+  const gt = $('#gear-rest-top'); if (gt.dataset.html !== top) { gt.dataset.html = top; gt.innerHTML = top; }
+  const html = `<div class="card" style="margin-bottom:14px"><b>Your crew</b> <span class="note">${ST.crew.available ? 'ready' : 'getting ready'} · tap a device for details</span>
+      <div class="glist">${rowsHtml || '<div class="note">No devices in the crew yet.</div>'}</div></div>
+    <div class="card" style="margin-bottom:14px"><b>Models</b>
+      <div class="note"><b>Scout</b>, quick answers: <span id="scout-where">${esc(scoutWhere())}</span></div>
+      <div class="note"><b>The crew</b>, big answers: ${esc(String(ST.crew.model || '').replace(/-A3B.*$/, '').replace('Qwen3-', 'Qwen3 '))}</div></div>
+    <details class="card fold"${isOpen('set')} ontoggle="gearFold(this,'set')"><summary>Settings</summary><div class="inner">
+      <div class="row" style="flex-wrap:wrap"><button class="btn alt small" id="set-theme" onclick="toggleTheme()"></button><button class="btn alt small" id="set-motion" onclick="toggleCalm()"></button><button class="btn alt small" id="set-quotes" onclick="toggleQuotes()"></button></div>
       <div style="margin-top:12px"><b>Background</b>
         <div class="row" id="bg-pick" style="flex-wrap:wrap;gap:8px;margin-top:6px">
           ${[['cream', 'Cream', '#fff1d4'], ['sage', 'Sage', '#e4efdc'], ['mint', 'Mint', '#dcf2e8'], ['sky', 'Sky', '#e0eef7'], ['fog', 'Fog', '#ebede7']]
             .map(([k, n, c]) => `<button class="chip" data-bg="${k}" onclick="setBg('${k}')" aria-pressed="false"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid var(--ink);background:${c};vertical-align:-2px;margin-right:6px"></span>${n}</button>`).join('')}
-        </div></div></div>`;
+        </div></div>${moveLayers}</div></details>
+    <div class="gear-foot"><a href="/about">How it works →</a></div>`;
   const rest = $('#gear-rest');
   if (rest.dataset.html === html) return;   // unchanged: keep the buttons under the user's finger
   rest.dataset.html = html; rest.innerHTML = html;

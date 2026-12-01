@@ -586,6 +586,7 @@ export function fromF16(u16) {
 }
 
 let frameIds = 1;
+export const HOP_QUIET = { ms: 30000, maxMs: 180000 };    // tests set them short
 export const REMOTE_FRAME_BYTES = { max: 200000 };   // tests set it small to force pieces
 export const LOAD_STALL = { ms: 5 * 60000 };          // tests set it short      // unique across every device link: a chain's reply can come back on any of them
 
@@ -697,9 +698,20 @@ export class ChainStage {
     const H = X.length / n;
     const first = this.stages[0];
     const rid = frameIds++;
+    // 12-01 (test: 4 private answers + 1 text answer at once on slow devices: each device works
+    // through the queued openings one by one, and the last reply came back 2 ms after a fixed
+    // 30 s limit; every retry then piled the same work on again): a step fails only when the
+    // chain has gone quiet for 30 s (its last device answers nothing at all, for anyone), or
+    // after 3 minutes whatever happens
+    const sent = Date.now();
     const reply = new Promise((resolve, reject) => {
-      const t = setTimeout(() => { done(); reject(new Error(`${this.name}: no reply in 30s`)); }, 30000);
-      const done = () => { clearTimeout(t); for (const st of this.stages) st.waits.delete(rid); };
+      const t = setInterval(() => {
+        const now = Date.now(), heard = Math.max(...this.stages.map((st) => st.lastHeard || 0));
+        if (now - sent < HOP_QUIET.ms) return;
+        if (now - heard < HOP_QUIET.ms && now - sent < HOP_QUIET.maxMs) return;
+        done(); reject(new Error(`${this.name}: no reply in ${Math.round((now - sent) / 1000)}s`));
+      }, 1000);
+      const done = () => { clearInterval(t); for (const st of this.stages) st.waits.delete(rid); };
       const w = { resolve: (r) => { done(); resolve(r); }, reject: (e) => { done(); reject(e); } };
       for (const st of this.stages) st.waits.set(rid, w);
     });

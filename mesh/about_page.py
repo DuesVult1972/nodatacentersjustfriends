@@ -26,8 +26,9 @@ BODY = r"""
     <ul>
       <li><b>One big model, split up.</b> The crew’s model (Qwen3 30B today) is cut into 48 layers.
         Each device holds a run of layers, and a question passes from device to device, one word at a time.</li>
-      <li><b>Any device can be the host.</b> The host is just a role: whichever capable browser fits best
-        coordinates the crew. If it leaves, another takes over by itself.</li>
+      <li><b>Any device can be the host.</b> The host is just a role, and it only coordinates. So the
+        device whose layers matter least takes it: the fastest graphics chips keep running layers. If the
+        host leaves, another takes over by itself.</li>
       <li><b>Each device is tested first.</b> Its memory is filled with real data and every byte is read back,
         so the crew never gives a device more than it can really hold. Speed is measured the same way.</li>
       <li><b>Layers come from the public model.</b> Devices download their layers from Hugging Face and check
@@ -92,8 +93,9 @@ BODY = r"""
       <li><b>The devices in the middle see numbers, not words.</b> But be honest with yourself: researchers have
         shown those numbers can be turned back into much of the original text by someone skilled.
         No known method fully hides a conversation from the devices computing it at home-internet speed.</li>
-      <li><b>On a phone,</b> keeping your words on the device is an option (a one-time download of about
-        700 MB). Without it, the crew’s host sees your question as text.</li>
+      <li><b>On a phone too,</b> your words stay on the device: it does the same first and last step
+        (a one-time download of about 340 MB, kept for next time). A phone that can’t (not enough
+        room) says so on the question, and then the crew’s host sees that question as text.</li>
       <li><b>For anything sensitive, use a friends-only crew.</b> Make a crew code and share it only with people
         you trust: only their devices compute your conversations.</li>
       <li><b>Your internet address</b> is visible to the devices you connect with, as on any peer-to-peer app.

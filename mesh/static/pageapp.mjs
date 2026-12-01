@@ -57,8 +57,10 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     return { model, edges, tok: makeTokenizer(tokData), chatPrompt: promptFor(model),
              makeLocal: (a, b) => engine(`/shard?model=${encodeURIComponent(model.shard_model)}&start=${a}&end=${b}`, { onStatus: () => {}, maxSessions: 4 }) };
   };
-  // words stay on this device: computers run the first and last step; phones opt in (docs/PRIVACY.md)
-  const phoneWords = ls.get('ndc_phone_words') === '1';
+  // words stay on this device: computers run the first and last step; phones too, by default
+  // (12-01, Butch: "i thought all that was fixed?" -- phones were opt-in with no way to opt in, so
+  // every phone sent its crew questions to the host as text). ndc_phone_words=0 turns it off.
+  const phoneWords = ls.get('ndc_phone_words') !== '0';
   const phoneKit = async ({ lookups = true } = {}) => {
     const model = await fetch('/host/model').then(need);
     const tok = makeTokenizer(await fetch('/host/tokenizer.json').then(need));
@@ -84,7 +86,22 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     hubEdges(model.model_id, '', fetch).then(() => { if (c.askKitP && !c.fleet) c.askKitP = hostKit(which, { gpu: true }); }).catch(() => {});
     return kit;
   };
-  const askKit = mobile ? (phoneWords ? phoneKit : null) : computerKit;
+  // a phone tries once and remembers, like Scout: free storage first; a page the browser closes
+  // while the kit loads is remembered as a no. A phone that can't keeps asking, as text, and the
+  // question's progress line says so plainly (never silently)
+  const phoneKitSafe = async () => {
+    const was = ls.get('ndc_kit_phone') || '';
+    if (was.startsWith('no')) throw Object.assign(new Error(was.slice(3)), { noKit: true });
+    if (!was) {
+      let est = null; try { est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null; } catch (e) {}
+      if (est && est.quota && est.quota - (est.usage || 0) < 0.8e9) { ls.set('ndc_kit_phone', 'no:not enough free storage on this phone'); throw Object.assign(new Error('not enough free storage on this phone'), { noKit: true }); }
+      ls.set('ndc_kit_phone', 'no:the browser closed the page while this phone got ready');   // replaced when it's ready
+    }
+    try { const kit = await phoneKit(); ls.set('ndc_kit_phone', 'ok'); return kit; }
+    catch (e) { if (!was) ls.set('ndc_kit_phone', 'no:' + String(e && e.message || e).slice(0, 80)); throw Object.assign(e, { noKit: true }); }
+  };
+  const askKit = mobile ? (phoneWords && !String(ls.get('ndc_kit_phone') || '').startsWith('no') ? phoneKitSafe : null) : computerKit;
+  const phoneAsText = () => mobile ? (!phoneWords ? 'turned off on this phone' : String(ls.get('ndc_kit_phone') || '').startsWith('no') ? String(ls.get('ndc_kit_phone')).slice(3) : '') : '';
   // 11-29: an invite link with ?ref= remembers the friend who shared it (their credit comes when
   // this device first helps); never this device itself
   try { const ref = new URLSearchParams(location.search).get('ref'); if (ref && /^[A-Za-z0-9_-]{4,40}$/.test(ref) && !ls.get('ndc_ref') && ref !== ls.get('qm_dev')) ls.set('ndc_ref', ref); } catch (e) {}
@@ -229,6 +246,8 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       }
       j.progress = was;
     }
+    const why = phoneAsText() || (c.wordsAsText || '');
+    if (why) { j.privacy = 'text'; j.progress = `This phone sends your question to the crew's host as text (${why})`; }
     const out = await c.chat(messages, { maxTokens, onText: (w, all) => { if (!j.cancelled && onText) onText(all); },
                               onRestart: () => { if (onText) onText(''); }, onQueued: (n) => { j.queue_position = n; } });
     // 11-28 (live: a Deep Brief finished with nothing on screen): the finished answer is what

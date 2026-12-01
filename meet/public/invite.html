@@ -1,1 +1,40 @@
-<!doctype html><title>invite</title><p>Got an invite code?</p>
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>No Data Centers, Just Friends</title>
+<style>body{margin:0;font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;background:#f6f8f7;color:#17201c}
+main{max-width:380px;padding:24px;text-align:center}img{width:120px;border-radius:24px}
+input{font:inherit;padding:12px;border-radius:10px;border:1px solid #cfd8d3;width:100%;margin:12px 0}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:12px 18px;background:#1f7a55;color:#fff;width:100%}</style></head>
+<body><script>
+// 11-26: a browser that was invited before never gets stuck here (two devices sat on this
+// screen after a test move lost the code): use the code this browser saved, once per tab
+try {
+  const saved = JSON.parse(localStorage.getItem("ndc_token") || '""');
+  const q = new URLSearchParams(location.search);
+  const go = () => location.replace(location.pathname.replace(/invite([.]html)?$/, "") + "?token=" + encodeURIComponent(saved) + location.hash);
+  if (saved && !q.get("token") && !sessionStorage.getItem("ndc_autojoin")) {
+    sessionStorage.setItem("ndc_autojoin", "1");
+    go();
+  } else if (saved) {
+    // never a dead end for an invited browser: keep trying every 2 minutes (the host may
+    // be down, or the code may come back); a stranger with no saved code is left alone
+    setTimeout(go, 120000);
+  }
+} catch (e) {}
+</script><main><img src="/static/fox/hero.webp" alt=""><h1>You need an invite</h1>
+<p>This is a small, invite-only test. Type the code a friend gave you.</p>
+<form onsubmit="event.preventDefault(); location.href='/?token=' + encodeURIComponent(document.getElementById('c').value.trim())">
+<input id="c" placeholder="invite code" autofocus autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Invite code"><button>Join</button></form></main>
+<script>
+// dashes go in by themselves (Butch 11-21; came back 11-29 after the move off the old host): after
+// each finished code word, for a space, and before the number; capitals become small letters.
+// No code word is the start of another, so a finished word is never ambiguous.
+const W = new Set(["acorn", "amber", "anchor", "apple", "arrow", "aspen", "autumn", "badger", "bagel", "bamboo", "banjo", "barn", "basil", "beach", "beacon", "bean", "bear", "beaver", "berry", "birch", "biscuit", "bison", "blossom", "blue", "bluff", "boat", "bonfire", "boot", "brook", "bubble", "buckle", "bunny", "butter", "cabin", "cactus", "camel", "candle", "canoe", "canyon", "caramel", "cargo", "carrot", "castle", "cedar", "cello", "chalk", "cherry", "chess", "chili", "cider", "cinder", "citrus", "clay", "clover", "cloud", "cobalt", "cocoa", "comet", "compass", "coral", "cotton", "cougar", "cove", "coyote", "crane", "creek", "cricket", "crow", "cub", "cupcake", "daisy", "dawn", "delta", "denim", "desert", "dew", "dingo", "dolphin", "dove", "dragon", "drift", "drum", "dune", "eagle", "echo", "elk", "ember", "fable", "falcon", "fawn", "feather", "fern", "fiddle", "field", "fig", "finch", "firefly", "fjord", "flame", "flint", "fog", "forest", "fossil", "fox", "frost", "garden", "gecko", "geyser", "ginger", "glacier", "glade", "gnome", "goat", "gold", "goose", "granite", "grape", "grove", "gull", "harbor", "hazel", "heron", "hickory", "hill", "honey", "horizon", "husky", "iris", "island", "ivy", "jade", "jasper", "jelly", "juniper", "kayak", "kelp", "kettle", "kiwi", "koala", "lagoon", "lake", "lantern", "lark", "lava", "lemon", "lily", "lime", "linen", "llama", "lotus", "lynx", "maple", "marble", "marsh", "meadow", "melon", "mesa", "mint", "moose", "moss", "moth", "mountain", "mule", "nectar", "nest", "nutmeg", "oak", "oasis", "ocean", "olive", "onyx", "orbit", "orchid", "otter", "owl", "paddle", "panda", "pansy", "parrot", "peach", "pebble", "pecan", "pepper", "pine", "pinto", "plum", "pond", "poppy", "prairie", "puffin", "pumpkin", "quail", "quartz", "quill", "rabbit", "radish", "rain", "raven", "reed", "reef", "ridge", "river", "robin", "rocket", "rose", "ruby", "saddle", "sage", "salmon", "sandal", "sequoia", "shell", "sierra", "silver", "sketch", "sky", "slate", "sparrow", "spruce", "squash", "star", "stone", "storm", "sunset", "swan", "tide", "tiger", "timber", "toast", "topaz", "trail", "trout", "tulip", "tundra", "turtle", "valley", "velvet", "violet", "walnut", "walrus", "wave", "whale", "willow", "wind", "wolf", "wren", "yak", "yarrow", "zebra", "zinnia", "acre", "bloom", "gravel", "hammock", "igloo", "nugget"]), box = document.getElementById("c");
+box.addEventListener("input", (e) => {
+  if ((e.inputType || "").startsWith("delete") || box.selectionStart !== box.value.length) return;
+  let v = box.value.toLowerCase().replace(/[\s._]+/g, "-").replace(/-+/g, "-").replace(/([a-z])(\d)/g, "$1-$2");
+  const parts = v.split("-");
+  if (parts.length <= 4 && W.has(parts[parts.length - 1])) v += "-";
+  if (v !== box.value) box.value = v;
+});
+</script></body></html>

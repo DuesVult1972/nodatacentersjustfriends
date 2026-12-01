@@ -8,7 +8,7 @@ const { privateCrewOf, newCrewCode } = await import(ROOT + 'mesh/static/contribu
 const PORT = 9900 + Math.floor(Math.random() * 90);
 const meet = spawn('npx', ['wrangler', 'dev', '--local', '--var', 'CREWS_CACHE_S:0', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-pv-${PORT}`,
   '--var', 'GATHER_MS:300', '--var', 'TICK_MS:250', '--var', 'REPORT_MS:500', '--var', 'NEED_MB:1000', '--var', 'FILES_ORIGIN:',
-  '--var', 'HOST_TRUST:owner', '--var', 'OWNER_KEY:test-owner-key'], { cwd: ROOT + 'meet', stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  '--var', 'HOST_TRUST:owner', '--var', 'OWNER_KEY:test-owner-key', '--var', 'DIAG_KEY:test-diag-key'], { cwd: ROOT + 'meet', stdio: ['ignore', 'pipe', 'pipe'], detached: true });
 let mlog = ''; meet.stdout.on('data', (d) => { mlog += d; }); meet.stderr.on('data', (d) => { mlog += d; });
 const kill = () => { try { process.kill(-meet.pid, 'SIGKILL'); } catch (e) {} };
 setTimeout(() => { console.log('FAIL: over 2 minutes'); kill(); process.exit(1); }, 120000).unref();
@@ -46,6 +46,14 @@ try {
   check(crews.includes('net') && !crews.some((c) => c.startsWith('p_')), `the directory never lists it (${crews.join(', ')})`);
   const placed = await (await fetch(`${BASE}/crew?${TOK}&dev=newphone1&role=visitor`)).json();
   check(!placed.crew.startsWith('p_'), `a stranger's questions never go to it (sent to ${placed.crew})`);
+  // 12-01 (alpha prep): pages send their reports; only the owner reads them
+  const sent = await fetch(`${BASE}/diag?${TOK}`, { method: 'POST', body: JSON.stringify({ dev: 'diagdev1', name: 'test', events: [{ event: 'x' }] }) });
+  const big = await fetch(`${BASE}/diag?${TOK}`, { method: 'POST', body: JSON.stringify({ dev: 'diagdev2', events: ['y'.repeat(70000)] }) });
+  const anyone = await fetch(`${BASE}/diag?${TOK}`), wrong = await fetch(`${BASE}/diag?${TOK}`, { headers: { 'X-Diag-Key': 'guess' } });
+  const ownerRead = await fetch(`${BASE}/diag?${TOK}`, { headers: { 'X-Diag-Key': 'test-diag-key' } });
+  const pages = ownerRead.ok ? (await ownerRead.json()).pages : {};
+  check(sent.ok && big.status === 413 && anyone.status === 403 && wrong.status === 403 && !!pages.diagdev1 && !pages.diagdev2,
+    `diagnostics: a page's report is taken (${sent.status}), a huge one refused (${big.status}); reading needs the owner's key (none ${anyone.status}, wrong ${wrong.status}, owner ${ownerRead.status})`);
 } catch (e) { console.log('FAIL ' + (e.stack || e.message)); fails++; }
 for (const m of open) { try { m.close(); } catch (e) {} }
 kill();

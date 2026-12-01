@@ -293,14 +293,18 @@ export class Contributor {
   _onHost({ dev, me, epoch, why, force = false }) {
     // the same host again under a new epoch (its lease lapsed and came straight back):
     // nothing changes for anyone - no relinking, no re-planning
-    if (dev && dev === this.hostDev && ((me && this.role === 'host') || (!me && this.role === 'device'))) {
+    // 12-01 (test: answers restarted, then garbled, while the host's lease lapsed and came back):
+    // people asking keep their link too (they were treated as if the host had changed)
+    if (dev && dev === this.hostDev && ((me && this.role === 'host') || (!me && (this.role === 'device' || this.role === 'visitor')))) {
       this.log({ event: 'contribute_same_host', host: dev, epoch, why });
       return;
     }
     // 11-27: "no host" right after the meeting point comes back (the lease ran out while it
     // was gone): the host keeps its crew for a while and claims the lease again; only if
     // someone else gets it, or nobody does in 30 s, does the crew stop
-    if (!dev && !force && ((this.role === 'host' && this.fleet) || (this.role === 'device' && this.link))) {
+    // 12-01 (outage test, 1 run in 3: a visitor's question died with "the host changed" in that
+    // blip): someone asking keeps their link through it too
+    if (!dev && !force && ((this.role === 'host' && this.fleet) || (this.role === 'device' && this.link) || (this.role === 'visitor' && this.chatLink && this.hostDev))) {
       this.log({ event: 'contribute_host_grace', epoch, why });
       clearTimeout(this.graceTimer);
       const g0 = this.gen;
@@ -746,15 +750,34 @@ export class Contributor {
       try {
         if (this.fleet && this.kit) return await this.queue.run(this.dev, 1, () => this._answer(messages, maxTokens, { onText, onRestart }), onQueued);
         if (!this.meet.host) throw new Error('no host right now');
-        if (!this.chatLink) this.chatLink = this.meet.linkToHost(20000, 'chat');
-        const link = await this.chatLink;
-        if (this.askKit) {
+        if (!this.chatLink) {
+          const p = this.chatLink = this.meet.linkToHost(20000, 'chat');
+          // 12-01: a link that closes (the host went, an outage) is forgotten, so the next ask opens a
+          // fresh one; a link that stays open is kept through a lease renewal (same host)
+          p.then((l) => l && l.addEventListener && l.addEventListener('close', () => { if (this.chatLink === p) this.chatLink = null; }), () => { if (this.chatLink === p) this.chatLink = null; });
+        }
+        let link = await this.chatLink;
+        if (link && link.readyState !== undefined && link.readyState !== 'open' && link.readyState !== 1) {   // closed while kept
+          this.chatLink = null; throw new Error('the link to the host closed');   // retried below (limited)
+        }
+        if (this.askKit && !this.wordsAsText) {
           // 11-29: a retry carries on from the words already written (the crew gets them as the
           // start of its reply) instead of starting the answer over
           const base = soFar;
           const msgs = base ? messages.slice(0, -1).concat([{ ...messages[messages.length - 1], content: (String(messages[messages.length - 1].content).includes(REPLY_START) ? String(messages[messages.length - 1].content) : String(messages[messages.length - 1].content) + REPLY_START) + base }]) : messages;
-          const more = await this._askPrivate(link, msgs, Math.max(1, maxTokens - Math.round(base.length / 4)),
-            { onText: (w, all) => { soFar = base + all; if (onText) onText(w, soFar); }, onQueued });
+          let more;
+          try {
+            more = await this._askPrivate(link, msgs, Math.max(1, maxTokens - Math.round(base.length / 4)),
+              { onText: (w, all) => { soFar = base + all; if (onText) onText(w, soFar); }, onQueued });
+          } catch (e) {
+            // 12-01: a phone that can't keep its words (the kit didn't fit) asks as text from now on,
+            // and says so (the app shows why on the question)
+            if (!e || !e.noKit) throw e;
+            this.wordsAsText = String(e.message || 'this phone could not keep its words').slice(0, 100);
+            this.askKitP = null;
+            this.log({ event: 'words_as_text', why: this.wordsAsText });
+            continue;
+          }
           return base + more;
         }
         return await new Promise((ok, bad) => {

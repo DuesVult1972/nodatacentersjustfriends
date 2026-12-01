@@ -232,7 +232,16 @@ export default {
       return env.MEET.get(env.MEET.idFromName(crew)).fetch(stamp(req, env));
     }
     if (path === '/diag' && env.DIR) {                 // 11-27: pages report what they're doing
-      return env.DIR.get(env.DIR.idFromName(dirName('default'))).fetch(stamp(new Request('https://dir/diag', { method: req.method, body: req.method === 'POST' ? await req.text() : undefined }), env));
+      // 12-01 (alpha prep; audit item 2): anyone with the invite may send their page's report
+      // (small), but only the owner reads them: reports carry device names and what each did
+      let body;
+      if (req.method === 'POST') {
+        body = await req.text();
+        if (body.length > 64000) return Response.json({ error: 'report too big' }, { status: 413 });
+      } else if (!env.DIAG_KEY || !same(req.headers.get('X-Diag-Key') || '', env.DIAG_KEY)) {
+        return Response.json({ error: 'owner only' }, { status: 403 });
+      }
+      return env.DIR.get(env.DIR.idFromName(dirName('default'))).fetch(stamp(new Request('https://dir/diag', { method: req.method, body }), env));
     }
     if (path === '/read' && req.method === 'GET') return readPage(url.searchParams.get('url') || '');
     if (path === '/profile' && req.method === 'POST' && env.DIR) {

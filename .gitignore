@@ -18,3 +18,15 @@ node_modules/
 fixtures/
 scout_files/
 kit_files/
+# built by scripts/export_page.py (deployed, not kept in git)
+meet/public/about.html
+meet/public/host/
+meet/public/hub/
+meet/public/install/
+meet/public/kit/
+meet/public/lite.html
+meet/public/network.html
+meet/public/scout/
+meet/public/shader.js
+meet/public/shardmeta/
+meet/public/static/

@@ -152,24 +152,26 @@ try {
     e.close();
   });
 
-  await test("Butch's machine: preferred (owner bonus), host hands over cleanly after the hold", async () => {
+  // 12-01 (Butch: "my macbook shouldnt have any special code"): no owner bonus; a clearly
+  // better device (more than 25% above the host, held for the hold time) takes over cleanly
+  await test('a clearly better device takes over: the host hands over cleanly after the hold', async () => {
     a.onHandover = (m) => a.send({ op: 'release', epoch: a.epoch });   // drains, then releases
-    const ian = await new Peer('ian-mac', { score: 8, owner: true }).ready();   // 8 x 2 = 16 > 10 x 1.25
+    const better = await new Peer('dev-better', { score: 16 }).ready();   // 16 > 10 x 1.25
     const h = await a.waitFor((m) => m.op === 'handover', vars.HOLD_MS + 4000, 'handover');
-    assert.equal(h.to, 'ian-mac');
-    await c.waitHost('ian-mac', 5000);
+    assert.equal(h.to, 'dev-better');
+    await c.waitHost('dev-better', 5000);
     assert.equal((c.msgs.filter((m) => m.op === 'host').at(-1) || {}).why, 'handed over');
     a.onHandover = null;
-    globalThis.ian = ian;
+    globalThis.better = better;
   });
 
   await test('handover timeout: a host that ignores the handover loses the lease anyway', async () => {
-    const ian = globalThis.ian;
+    const better = globalThis.better;
     const big = await new Peer('dev-big', { score: 100 }).ready();      // 100 > 16 x 1.25
-    await ian.waitFor((m) => m.op === 'handover', vars.HOLD_MS + 4000, 'handover');   // ian ignores it
+    await better.waitFor((m) => m.op === 'handover', vars.HOLD_MS + 4000, 'handover');   // it ignores it
     await c.waitHost('dev-big', vars.DRAIN_MS + 4000);
     assert.match((c.msgs.filter((m) => m.op === 'host').at(-1) || {}).why, /timed out/);
-    big.close(); ian.close();
+    big.close(); better.close();
   });
 
   await test('newer code: a page on old code is told to reload', async () => {
@@ -181,7 +183,7 @@ try {
   await test('no capable device: the host leaves, nobody can host, everyone hears "no host"', async () => {
     a.send({ op: 'candidate', score: 0 });
     await sleep(300);
-    // dev-big and ian closed; a withdrew; host was dev-big -> gone
+    // dev-big and dev-better closed; a withdrew; host was dev-big -> gone
     await c.waitFor((m) => m.op === 'host' && m.dev === null, 6000, 'host null');
   });
 

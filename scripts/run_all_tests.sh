@@ -21,4 +21,5 @@ run relay             env RELAY=1 node scripts/contribute_test.mjs $O $R
 run memtest_browser   node scripts/memtest_browser_test.mjs
 run joined_browser    node scripts/joined_browser_test.mjs
 run page_browser      node scripts/page_browser_test.mjs $O $R
+run meet_unit         bash -c 'cd meet && npm test'
 run python            .venv/bin/python3 -m unittest discover -s tests -t .

@@ -158,18 +158,32 @@ try {
     check(r0.text === want0 && Date.now() - t0 > 6000, `a private answer longer than the host's idle limit finishes whole (${((Date.now() - t0) / 1000).toFixed(1)} s vs a 6 s limit)`);
     for (const p of Object.values(people)) p.pvIdleMs = 0;
   }
+  // 12-01 (phones keep their words by default now): a phone whose kit can't load still gets its
+  // answer, sent as text, and the reason is kept (the app shows it on the question)
+  if (!process.env.SKIP_NOKIT) {
+    await join('nokit', 'laptop', false, { askKit: async () => { throw Object.assign(new Error('test: no room for the kit'), { noKit: true }); } });
+    for (let i = 0; i < 80 && !people.nokit.meet.host; i++) await sleep(250);
+    const [p1, want1] = Object.entries(ref)[1];
+    const r1 = await ask('nokit', p1);
+    check(r1.text === want1 && people.nokit.wordsAsText === 'test: no room for the kit' && events.some((e) => e.event === 'words_as_text' && e.who === 'nokit'),
+      `a phone that can't keep its words still gets the right answer, as text, and says why (${JSON.stringify(people.nokit.wordsAsText)})`);
+  }
   // 11-29 (live: Deep Brief's 4 parts at once never finished on the private path): 4 private
   // questions at once, from one asker, all finish with the right words
   {
     const qs = Object.entries(ref); const four = [qs[0], qs[1], qs[2], qs[0]];
-    const t0 = Date.now();
-    const rs = await Promise.race([Promise.all(four.map(([p]) => ask('private', p))), sleep(240000).then(() => null)]);
+    const t0 = Date.now(), ev0 = events.length;
+    let rs;
+    try { rs = await Promise.race([Promise.all(four.map(([p]) => ask('private', p))), sleep(240000).then(() => null)]); }
+    catch (e) { if (process.env.DEBUG4) for (const e2 of events.slice(ev0 - 40)) if (!/^(device_progress|contribute_status)$/.test(e2.event)) console.log('      ev', e2.who, JSON.stringify(e2).slice(0, 200)); throw e; }
+    if (process.env.DEBUG4) for (const e of events.slice(ev0)) if (!/^(say|device_progress|contribute_status)$/.test(e.event)) console.log('      ev', e.who, JSON.stringify(e).slice(0, 220));
     const okAll = rs && rs.every((r, i) => r.text === four[i][1]);
+    if (globalThis.NDC_EVICTED && globalThis.NDC_EVICTED.length) console.log('      conversations dropped on devices:', JSON.stringify(globalThis.NDC_EVICTED.slice(-8)));
     check(okAll, `4 private questions at once all finish with the right words (${rs ? ((Date.now() - t0) / 1000).toFixed(0) + ' s' : 'HUNG for 4 min'})`);
     if (rs && !okAll) rs.forEach((r, i) => { if (r.text !== four[i][1]) console.log(`  DIFF (4 at once #${i}) ${JSON.stringify(r.text)}`); });
   }
   const textAsks = events.filter((e) => e.event === 'chat_ask' && e.who === 'laptop').length - asksBefore;
-  check(textAsks === 3, `the host got text only from the plain asker (${textAsks} text questions, all from "plain")`);
+  check(textAsks === 4, `the host got text only from the plain asker and the phone without its kit (${textAsks} text questions: 3 plain + 1)`);
   if (PHONE) {
     check(steps > 0 && mism === 0, `phone copy picked the same word as the full output layer every time (${steps} words, ${mism} different)`);
     console.log(`      rare finalists fetched: ${phoneStats.rare} (in ${rowFetches} fetches of ${rowsFetched} rows with decoys); phone output step ${(nextMs / Math.max(1, steps)).toFixed(0)} ms a word here`);

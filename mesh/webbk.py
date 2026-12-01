@@ -883,6 +883,14 @@ const NOSLEEP_MP4 = "data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjM
 // so a device moved from layers 6-10 to 4-10 reuses 6-9 and downloads only 4-5
 // (11-17: each range change re-downloaded everything; the Mac mini's 1.1 GB
 // took 8 minutes), and a dropped download restarts at its layer, not at zero.
+// 12-01: a conversation's memory dropped to make room for another (more conversations than
+// this device keeps): an answer still writing in it would come out as garbage. Kept for the
+// device's diagnostics and tests.
+function noteEvict(gone, forId, kvSets) {
+  if (gone === 'chat' || gone === 'probe') return;
+  const e = { gone, for: forId, kept: [...kvSets.keys()], t: Date.now() };
+  const list = (globalThis.NDC_EVICTED = globalThis.NDC_EVICTED || []); list.push(e); if (list.length > 50) list.shift();
+}
 async function loadLayers(shardUrl, opts = {}) {
   const u = new URL(shardUrl, typeof location !== 'undefined' && location.href ? location.href : 'http://host/');
   const start = +u.searchParams.get('start'), end = +u.searchParams.get('end');
@@ -1657,6 +1665,7 @@ export async function createEngine(shardUrl, opts = {}) {
         const victim = [...kvSets.entries()].find(([k]) => k !== 'local') || kvSets.entries().next().value;
         const [oldId, oldKv] = victim;
         kvSets.delete(oldId); if (oldKv !== kv) dropKv(oldKv);
+        noteEvict(oldId, id, kvSets);
       }
       m = makeKv(); kvSets.set(id, m);
     }
@@ -3295,7 +3304,7 @@ export async function createCpuEngine(shardUrl, opts = {}) {
     let m = kvSets.get(id);
     if (m) { kvSets.delete(id); kvSets.set(id, m); }
     else {
-      while (kvSets.size >= MAX_SESSIONS) kvSets.delete(kvSets.keys().next().value);
+      while (kvSets.size >= MAX_SESSIONS) { const gone = kvSets.keys().next().value; kvSets.delete(gone); noteEvict(gone, id, kvSets); }
       m = makeKv(); kvSets.set(id, m);
     }
     kv = m;
