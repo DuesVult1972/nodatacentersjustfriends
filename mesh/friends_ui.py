@@ -257,6 +257,13 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .tag.on { background: var(--green); color: #fff; } .tag.wait { background: var(--mustard); }
 /* ---- thread ------------------------------------------------------------- */
 #thread { padding: 16px 0 200px; display: flex; flex-direction: column; gap: 14px; }
+/* 12-01 (Butch: "add time stamps to chats when you swipe over"): swipe left (or scroll sideways on
+   a trackpad) and every message slides over to show when it was sent, like iMessage */
+#thread { transition: transform .22s ease-out; touch-action: pan-y; }
+#thread.peeking { transition: none; }
+#thread > .msg { position: relative; }
+#thread > .msg[data-time]::after { content: attr(data-time); position: absolute; right: -76px; top: 50%; transform: translateY(-50%);
+  width: 68px; text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; pointer-events: none; }
 .msg.new { animation: rise .3s ease-out; }
 @keyframes rise { from { transform: translateY(10px); opacity: 0; } to { transform: none; opacity: 1; } }
 .msg.user { align-self: flex-end; max-width: 86%; background: var(--sky); border: var(--bw) solid var(--ink);
@@ -632,6 +639,16 @@ const QUOTES = [
   ['Every man has a property in his own person: this nobody has any right to but himself.', 'John Locke, Second Treatise of Government (1689)'],
   ['The natural progress of things is for liberty to yield, and government to gain ground.', 'Thomas Jefferson, letter to Edward Carrington (1788)'],
   ['If men were angels, no government would be necessary.', 'James Madison, Federalist No. 51 (1788)'],
+  // 12-01 (Butch: "George Orwell 1984 or similar quotes too"): short lines, word for word
+  ['War is peace. Freedom is slavery. Ignorance is strength.', 'George Orwell, 1984 (1949)'],
+  ['Who controls the past controls the future: who controls the present controls the past.', 'George Orwell, 1984 (1949)'],
+  ['Freedom is the freedom to say that two plus two make four. If that is granted, all else follows.', 'George Orwell, 1984 (1949)'],
+  ['If you want a picture of the future, imagine a boot stamping on a human face — for ever.', 'George Orwell, 1984 (1949)'],
+  ['Big Brother is watching you.', 'George Orwell, 1984 (1949)'],
+  ['All animals are equal, but some animals are more equal than others.', 'George Orwell, Animal Farm (1945)'],
+  ['Political language… is designed to make lies sound truthful and murder respectable, and to give an appearance of solidity to pure wind.', 'George Orwell, “Politics and the English Language” (1946)'],
+  ['Tradition means giving votes to the most obscure of all classes, our ancestors. It is the democracy of the dead.', 'G.K. Chesterton, Orthodoxy (1908)'],
+  ['The madman is not the man who has lost his reason. The madman is the man who has lost everything except his reason.', 'G.K. Chesterton, Orthodoxy (1908)'],
   ['No data centers. Just friends.', 'Scout'],
 ];
 let idleT = null, lastQuote = -1, heroQuoteUntil = 0;
@@ -1087,6 +1104,32 @@ const BUILD = {
     return p;
   },
 };
+function stampOf(at) {
+  const d = new Date(at), now = new Date();
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return time;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return 'Yesterday ' + time;
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + time;
+}
+// swipe left to see the times; let go and they slide away
+(function swipeTimes() {
+  let x0 = 0, y0 = 0, on = false, wheelT = 0;
+  const th = () => $('#thread');
+  const set = (dx) => { const t = th(); if (t) t.style.transform = dx ? `translateX(${Math.max(-76, Math.min(0, dx))}px)` : ''; };
+  document.addEventListener('touchstart', (e) => { if (!e.target.closest || !e.target.closest('#thread')) return; x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; on = false; }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!e.target.closest || !e.target.closest('#thread')) return;
+    const dx = e.touches[0].clientX - x0, dy = e.touches[0].clientY - y0;
+    if (!on && dx < -12 && Math.abs(dx) > Math.abs(dy) * 1.5) { on = true; th().classList.add('peeking'); }
+    if (on) set(dx);
+  }, { passive: true });
+  document.addEventListener('touchend', () => { if (!on) return; on = false; const t = th(); if (t) t.classList.remove('peeking'); set(0); }, { passive: true });
+  document.addEventListener('wheel', (e) => {
+    if (!e.target.closest || !e.target.closest('#thread') || Math.abs(e.deltaX) < Math.abs(e.deltaY) || e.deltaX <= 2) return;
+    set(-76); clearTimeout(wheelT); wheelT = setTimeout(() => set(0), 1500);
+  }, { passive: true });
+})();
 function render(scroll) {
   const th = $('#thread'); if (!th || !CUR) return;
   const keep = new Set();
@@ -1099,12 +1142,13 @@ function render(scroll) {
     if (!p) { p = (BUILD[m.kind] || BUILD.fox)(m); if (render.ready) p.el.classList.add('new'); nodes.set(m.key, p); }
     if (th.children[i] !== p.el) th.insertBefore(p.el, th.children[i] || null);
     p.up();
+    const at = m.at || m.t0; if (at && !p.el.hidden) { const t = stampOf(at); if (p.el.dataset.time !== t) p.el.dataset.time = t; }
   });
   for (const [k, p] of nodes) if (!keep.has(k)) { p.el.remove(); nodes.delete(k); }
   render.ready = true;
   if (scroll) window.scrollTo(0, document.body.scrollHeight);
 }
-function pushMsg(c, m) { m.key = uid(); c.msgs.push(m); touch(c); if (CUR === c && VIEW === 'chat') render(true); return m; }
+function pushMsg(c, m) { m.key = uid(); if (!m.at) m.at = Date.now(); c.msgs.push(m); touch(c); if (CUR === c && VIEW === 'chat') render(true); return m; }
 function upd(c) { save(); if (CUR === c && VIEW === 'chat') render(); paintStop(); }
 // Stop (Butch 11-21): a circle with a square, beside Send, while Scout or the crew is
 // answering in this chat. Send stays: you can keep chatting while the crew works.

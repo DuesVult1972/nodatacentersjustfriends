@@ -109,7 +109,7 @@ export class Directory {
       const r = await req.json().catch(() => null);
       if (r && /^[A-Za-z0-9_-]{4,40}$/.test(r.dev || '')) {
         // 11-28: saved (the directory sleeps between posts and woke up with nothing)
-        await this.ctx.storage.put('diag:' + r.dev, { at: now, name: String(r.name || '').slice(0, 40), state: r.state || {}, events: (Array.isArray(r.events) ? r.events : []).slice(-40) });
+        await this.ctx.storage.put('diag:' + r.dev, { at: now, name: String(r.name || '').slice(0, 40), state: r.state || {}, events: (Array.isArray(r.events) ? r.events : []).slice(-40), timing: (Array.isArray(r.timing) ? r.timing : []).slice(-30) });
       }
       return Response.json({ ok: true });
     }

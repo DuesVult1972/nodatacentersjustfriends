@@ -127,7 +127,9 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       fetch('/diag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dev: c.dev, name: c.name,
         state: { role: c.role, host: c.meet && c.meet.host, crew: c.crew, contributing: c.contributing, fleet: c.fleet ? c.fleet.status : null,
                  link: !!c.link, ua: UA.slice(0, 80), code },
-        events: L.slice(-40).map((e) => { const o = { ...e }; delete o.facts; return JSON.stringify(o).slice(0, 300); }) }) }).catch(() => {});
+        events: L.slice(-40).map((e) => { const o = { ...e }; delete o.facts; return JSON.stringify(o).slice(0, 300); }),
+        // 12-01: timings kept apart (pings and other chatter push them out of the last 40)
+        timing: L.filter((e) => e.event === 'private_timing' || e.event === 'brief_phase').slice(-30).map((e) => JSON.stringify(e).slice(0, 300)) }) }).catch(() => {});
     } catch (e) {}
   };
   setInterval(diag, 60000)  /* 11-28: was 15 s (Cloudflare's daily limit) */; setTimeout(diag, 3000);
@@ -312,7 +314,11 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const ck = j.ckpt = j.ckpt || {};                  // saved progress (picks up after a reload)
     j.progress = ck.topics ? 'Picking up where it left off…' : 'Predicting what you’ll ask next…';
     if (!ck.topics) ck.v = 2;                          // 11-30: topics are predicted next questions
+    // 12-01 (Butch: "really slow" on the iPad; measure first): how long each phase takes
+    let tPhase = Date.now();
+    const phase = (name) => { (window.NDC_LOG ||= []).push({ event: 'brief_phase', phase: name, secs: +((Date.now() - tPhase) / 1000).toFixed(1), parts: (ck.parts || []).length }); tPhase = Date.now(); };
     let topics = ck.topics || parseList(await crewAsk(j, [{ role: 'user', content: PLAN_PROMPT(request.slice(-3000)) }], PLAN_TOKENS));
+    phase('plan');
     ck.topics = topics; saveJobs();
     // 11-28 (Butch: "a 4 part answer.. not sure why for my prompt"): a request one answer covers
     // gets one answer, not research parts and a brief
@@ -346,6 +352,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const wave1 = [['The answer', ANSWER_PART]].concat(topics.slice(0, WAVE - 2).map(asQ), [['What you might not have thought of', BLIND_SPOT]]);
     const rest = topics.slice(WAVE - 2).map(asQ);
     await wave(wave1, '', `Wave 1 (${wave1.length} at once)`);
+    phase('wave 1');
     // 11-30 (Butch: wave 2 back, #179): the crew reads what wave 1 found and names what to work
     // out next on top of it (topics the plan named that didn't fit wave 1 go first); wave 2
     // answers those all at once, carrying wave 1's key facts
@@ -357,14 +364,16 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       const seen = new Set(parts.map((p) => p.title.toLowerCase()));
       ck.next = rest.concat(next.map(asQ)).filter(([t]) => !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase())).slice(0, WAVE);
       saveJobs();
+      phase('reading wave 1');
     }
-    if (ck.next && ck.next.length) await wave(ck.next, facts().slice(0, 1800), `Wave 2 (${ck.next.length} at once, building on wave 1)`);
+    if (ck.next && ck.next.length) { await wave(ck.next, facts().slice(0, 1800), `Wave 2 (${ck.next.length} at once, building on wave 1)`); phase('wave 2'); }
     if (!parts.length) throw new Error('no part finished');
     j.progress = 'Writing your brief…';
     const before = ck.brief || '';                     // words of the brief written before a reload
     j.text = before;
     await crewAsk(j, ctx.concat([{ role: 'user', content: BRIEF_ONE(request, facts()) + (before ? REPLY_PREFIX + before : '') }]),
       Math.max(60, BRIEF_TOKENS - Math.round(before.length / 4)), (all) => { j.text = before + all; ck.brief = j.text; });
+    phase('brief');
     j.deep = { messages, parts };
   }
 

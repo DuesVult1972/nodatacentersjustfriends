@@ -710,9 +710,13 @@ export class Contributor {
         const out = await fwdDirect(pos, X, n);
         return out.subarray((n - 1) * H, n * H);
       };
+      // 12-01 (Butch: Deep Brief "really slow" on the iPad; measure before deciding): where each
+      // private answer's time goes - this device's own steps vs waiting on the crew
+      const tm = { t0: Date.now(), edge: 0, crew: 0, open: 0 };
+      const timed = async (k, f) => { const t = performance.now(); try { return await f(); } finally { tm[k] += performance.now() - t; } };
       const ids = tok.encode(chatPrompt(messages));
       const X = new Float32Array(ids.length * H);
-      for (let r = 0; r < ids.length; r++) X.set(await edges.embed(ids[r]), r * H);   // a phone may fetch a rare word's row
+      for (let r = 0; r < ids.length; r++) X.set(await timed('edge', () => edges.embed(ids[r])), r * H);   // a phone may fetch a rare word's row
       // one frame if it fits a data channel message (~256 KB); longer prompts go in pieces
       const per = Math.max(1, Math.floor(200000 / (H * 4)));
       let out = null;
@@ -720,19 +724,25 @@ export class Contributor {
       const rowsPer = firstLink ? perDirect : per;
       for (let r = 0; r < ids.length; r += rowsPer) {
         const k = Math.min(rowsPer, ids.length - r);
-        out = await step(r, X.subarray(r * H, (r + k) * H), k);
+        out = await timed('crew', () => step(r, X.subarray(r * H, (r + k) * H), k));
       }
-      let next = await edges.next(out);
+      tm.open = Date.now() - tm.t0;
+      let next = await timed('edge', () => edges.next(out));
       const dec = tok.decoder();
       let text = '', n = 0, pos = ids.length;
       while (!edges.eos.has(next) && n < maxTokens) {
         n++; words = n;
         const w = dec(next); text += w; if (onText) onText(w, text);
         if (n === maxTokens) break;
-        out = await step(pos, await edges.embed(next), 1);
+        const x = await timed('edge', () => edges.embed(next));
+        out = await timed('crew', () => step(pos, x, 1));
         pos += 1;
-        next = await edges.next(out);
+        next = await timed('edge', () => edges.next(out));
       }
+      const st = edges.stats || {};
+      this.log({ event: 'private_timing', words: n, prompt_words: ids.length, secs: +((Date.now() - tm.t0) / 1000).toFixed(1), open_s: +(tm.open / 1000).toFixed(1),
+                 own_ms_word: Math.round(tm.edge / Math.max(1, n)), crew_ms_word: Math.round(tm.crew / Math.max(1, n)), direct: !!firstLink,
+                 rare_looked_up: st.rare || 0, rare_4bit: (st.approx || 0) + (st.approxIn || 0), phone: !!edges.phone });
       return text;
     } finally {
       clearInterval(alive);
