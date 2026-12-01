@@ -309,7 +309,7 @@ body[data-view="chat"] footer.composer .wrap { max-width: 1120px; }
 .crew .band.ready { background: var(--green); color: #fff; }
 .crew .meanwhile { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 2px; font-size: 14px; color: var(--muted); }
 .crew .band.failed, .crew .band.cancelled { background: var(--coral); }
-.crew .st { font-family: var(--display); font-weight: 900; font-size: 17px; }
+.crew .st { font-family: var(--display); font-weight: 800; font-size: 15px; }
 .crew .inner { padding: 10px 14px 12px; }
 .track { list-style: none; margin: 4px 0 8px; padding: 0; display: flex; gap: 4px; flex-wrap: wrap; }
 .track li { flex: 1; min-width: 92px; font-size: 12px; font-weight: 800; text-align: center; padding: 6px 4px;
@@ -958,13 +958,14 @@ function crewTrack(m) {
   return [['Prompt built', 1], [m.queue_position ? `In line (#${m.queue_position})` : 'In line', 2], ['Crew working', 3], ['Answer ready', 4]]
     .map(([t, i]) => [t, i < stage || (i === 4 && s === 'ready') ? 'done' : i === stage && live ? 'now' : '']);
 }
+const niceModel = (s) => String(s).replace(/-A\d+B.*$/, '').replace(/^Qwen3-/, 'Qwen3 ');
 function crewText(m) {
   if (m.status === 'waiting') return 'Waiting for your device to finish joining, then it goes';
   const age = (Date.now() - (m.t0 || 0)) / 1000, live = m.status === 'queued' || m.status === 'processing';
   if (live && age < 2.5) return 'Firing up the crew!';
   if (m.status === 'queued') return 'Waiting for a free crew' + (m.queue_position ? ` (#${m.queue_position} in line)` : '');
   if (m.status === 'processing' && ST && ST.crew && ST.crew.recovering) return 'A device dropped, so the crew is reloading its part. Your answer picks up where it left off.';
-  if (m.status === 'processing') return m.progress ? 'The crew is on it: ' + m.progress : 'The crew is working on it…';
+  if (m.status === 'processing') return m.progress || 'The crew is working on it…';
   if (m.status === 'ready') return 'The crew figured it out!';
   if (m.status === 'failed') return 'The trail got bumpy.';
   if (m.status === 'cancelled') return 'Called off.';
@@ -998,6 +999,7 @@ const BUILD = {
     return p;
   },
   brief(m) {   // the brief Scout built; editable until it's sent
+    if (m.auto) { const p = { el: el('div', '') }; p.el.hidden = true; p.up = () => {}; return p; }   // 12-01: just the question again; not shown
     const p = botShell(m, 'clever');
     const card = el('div', 'brief', p.col);
     el('h3', '', card, m.sent ? 'The brief the crew got' : 'The brief for the crew');
@@ -1058,17 +1060,10 @@ const BUILD = {
     p.bell.onclick = () => askPing(m);
     p.off = el('button', 'btn alt small', p.band, 'Call off'); p.off.dataset.act = 'call-off';
     p.off.onclick = () => { if (m.status === 'waiting') { m.status = 'cancelled'; upd(CUR); return; } fetch('/jobs/' + m.job + '/cancel', { method: 'POST' }); };
+    // 12-01 (Butch: "the whole screen is full of this nonsense"): the status line and the answer;
+    // no step pills, no explanations
     p.inner = el('div', 'inner', p.card);
-    p.track = el('ol', 'track', p.inner);
-    p.why = el('details', 'why', p.inner);
-    el('summary', '', p.why, 'Why the wait?');
-    el('p', '', p.why, 'There’s no data center here. The crew is friends’ phones, tablets and computers, each carrying a slice of one big model. ' +
-      'A few big jobs can share the crew at once; when it’s busy, a job waits its turn. That’s why Scout helps build a sharp prompt first: one good answer beats five retries.');
-    p.mean = el('div', 'meanwhile', p.inner);
-    el('span', '', p.mean, 'You don’t have to wait here: start another chat, and I’ll pop up at the top when this is ready.');
-    const nc = el('button', 'btn alt small', p.mean, '+ Start another chat'); nc.type = 'button';
-    nc.onclick = () => go('chat/' + newChat(CUR && CUR.project).id);
-    p.body = el('div', 'body', p.inner); p.body.style.marginTop = '8px';
+    p.body = el('div', 'body', p.inner);
     p.err = el('div', 'note', p.inner);
     p.retry = el('button', 'btn alt small retry', p.col, 'Try again'); p.retry.style.marginTop = '6px'; p.retry.onclick = () => retry(m);
     // 11-25 Deep Brief: change one detail; only the parts it touches are redone
@@ -1080,16 +1075,12 @@ const BUILD = {
       const live = m.status === 'queued' || m.status === 'processing';
       const age = Date.now() - (m.t0 || 0);
       setPose(p, m.status === 'failed' ? 'surprised' : live && age < 2500 ? 'calling' : live ? 'map' : m.status === 'ready' ? 'complete' : 'clever');
-      p.who.textContent = 'The crew' + (m.model ? ' · ' + m.model : '') + ' · Preview';
+      p.who.textContent = 'The crew' + (m.model ? ' · ' + niceModel(m.model) : '');
       p.band.className = 'band ' + (m.status || ''); p.st.textContent = crewText(m);
       show(p.dots, live || m.status === 'waiting'); show(p.off, live || m.status === 'waiting');
-      show(p.mean, live || m.status === 'waiting');
       show(p.bell, live && 'Notification' in window && !m.ping);
-      const tr = crewTrack(m), sig = JSON.stringify(tr);
-      if (p.trackSig !== sig) { p.trackSig = sig; p.track.innerHTML = ''; for (const [t, c] of tr) el('li', c, p.track, t); }
-      show(p.why, live);
       renderBody(p.body, m.content, live);
-      show(p.body, !!m.content);
+      show(p.body, !!m.content); show(p.inner, !!m.content || m.status === 'failed');
       p.err.textContent = m.status === 'failed' ? (m.error || '') : ''; show(p.err, m.status === 'failed');
       show(p.chg, m.status === 'ready' && !!m.brief && !!m.job); show(p.retry, m.status === 'failed');
     };
@@ -1464,14 +1455,12 @@ function startBuild(c, goal, why) {
   // to the crew: Scout plans the questions, the crew answers them in parallel waves and
   // writes one brief, with things you didn't ask about.
   c.build = { goal, auto: true };
-  pushMsg(c, { kind: 'fox', pose: 'calling', text: `Ooh, this one’s crew-sized (${why}). I’ll plan the questions and the crew will answer them all at once, then write you one brief.`,
-    sub: store.get('ndc_explained', false) ? 'It includes things you didn’t ask about.' :
-      'The crew is friends’ devices pooled together. Big jobs take a few minutes, so feel free to keep browsing or start another chat. Your brief will include things you didn’t ask about.' });
-  store.set('ndc_explained', true);
+  // 12-01 (Butch, iPad: "the whole screen is full of this nonsense"): one short line
+  pushMsg(c, { kind: 'fox', pose: 'calling', text: 'This one’s for the crew. I’ll ping you when your brief is ready.' });
   clip('Planning the questions for the crew…', 'thinking', 5000);
   const note = projNote(c).trim();
   const brief = goal.trim() + (note ? '\n\n' + (note.startsWith('About this project') ? note : 'About this project: ' + note).slice(0, 1600) : '');
-  sendBrief(pushMsg(c, { kind: 'brief', text: brief, sent: false }));
+  sendBrief(pushMsg(c, { kind: 'brief', text: brief, sent: false, auto: true }));
 }
 function startOver(m) {
   const c = CUR; c.build = null; m.sent = true; m.cancelled = true;

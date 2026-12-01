@@ -171,9 +171,23 @@ export async function savedPhoneKit(model, { base = '', fetchFn = fetch, onProgr
         const meta = await m.json();
         const buf = async (n) => { const r = await cache.match(key(n)); if (!r) throw new Error('missing ' + n); return r.arrayBuffer(); };
         const rows = await hubRows(model, { base, fetchFn });
+        // 12-01 (live, iPad: Hugging Face said 429 and every question failed): the 4-bit input
+        // rows were never saved, so a saved kit had no way to write a rare question word without a
+        // lookup. Saved now; a copy saved before this gets just those two files once
+        let embed4 = null;
+        if (!meta.tied) {
+          try { embed4 = { q: new Uint8Array(await buf('embed_q')), scale: new Float32Array(await buf('embed_scale')) }; }
+          catch (e) {
+            try {
+              const f = await sitePhoneKit(model, { base, fetchFn, onProgress, only: ['embed_q', 'embed_scale'] });
+              if (f && f.embed_q) { embed4 = { q: new Uint8Array(f.embed_q), scale: new Float32Array(f.embed_scale) };
+                try { await cache.put(key('embed_q'), new Response(f.embed_q)); await cache.put(key('embed_scale'), new Response(f.embed_scale)); } catch (e2) {} }
+            } catch (e2) { embed4 = null; }
+          }
+        }
         return { head: { q: new Uint8Array(await buf('q')), scale: new Float32Array(await buf('scale')), keep: new Uint16Array(await buf('keep')),
                          vocab: meta.vocab, H: meta.H, common: meta.common },
-                 embedKeep: meta.tied ? null : new Uint16Array(await buf('embed')), norm: new Float32Array(await buf('norm')),
+                 embedKeep: meta.tied ? null : new Uint16Array(await buf('embed')), embed4, norm: new Float32Array(await buf('norm')),
                  eps: meta.eps, eos: meta.eos, model: meta.model, readRows: rows.readRows, readEmbedRows: rows.readEmbedRows };
       }
     } catch (e) { /* rebuild */ }
@@ -188,6 +202,7 @@ export async function savedPhoneKit(model, { base = '', fetchFn = fetch, onProgr
       const put = (n, b) => cache.put(key(n), new Response(b));
       await put('q', kit.head.q); await put('scale', kit.head.scale); await put('keep', kit.head.keep); await put('norm', kit.norm);
       if (kit.embedKeep) await put('embed', kit.embedKeep);
+      if (kit.embed4) { await put('embed_q', kit.embed4.q); await put('embed_scale', kit.embed4.scale); }
       await cache.put(key('meta'), new Response(JSON.stringify({ vocab: kit.head.vocab, H: kit.head.H, common: kit.head.common,
         tied: !kit.embedKeep, eps: kit.eps, eos: kit.eos, model: kit.model })));
     } catch (e) { /* storage full: it works, just downloads again next time */ }
@@ -215,11 +230,11 @@ export async function hubRows(model, { base = '', fetchFn = fetch } = {}) {
   return { meta: M, readRows: (ids) => rowsOf(M.head[0], ids), readEmbedRows: M.tied ? null : (ids) => rowsOf(M.embed[0], ids) };
 }
 
-export async function sitePhoneKit(model, { base = '', fetchFn = fetch, onProgress = null } = {}) {
+export async function sitePhoneKit(model, { base = '', fetchFn = fetch, onProgress = null, only = null } = {}) {
   const r = await fetchFn(`${base}/kit/${encodeURIComponent(model)}/meta.json`);
   if (!r.ok) return null;
   const meta = await r.json();
-  const total = Object.values(meta.files).reduce((a, f) => a + f.bytes, 0);
+  const total = Object.entries(meta.files).filter(([n]) => !only || only.includes(n)).reduce((a, [, f]) => a + f.bytes, 0);
   let got = 0;
   const file = async (name) => {
     const f = meta.files[name]; if (!f) return null;
@@ -235,6 +250,10 @@ export async function sitePhoneKit(model, { base = '', fetchFn = fetch, onProgre
     if (h !== f.sha256) throw new Error('kit file failed its checksum: ' + name);
     return out.buffer;
   };
+  if (only) {                                  // 12-01: just these files (a saved kit missing a part)
+    const got = await Promise.all(only.map(file));
+    return Object.fromEntries(only.map((n, i) => [n, got[i]]));
+  }
   const [q, scale, keep, norm, embed, eq, escale] = await Promise.all(['q', 'scale', 'keep', 'norm', 'embed', 'embed_q', 'embed_scale'].map(file));
   const rows = await hubRows(model, { base, fetchFn });
   return { head: { q: new Uint8Array(q), scale: new Float32Array(scale), keep: new Uint16Array(keep), vocab: meta.vocab, H: meta.H, common: meta.common },

@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 const ROOT = new URL('..', import.meta.url).pathname;
 const MODEL = 'Qwen3-30B-A3B-2507-AWQ.q4';
-const { sitePhoneKit, makePhoneEdges } = await import(ROOT + 'mesh/static/pagehost.mjs');
+const { sitePhoneKit, savedPhoneKit, makePhoneEdges } = await import(ROOT + 'mesh/static/pagehost.mjs');
 let fails = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) fails++; };
 const local = (u) => { try { return Promise.resolve(new Response(readFileSync(ROOT + 'meet/public' + decodeURIComponent(String(u))))); } catch (e) { return Promise.resolve(new Response('', { status: 404 })); } };
@@ -32,6 +32,22 @@ const r1 = await phoneNoNet.embed(150000).then((v) => v, (e) => 'threw: ' + e.me
 const r2 = await phoneNoNet.embed(150001).then((v) => v, (e) => 'threw: ' + e.message);   // while lookups are paused
 check(r1 instanceof Float32Array && r2 instanceof Float32Array && phoneNoNet.stats.approxIn === 2,
   `a rare question word whose lookup is refused (and the next, while paused) gets its 4-bit row (${typeof r1 === 'string' ? r1 : 'ok'}, ${typeof r2 === 'string' ? r2 : 'ok'})`);
+// 12-01 (live, iPad): a kit saved before the 4-bit input rows were kept, then Hugging Face says 429
+// to everything: loading the saved kit fetches those rows once, and a rare question word still works
+{
+  const store = new Map();
+  globalThis.caches = { open: async () => ({ match: async (k) => store.has(k) ? new Response(store.get(k)) : undefined,
+                                             put: async (k, r) => { store.set(k, await r.arrayBuffer()); } }) };
+  const first = await savedPhoneKit(MODEL, { fetchFn: local });          // builds and saves it
+  const savedNow = [...store.keys()].some((k) => k.endsWith('/embed_q'));
+  for (const k of [...store.keys()]) if (/embed_(q|scale)$/.test(k)) store.delete(k);   // as saved by the old code
+  const again = await savedPhoneKit(MODEL, { fetchFn: local });
+  const e2 = makePhoneEdges({ ...again, readRows: refuseAll, readEmbedRows: refuseAll });
+  const rr = await e2.embed(150002).then((v) => v, (e) => 'threw: ' + e.message);
+  check(first.embed4 && savedNow && again.embed4 && rr instanceof Float32Array && [...store.keys()].some((k) => k.endsWith('/embed_q')),
+    `a saved kit keeps its 4-bit input rows (an old saved copy gets them once), so a rare question word works with Hugging Face refusing (${typeof rr === 'string' ? rr : 'ok'})`);
+  delete globalThis.caches;
+}
 // a computer's first questions: no lookups at all, rare words' inputs from the 4-bit table
 const noNet = () => Promise.reject(new Error('no lookups allowed'));
 const quiet = makePhoneEdges({ ...kit, readRows: noNet, readEmbedRows: noNet, lookups: false });

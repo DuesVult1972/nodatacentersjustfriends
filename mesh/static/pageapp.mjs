@@ -240,7 +240,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     if (!crewReady()) {
       const was = j.progress;
       for (let i = 0; i < 180 && !crewReady() && !j.cancelled; i++) {
-        j.progress = 'Waiting for the crew to finish getting ready (your question goes out the moment it is)';
+        j.progress = 'Waiting for the crew to get ready';
         await new Promise((ok) => setTimeout(ok, 5000));
         if (i % 3 === 2) await pollCrews();
       }
