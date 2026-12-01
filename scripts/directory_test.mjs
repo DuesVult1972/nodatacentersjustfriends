@@ -84,5 +84,12 @@ await report(d, 'net', [{ dev: 'macbook1', role: 'device', mem: 700 }, { dev: 'p
 const woke = makeDir(d._store);
 const after = (await (await woke.fetch(new Request('https://dir/crews'))).json()).crews;
 check(after.some((c) => c.crew === 'net' && c.devices === 2), `a directory that slept still knows the crews (${after.length} crew)`);
+// 12-01 (live: an iPhone pressing Contribute was moved into an empty leftover crew, alone): with a
+// crew answering, a phone-sized device joins it, and an empty crew never counts as forming
+d = makeDir();
+await report(d, 'net', [{ dev: 'pc1', role: 'device', mem: 700, tier: 'fast' }, { dev: 'mac1', role: 'device', mem: 700, tier: 'slow' }], true);
+await report(d, 'net-9', [], false);
+const ph1 = await get(d, { dev: 'iphone1', role: 'device', mem: 200, tier: 'fast' });
+check(ph1.crew === 'net', `a phone-sized device joins the crew that answers, not an empty one (${ph1.crew}: ${ph1.why})`);
 console.log(fails ? `${fails} FAILED` : 'DIRECTORY: ALL PASS');
 process.exit(fails ? 1 : 0);

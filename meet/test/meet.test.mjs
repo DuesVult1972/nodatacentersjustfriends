@@ -180,6 +180,19 @@ try {
     old.close();
   });
 
+  // 12-01 (live): a host that stops renewing but stays connected (a closed lid, a background
+  // tab) used to win its lease straight back every time; after two lapses another device hosts
+  await test('a host that keeps missing its renewals gives way to another device', async () => {
+    const quiet = await new Peer('dev-quiet', { score: 500 }).ready();
+    await c.waitHost('dev-quiet', vars.HOLD_MS + vars.DRAIN_MS + 6000);
+    quiet.autoRenew = false;                                   // goes quiet, socket stays open
+    const backup = await new Peer('dev-backup', { score: 20 }).ready();
+    await c.waitFor((m) => m.op === 'host' && m.dev === 'dev-quiet' && /lease expired/.test(m.why || ''), vars.TTL_MS * 3, 'won back once');
+    const moved = await c.waitFor((m) => m.op === 'host' && m.dev === 'dev-backup', vars.TTL_MS * 4, 'moved');
+    assert.match(moved.why || '', /missing its renewals/);
+    quiet.close(); backup.close();
+  });
+
   await test('no capable device: the host leaves, nobody can host, everyone hears "no host"', async () => {
     a.send({ op: 'candidate', score: 0 });
     await sleep(300);

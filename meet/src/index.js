@@ -547,7 +547,14 @@ export class Meet {
   }
 
   best(exclude, prefer) {
-    const cands = this.peers().filter((p) => p.score > 0 && p.dev !== exclude);
+    let cands = this.peers().filter((p) => p.score > 0 && p.dev !== exclude);
+    // 12-01 (live, right after a deploy: a page that won the lease went quiet - a closed lid or a
+    // background tab Chrome slows down - let it run out every few seconds and won it straight
+    // back, so the crew never formed): a host that let its lease run out twice in 5 minutes while
+    // still connected sits out for 10 minutes, unless nobody else can host
+    const now = Date.now(), benched = this.benched || new Map();
+    const fresh = cands.filter((p) => !(benched.get(p.dev) > now));
+    if (fresh.length) cands = fresh;
     if (prefer) {
       const p = cands.find((c) => c.dev === prefer);
       if (p) return p;
@@ -610,8 +617,16 @@ export class Meet {
     const live = L && L.expires > now;
     if (!live) {
       const gathering = !L && this.firstCandidateAt && now - this.firstCandidateAt < this.cfg.GATHER_MS;
+      let why = L ? (holderHere ? 'lease expired' : 'host left') : 'first host';
+      if (L && L.holder && holderHere && !L.lapseCounted) {   // still connected, didn't renew
+        L.lapseCounted = true;
+        this.lapses = this.lapses || new Map(); this.benched = this.benched || new Map();
+        const recent = (this.lapses.get(L.holder) || []).filter((t) => now - t < 300000).concat(now);
+        this.lapses.set(L.holder, recent);
+        if (recent.length >= 2) { this.benched.set(L.holder, now + 600000); why = 'the host kept missing its renewals'; }
+      }
       const pick = this.best(null);
-      if (pick && !gathering) await this.grant(pick, L ? (holderHere ? 'lease expired' : 'host left') : 'first host');
+      if (pick && !gathering) await this.grant(pick, why);
       else if (L && !pick && (L.holder !== null)) await this.grant(null, 'no capable device');
     } else {
       // switching with conditions: a clearly better candidate for HOLD_MS -> ask the host

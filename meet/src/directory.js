@@ -287,7 +287,14 @@ export class Directory {
     // the forming crew closest to running first (fewest devices short of the model). Speed
     // pools (11-27): a crew of its own speed first (fast with fast, slow with slow), but never
     // waiting for one: with few devices everyone pools together
-    const forming = crews.filter((c) => this.memOf(c) < full).sort((a, b) => this.memOf(b) - this.memOf(a));
+    // 12-01 (live: an iPhone pressing Contribute was moved out of the crew that answers into an
+    // empty leftover crew, alone, with no host to ask): an empty crew isn't forming
+    const forming = crews.filter((c) => this.memOf(c) < full && this.memOf(c) > 0).sort((a, b) => this.memOf(b) - this.memOf(a));
+    // and while a crew answers, a device that holds under a quarter of the model (a phone) helps
+    // that crew instead of starting one it would sit in alone (speed pools still form from
+    // devices that hold a real share)
+    const answering = crews.filter((c) => c.host && c.host.ready).sort((a, b) => this.memOf(b) - this.memOf(a));
+    if (answering.length && !forming.length && mem < need / 4) return this.send(dev, mem, answering[0], model, now, 'helps the crew that answers (too small to start one)', tier);
     const mine = tier ? forming.filter((c) => { const t = this.tierOfCrew(c); return !t || t === tier; }) : [];
     if (mine.length) return this.send(dev, mem, mine[0], model, now, `joins the ${tier} crew that is forming`, tier);
     // no crew of its speed is forming: while nothing answers yet, everyone pools together; once
