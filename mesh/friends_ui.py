@@ -524,7 +524,7 @@ function applyLook() {
   for (const b of document.querySelectorAll('#bg-pick button')) b.setAttribute('aria-pressed', String(b.dataset.bg === store.get('ndc_bg', 'mint')));
   const t = $('#set-theme'); if (t) t.textContent = store.get('ndc_theme', 'frontier') === 'frontier' ? 'Switch to monochrome' : 'Switch to full color';
   const m = $('#set-motion'); if (m) m.textContent = store.get('ndc_calm', false) ? 'Turn animations on' : 'Calm mode (no animations)';
-  const q = $('#set-quotes'); if (q) q.textContent = store.get('ndc_quotes', true) ? 'Turn off Scout’s idle quotes' : 'Turn on Scout’s idle quotes';
+  const q = $('#set-quotes'); if (q) q.textContent = store.get('ndc_quotes', true) ? 'Turn off Scout’s tips and quotes' : 'Turn on Scout’s tips and quotes';
 }
 window.toggleTheme = () => { store.set('ndc_theme', store.get('ndc_theme', 'frontier') === 'frontier' ? 'mono' : 'frontier'); applyLook(); };
 window.toggleWhy = (on) => {
@@ -647,12 +647,24 @@ function clip(text, pose = 'front', ms = 7000, force) {
   if (!img.src.endsWith('/' + pose + '.webp')) img.src = fox(pose);
   clearTimeout(clip.h); if (ms) clip.h = setTimeout(() => { b.hidden = true; $('#clippy').classList.remove('talking'); }, ms);
 }
+// 12-02 (Butch: "besides quotes have scout give some tips... we do have a lot going in here"): what
+// the app does today, in order (each idle turn shows the next one, alternating with a quote)
 const TIPS = [
-  'Quick questions I answer myself. Big jobs go to the crew, and I’ll help you build the prompt first.',
-  'Say “ask the crew” to send something to the crew, or “just you, Scout” for a quick answer.',
-  'The crew is friends’ devices pooled together. No data center anywhere.',
+  'Quick questions I answer myself. Bigger ones go to the crew: friends’ devices pooled together, no data center anywhere.',
+  'Flip on Deep, next to Send, for big questions. The crew splits them into parts it answers at once, then writes one brief.',
+  'Deep Brief has two efforts: tap ▾ next to Deep. Short is quicker; Full writes longer parts.',
+  'Say “ask the crew” to send something to the crew, or “just you, Scout” for a quick answer from me.',
+  'Tap Edit under any of your messages to change it and ask again, once the answer finishes or after you stop it.',
+  'The square button next to Send stops an answer partway.',
+  'Follow-ups keep the whole chat in mind, so you can just say “shorter” or “now for a family of four”.',
+  'Ask for a plan “as a table”, then tap Download .csv under the answer to open it in a spreadsheet.',
+  'Tap “Crew model” to see what the crew runs now and the bigger models that unlock as more friends join.',
+  'On a quick enough device I run right here, so quick answers never leave it.',
+  'Contribute my device lends a little of its power while this page is open. That’s what opens the crew to you.',
   'Your chats live on this device only. Projects keep related chats together.',
+  'Tired of my tips and quotes? There’s a switch for them under Gear.',
 ];
+
 // Idle quotes (Butch 11-21): after 30 s with no taps, typing or scrolling, Scout
 // shares a line on liberty and authority. Only quotes whose wording and author
 // are well documented (famous misattributions are left out on purpose).
@@ -690,10 +702,10 @@ const QUOTES = [
 let idleT = null, lastQuote = -1, heroQuoteUntil = 0;
 // on a phone the corner Scout stays out of the way on Home, so the big Scout says
 // the quote in his own bubble for a while, then goes back to his usual line (Butch 11-21)
-function heroQuote(q, who) {
+function heroQuote(q, who, tip = false) {
   const h = $('#home-h1'), p = $('#home-p'), sec = h && h.closest('.hero'); if (!h) return;
   heroQuoteUntil = Date.now() + 11000;
-  h.textContent = '“' + q + '”'; p.textContent = '— ' + who; sec.classList.add('quoting');
+  h.textContent = tip ? q : '“' + q + '”'; p.textContent = tip ? who : '— ' + who; sec.classList.add('quoting');
   heroFrame(2, 1100);
   setTimeout(() => { heroQuoteUntil = 0; sec.classList.remove('quoting'); paintStrip(); }, 11000);
 }
@@ -704,10 +716,19 @@ function idleQuote() {
     const busy = document.body.classList.contains('typing') || !$('#clip-b').hidden || document.hidden ||
                  VIEW === 'welcome' || (VIEW === 'chat' && innerWidth < 1200) || !store.get('ndc_quotes', true);
     if (!busy) {
-      let i; do { i = Math.floor(Math.random() * QUOTES.length); } while (i === lastQuote && QUOTES.length > 1);
-      lastQuote = i;
-      if (VIEW === 'home' && innerWidth < 700 && $('#home-h1')) heroQuote(QUOTES[i][0], QUOTES[i][1]);
-      else clip('“' + QUOTES[i][0] + '” — ' + QUOTES[i][1], 'clever', 11000, true);
+      // 12-02: a tip, then a quote, then the next tip (tips in order, remembered across visits)
+      idleQuote.n = (idleQuote.n || 0) + 1;
+      const tipTurn = idleQuote.n % 2 === 1;
+      if (tipTurn) {
+        const t = store.get('ndc_tip_i', 0) % TIPS.length; store.set('ndc_tip_i', t + 1);
+        if (VIEW === 'home' && innerWidth < 700 && $('#home-h1')) heroQuote(TIPS[t], 'Scout’s tip', true);
+        else clip(TIPS[t], 'happy', 11000, true);
+      } else {
+        let i; do { i = Math.floor(Math.random() * QUOTES.length); } while (i === lastQuote && QUOTES.length > 1);
+        lastQuote = i;
+        if (VIEW === 'home' && innerWidth < 700 && $('#home-h1')) heroQuote(QUOTES[i][0], QUOTES[i][1]);
+        else clip('“' + QUOTES[i][0] + '” — ' + QUOTES[i][1], 'clever', 11000, true);
+      }
     }
     idleQuote();
   }, 30000);   // after 30 s of nothing (Butch 11-21)
