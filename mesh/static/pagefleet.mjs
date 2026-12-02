@@ -117,7 +117,7 @@ export class PageFleet {
     if (this.beat.unref) this.beat.unref();
   }
 
-  close() { clearInterval(this.beat); clearTimeout(this.timer); clearTimeout(this.checkTimer); }
+  close() { this.closed = true; clearInterval(this.beat); clearTimeout(this.timer); clearTimeout(this.checkTimer); clearTimeout(this.chainRetry); }
 
   // -- devices -------------------------------------------------------------------
   // reserve (11-27, Butch: "ideally with more devices a device could solely be host and not
@@ -466,11 +466,11 @@ export class PageFleet {
       catch (e) { said = 'error: ' + String(e && e.message || e).slice(0, 80); }
       if (no !== this.planNo) return;
       this.log({ event: ok ? 'health_ok' : 'health_failed', said: said.slice(0, 60), order: names, ranges, chain: useChain });
+      if (ok && useChain && !this.chainOkAt) this.chainOkAt = Date.now();
       // devices that can't link to each other: check the same order again through the host
       // (11-28 live: the check gave up on "no chain link" instead of trying the host's route)
       if (!ok && useChain && /no chain link|link closed|did not answer/.test(said)) {
-        this.chainOffUntil = Date.now() + 10 * 60000;
-        this.log({ event: 'chain_off', why: said.slice(0, 80), minutes: 10 });
+        this._chainOff(said.slice(0, 80));
         clearTimeout(this.timer); this.timer = setTimeout(() => this._schedule(), 0);
         return;
       }
@@ -775,8 +775,32 @@ export class PageFleet {
     // only when two devices couldn't link to each other (a home router in the way); a device
     // that dropped is just a drop: re-plan, keep the chain
     if (!co || !Array.isArray(co.stages) || !co.stages.some((st) => st instanceof ChainStage) || !/no chain link/.test(String(e && e.message || e))) return;
-    this.chainOffUntil = Date.now() + 600000;
-    this.log({ event: 'chain_off', why: String(e && e.message || e), minutes: 10 });
+    this._chainOff(String(e && e.message || e));
+  }
+
+  // 12-01 (live: an iPad's whole Deep Brief went through the host: "two devices could not link"
+  // while the crew formed, and nothing turned device-to-device links back on until the crew
+  // changed): off for 2 minutes, then try again (when no answer is running); each failure in a
+  // row doubles the wait, up to 10 minutes; links that then stay up 10 minutes reset it
+  _chainOff(why) {
+    if (this.chainOkAt && Date.now() - this.chainOkAt > 600000) this.chainOffMs = 0;
+    this.chainOffMs = Math.min(600000, this.chainOffMs ? this.chainOffMs * 2 : (this.chainRetryMs || 120000));
+    this.chainOffUntil = Date.now() + this.chainOffMs;
+    this.chainOkAt = 0;
+    this.log({ event: 'chain_off', why, minutes: +(this.chainOffMs / 60000).toFixed(1) });
+    clearTimeout(this.chainRetry);
+    const retry = () => {
+      if (!this.chain || this.closed) return;
+      if (this.inFlight > 0) { this.chainRetry = setTimeout(retry, 15000); return; }
+      this.log({ event: 'chain_retry' });
+      // the same plan again (same layers on the same devices: nothing reloads), only the links
+      // are rebuilt; a crew that changed meanwhile plans afresh
+      const cur = this.current;
+      if (cur && cur.names.every((n) => { const d = this.devices.get(n); return d && d.alive; })) {
+        this.planning = this.planning.then(() => this._apply(cur.plan, cur.names, cur.ranges)).catch(() => this._schedule());
+      } else this._schedule();
+    };
+    this.chainRetry = setTimeout(retry, this.chainOffMs + 500);
   }
 
   // the chain an asker can talk to directly: only when every layer between the edges is on

@@ -32,7 +32,7 @@ const fakeC = { role: 'device', crew: 'net', meet: { host: 'h' }, fleet: null, f
     if (onText) onText(out, out);
     return out;
   } };
-const { startApp } = await import(ROOT + 'mesh/static/pageapp.mjs');
+const { startApp, guardPhoneGpu, stallWatchers } = await import(ROOT + 'mesh/static/pageapp.mjs');
 const api = await startApp({ code: 't', page: { hasWebGPU: () => false }, makeContributor: () => fakeC });
 let fails = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) fails++; };
@@ -147,5 +147,21 @@ window.NDC_PAGEHOST.startWorkerPage({ say: (t) => heard.push(t) });
 let ok = true;
 try { fakeC.say('speed: 3.9 ms per layer'); } catch (e) { ok = false; console.log('      ' + e.message); }
 check(ok && heard.includes('speed: 3.9 ms per layer') && heard.includes('connected to coordinator'), 'Contribute: device messages reach the app (no loop)');
+// 12-01 (Butch: phones get the graphics pass back, with a safety net): a stall while it runs
+// switches this phone to its processor for good; a stall with no pass running doesn't
+{
+  let calls = 0;
+  const g = guardPhoneGpu(async () => { calls++; await new Promise((r) => setTimeout(r, 20)); return new Float32Array(4); });
+  const a = await g(new Float32Array(4));
+  const t0 = performance.now() + 60000;                      // a stall long after the pass: ignored
+  for (const f of stallWatchers) f(1500, t0, t0 + 2500);
+  const b = await g(new Float32Array(4));
+  const p = g(new Float32Array(4)); const now = performance.now();
+  for (const f of stallWatchers) f(1800, now - 10, now + 1790);   // a stall while it runs
+  await p;
+  const c = await g(new Float32Array(4));
+  check(a && b && c === null && calls === 3 && String(localStorage.getItem('ndc_gpu_phone')).startsWith('no:the page stalled 1.8 s'),
+    `the phone graphics pass switches off for good when the page stalls while it runs (${calls} passes, then ${c === null ? 'processor' : 'still on'})`);
+}
 console.log(fails ? `${fails} FAILED` : 'PAGE APP JOBS: ALL PASS');
 process.exit(fails ? 1 : 0);

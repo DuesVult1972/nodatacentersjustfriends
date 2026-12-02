@@ -172,6 +172,17 @@ try {
     check(r2.text === want2 && r3.text === want2 && retried && lastT.direct === true,
       `the link to the first device dies mid-answer: it still finishes whole, and the next answer is direct again (retried ${retried}, direct ${lastT.direct}${lastT.why_not_direct ? ', why not: ' + lastT.why_not_direct : ''})`);
     hostSteps = before;                     // the retry may have gone through the host once
+    // 12-01 (live: links that failed once while the crew formed stayed off for the whole run):
+    // device-to-device links turned off come back by themselves and the next answer is direct
+    const fl = people.laptop.fleet; fl.chainRetryMs = 3000;
+    const ev0 = events.length;
+    fl._chainOff('test: two devices could not link');
+    for (let i = 0; i < 120 && !events.slice(ev0).some((e) => e.event === 'health_ok' && e.chain); i++) await sleep(250);
+    const r4 = await ask('private', p2);
+    const t4 = events.filter((e) => e.event === 'private_timing' && e.who === 'private').pop() || {};
+    check(events.slice(ev0).some((e) => e.event === 'chain_retry') && r4.text === want2 && t4.direct === true,
+      `device-to-device links that were turned off come back by themselves (retried ${events.slice(ev0).some((e) => e.event === 'chain_retry')}, next answer direct ${t4.direct})`);
+    hostSteps = before;
   }
   // 12-01 (phones keep their words by default now): a phone whose kit can't load still gets its
   // answer, sent as text, and the reason is kept (the app shows it on the question)
@@ -208,7 +219,7 @@ try {
   const wpsPlain = words.plain / secs.plain, wpsPrivate = words.private / secs.private;
   console.log(`      speed with ${2 * DELAY} ms round trips: plain ${wpsPlain.toFixed(2)} words/s, words-stay-local ${wpsPrivate.toFixed(2)} words/s (${(100 * (wpsPrivate / wpsPlain - 1)).toFixed(0)}%)`);
   // chain mode is the only way (11-27): it must really have run, never fallen back
-  { const on = events.filter((e) => e.event === 'chain_on').length, off = events.filter((e) => e.event === 'chain_off');
+  { const on = events.filter((e) => e.event === 'chain_on').length, off = events.filter((e) => e.event === 'chain_off' && !/^test:/.test(e.why || ''));   // (the recovery test turns it off on purpose)
     console.log(`  chain mode: ${on && !off.length ? 'used, no fallback' : 'NOT USED' + (off.length ? ' (' + off[0].why + ')' : '')}`);
     if (!on || off.length) fails++; }
   check(wpsPrivate > 0, 'measured');

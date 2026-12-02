@@ -30,9 +30,33 @@ const mobile = /iPhone|iPad|Android|Mobile/i.test(UA) || (navigator.maxTouchPoin
 // 12-01 (Butch: "i dont want people thinking this site broke their device"): a page that stops
 // responding for over a second is written down (how long, while visible or not), so a freeze
 // shows up in diagnostics instead of only in someone's hand
-{ let last = performance.now();
-  setInterval(() => { const now = performance.now(), late = now - last - 1000; last = now;
-    if (late > 1000) (window.NDC_LOG ||= []).push({ event: 'page_stall', secs: +(late / 1000).toFixed(1), hidden: document.hidden, mobile, t: Date.now() }); }, 1000); }
+// (a page that was hidden in between, e.g. Safari in the background, is paused, not stalled)
+export const stallWatchers = [];
+{ let last = performance.now(), shownAt = 0;
+  const doc = typeof document !== 'undefined' ? document : null;
+  if (doc) doc.addEventListener('visibilitychange', () => { shownAt = performance.now(); });
+  setInterval(() => { const now = performance.now(), late = now - last - 1000, from = last; last = now;
+    if (late > 1000 && !(doc && doc.hidden) && shownAt < from) {
+      (window.NDC_LOG ||= []).push({ event: 'page_stall', secs: +(late / 1000).toFixed(1), mobile, t: Date.now() });
+      for (const f of stallWatchers) { try { f(late, from, now); } catch (e) {} }
+    } }, 1000); }
+// the phone graphics pass, switched off for good on this device the first time the page stalls
+// while it is running (a stall that overlaps a pass, or starts within 2 s of one)
+export function guardPhoneGpu(inner) {
+  let off = false, busy = 0, lastEnd = 0;
+  const sc = async (n) => {
+    if (off) return null;                                     // null: the phone does this word on its processor
+    busy++;
+    try { return await inner(n); } finally { busy--; lastEnd = performance.now(); }
+  };
+  stallWatchers.push((late, from) => {
+    if (off || !(busy > 0 || from - lastEnd < 2000)) return;
+    off = true;
+    try { localStorage.setItem('ndc_gpu_phone', `no:the page stalled ${(late / 1000).toFixed(1)} s while the graphics chip picked words`); } catch (e) {}
+    (window.NDC_LOG ||= []).push({ event: 'phone_gpu_off', secs: +(late / 1000).toFixed(1), t: Date.now() });
+  });
+  return Object.assign(sc, { gl: inner.gl, guarded: true });
+}
 function deviceName() {
   const saved = ls.get('qm_name'); if (saved) return saved.slice(0, 40);
   if (/iPhone/.test(UA)) return 'iPhone';
@@ -77,7 +101,11 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     // 12-01 (Butch: the iPad's home screen froze; its log showed this WebGPU pass, not WebGL):
     // phones and tablets pick words on the processor until a real older iPhone/iPad is measured
     // with no stalls; ndc_gl=force turns the graphics passes back on for that test
-    if (!mobile || ls.get('ndc_gl') === 'force') {
+    // 12-01 (Butch: "do all 3"): back on for phones, with a safety net: a phone whose page stalls
+    // over a second while this pass runs switches to the processor at once and remembers it
+    // (ndc_gpu_phone = 'no:...'; the processor took ~1.5 s a word with Deep Brief's 4 parts)
+    const phoneGpuNo = mobile && String(ls.get('ndc_gpu_phone') || '').startsWith('no') && ls.get('ndc_gl') !== 'force';
+    if (!phoneGpuNo) {
       try { const dev = await gpuDevice(); if (dev) scorer = await makeQ4Scorer(dev, kit.head); } catch (e) { scorer = null; }
     }
     // 12-01: no WebGPU (Safari before iOS 26): the same pass in WebGL2 (measured live: the iPad spent
@@ -88,11 +116,12 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     // screen, and the gain measured live was small (~125 vs 126-238 ms a word). Phones and tablets
     // stay on the processor; ndc_gl=force turns it back on for testing.
     const glWas = ls.get('ndc_gl') || '';
-    if (!scorer && (glWas === 'force' || (!mobile && (glWas === '' || glWas === 'ok')))) {
+    if (!scorer && (glWas === 'force' || (!mobile && (glWas === '' || glWas === 'ok')))) {   // WebGL stays off on phones (one huge draw)
       ls.set('ndc_gl', 'trying');
       try { const sc = makeQ4ScorerGL(kit.head); await sc(new Float32Array(kit.head.H)); scorer = Object.assign(sc, { gl: true }); if (glWas !== 'force') ls.set('ndc_gl', 'ok'); say('picking words on this device\'s graphics chip (WebGL)'); }
       catch (e) { scorer = null; ls.set('ndc_gl', 'no:' + String(e && e.message || e).slice(0, 80)); }
     }
+    if (scorer && mobile) scorer = guardPhoneGpu(scorer);
     // 12-01: where the kit came from and what picks words, for diagnostics (no guessing next time)
     (window.NDC_LOG ||= []).push({ event: 'phone_kit', from: fetched ? 'downloaded' : 'saved', secs: +((performance.now() - tKit) / 1000).toFixed(1),
                                    scorer: scorer ? (scorer.gl ? 'webgl' : 'webgpu') : 'processor', mobile: !!mobile });
@@ -160,7 +189,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
                  link: !!c.link, ua: UA.slice(0, 80), code },
         events: L.slice(-40).map((e) => { const o = { ...e }; delete o.facts; return JSON.stringify(o).slice(0, 300); }),
         // 12-01: timings kept apart (pings and other chatter push them out of the last 40)
-        timing: L.filter((e) => ['private_timing', 'brief_phase', 'phone_kit', 'page_stall'].includes(e.event)).slice(-30).map((e) => JSON.stringify(e).slice(0, 300)) }) }).catch(() => {});
+        timing: L.filter((e) => ['private_timing', 'brief_phase', 'phone_kit', 'page_stall', 'phone_gpu_off'].includes(e.event)).slice(-30).map((e) => JSON.stringify(e).slice(0, 300)) }) }).catch(() => {});
     } catch (e) {}
   };
   setInterval(diag, 60000)  /* 11-28: was 15 s (Cloudflare's daily limit) */; setTimeout(diag, 3000);
