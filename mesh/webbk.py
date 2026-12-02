@@ -2527,11 +2527,11 @@ fn main(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) g: ve
 const u32sum = (u) => { let s = 0; for (let i = 0; i < u.length; i++) s = (s + u[i]) >>> 0; return s; };
 const mark = (k) => (Math.imul(k + 1, 0x9e3779b1) >>> 0);
 
-export async function memorySpike(device, ceilingMb, say, stepMb) {
+export async function memorySpike(device, ceilingMb, say, stepMb, { ignoreKillCap = false } = {}) {
   say = say || (() => {});
   const SPIKE_STEP_MB = stepMb || 64;   // 11-25: smaller steps for small layers
   const STEP = SPIKE_STEP_MB * 1048576;
-  let cap = ceilingMb;
+  let cap = ceilingMb, onHide = null;
   try {
     const killed = +localStorage.getItem('qm_spike') || 0;          // killed mid-test last time
     if (killed) {
@@ -2540,7 +2540,10 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
       say('memory test was cut off at ' + killed + ' MB last time; staying below that', 'bad');
     }
     const old = JSON.parse(localStorage.getItem('qm_spike_cap') || 'null');
-    if (old && Date.now() - old.t < 24 * 3600e3) cap = Math.min(cap, old.mb);
+    // 12-01 (live: the PC's test was capped at 4992 MB after a reload, not a crash, and the crew
+    // could not form): a computer asked to test higher (the crew is short) may pass an old cap -
+    // running out of graphics memory there is an error the page survives, not a killed tab
+    if (old && Date.now() - old.t < 24 * 3600e3 && !ignoreKillCap) cap = Math.min(cap, old.mb);
   } catch (e) {}
   // the random data every block holds (its first word is replaced by the block's own mark)
   const noise = new Uint8Array(STEP);
@@ -2603,6 +2606,8 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
     while (ok + SPIKE_STEP_MB <= cap) {
       if (lost) throw new Error('graphics chip connection lost: ' + lost);
       try { localStorage.setItem('qm_spike', String(ok + SPIKE_STEP_MB)); } catch (e) {}
+      // 12-01: a reload or leaving the page mid-test is not a crash (a killed tab never gets pagehide)
+      if (!onHide) { onHide = () => { try { localStorage.removeItem('qm_spike'); } catch (e) {} }; try { addEventListener('pagehide', onHide); } catch (e) {} }
       const k = bufs.length;
       if (!device) {
         // no WebGPU (WebGL or CPU engine): the layers live in page memory, so test that
@@ -2660,6 +2665,7 @@ export async function memorySpike(device, ceilingMb, say, stepMb) {
     bufs.length = 0;
     if (outBuf) { try { outBuf.destroy(); readBuf.destroy(); } catch (e) {} }
     try { localStorage.removeItem('qm_spike'); } catch (e) {}
+    if (onHide) { try { removeEventListener('pagehide', onHide); } catch (e) {} }
   }
   say(`memory test: ${ok} MB held, every byte read back (${stop})`, 'ok');
   return { tested_mb: ok, ceiling_mb: cap, stop, verified: true, read_ms_per_gb: +(lastPerGb || 0).toFixed(2),
@@ -2783,7 +2789,7 @@ export async function probeDevice(d) {
     const spikeAd = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) || await navigator.gpu.requestAdapter();
     const spikeDev = await spikeAd.requestDevice({ requiredLimits: { maxBufferSize: spikeAd.limits.maxBufferSize,
       maxStorageBufferBindingSize: spikeAd.limits.maxStorageBufferBindingSize } });
-    try { mem = await memorySpike(spikeDev, target, d.say); } finally { try { spikeDev.destroy(); } catch (e) {} }
+    try { mem = await memorySpike(spikeDev, target, d.say, undefined, { ignoreKillCap: !ios && !!d.ceiling_mb }); } finally { try { spikeDev.destroy(); } catch (e) {} }
     if (below) mem.below_share = true;
     // Scout on this device (automatic, 11-21): if it holds Scout's whole small
     // model with room to spare and runs it fast enough, it will run Scout itself;

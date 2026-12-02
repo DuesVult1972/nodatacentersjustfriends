@@ -20,6 +20,14 @@ window.run = async (mb, broken, gpu) => {
   const said = []; const r = await memorySpike(dev, mb, (t) => said.push(t));
   return { ...r, said: said.filter((t) => !/ of /.test(t)) };
 };
+// 12-01: same, but keeps what earlier loads left in storage (crash markers, caps)
+window.runKeep = async (mb, opts) => {
+  const ad = await navigator.gpu.requestAdapter();
+  const dev = await ad.requestDevice({ requiredLimits: { maxBufferSize: ad.limits.maxBufferSize, maxStorageBufferBindingSize: ad.limits.maxStorageBufferBindingSize } });
+  const said = []; const r = await memorySpike(dev, mb, (t) => said.push(t), undefined, opts);
+  try { dev.destroy(); } catch (e) {}
+  return { tested_mb: r.tested_mb, ceiling_mb: r.ceiling_mb, said: said.filter((t) => /cut off/.test(t)) };
+};
 window.probe = async () => {
   const m = await import('/shader.js'); localStorage.clear();
   const said = [];
@@ -51,6 +59,20 @@ try {
   check('GPU connection dropped at the limit (counts as the limit)', await ev("run(4096, 'lose', true)"), (r) => r.tested_mb === 1024 && /gave up/.test(r.stop));
   check('the full device check (as on a live device) stays on WebGPU and proves memory', await ev('probe()'), (r) => r && r.ms_per_layer > 0 && r.mem && r.mem.tested_mb >= 1024 && r.mem.verified && !r.webgl);
   check('page memory, honest, 512 MB', await ev('run(512, false, false)'), (r) => r.tested_mb === 512 && r.verified);
+  // 12-01 (live: a PC reloaded during its memory test came back capped at 4992 MB for a day, and
+  // its crew could not form): a reload mid-test is not a crash, for anyone's device
+  await ev('localStorage.clear(), true');
+  ws.send(JSON.stringify({ id: ++id, method: 'Runtime.evaluate', params: { expression: 'runKeep(4096)', awaitPromise: false } }));
+  let mid = null; for (let i = 0; i < 200 && !mid; i++) { mid = await ev("localStorage.getItem('qm_spike')"); if (!mid) await sleep(10); }
+  await ev('location.reload(), true'); await sleep(1500);
+  for (let i = 0; i < 40 && !(await ev('!!window.ready')); i++) await sleep(250);
+  check('reloaded mid-test: no crash marker left, and the next test is not capped', { mid, after: await ev("localStorage.getItem('qm_spike')"), next: await ev('runKeep(1024)') },
+    (r) => !!r.mid && r.after === null && r.next.tested_mb === 1024 && !r.next.said.length);
+  // a real kill (no pagehide: the marker stays) still caps a phone below where it died
+  await ev("localStorage.clear(), localStorage.setItem('qm_spike', '768'), true");
+  check('a test that really died still caps the next one below that point', await ev('runKeep(1024)'), (r) => r.tested_mb <= 640 && r.said.length === 1);
+  // a computer the crew asks to test higher may pass an old cap
+  check('a computer asked to test higher passes an old cap', await ev('runKeep(1024, { ignoreKillCap: true })'), (r) => r.tested_mb === 1024);
   ws.close();
 } finally {
   chrome.kill('SIGKILL'); srv.close(); setTimeout(() => rmSync(dir, { recursive: true, force: true }), 1000);
