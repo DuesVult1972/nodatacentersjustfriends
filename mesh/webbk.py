@@ -4365,6 +4365,22 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
     // noticed (11-17: a Wi-Fi blip reset three devices; the host saw it, the
     // phones sat on a dead socket forever). Close it and rejoin by ourselves.
     let lastHeard = performance.now(), busy = 0;
+          // 12-02: once, a few seconds after loading and only while nothing else runs: where a word's
+          // time goes on this chip (diagnostics)
+    const scheduleProfile = (E2) => {
+          if (!E2 || !E2.profilePass || E2.profiled) return;
+            E2.profiled = true;
+            let tries = 0;
+            const tryProfile = async () => {
+              // right after loading the host checks and times the crew: wait until this device is idle
+              if (performance.now() - lastWork < 3000 || busy > 0) { if (++tries < 60) setTimeout(tryProfile, 10000); return; }
+              try {
+                const r = await (E2.exclusive ? E2.exclusive(() => E2.profilePass()) : E2.profilePass());
+                reportDiag(`gpu profile, layers ${E2.manifest.start}-${E2.manifest.end}: one word ${r.realMs} ms in ${r.passes} passes / ${r.jobs} jobs; the same jobs empty ${r.emptyMs} ms (${Math.round(100 * r.emptyMs / Math.max(0.1, r.realMs))}% of the word is the cost of launching jobs)`);
+              } catch (e) { reportDiag('gpu profile failed: ' + String(e && e.message || e).slice(0, 120)); }
+            };
+            setTimeout(tryProfile, 5000);
+    };
     const watchdog = setInterval(() => {
       // the host heartbeats every 15 s even while this page loads, so 45 s of
       // silence means the connection is dead whatever the page is doing
@@ -4554,6 +4570,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
               ws.send(encodeFrame({ op: 'hello', ok: true, id: header.id, model: header.model,
                                     start: header.start, end: header.end, device: shared.kind || 'webgpu',
                                     hidden: shared.manifest.hidden, layers: shared.manifest.layers, shared: true, multi: true }, new Uint8Array(0)));
+              scheduleProfile(shared);   // 12-02: the host's own slot shares Scout's engine
               return;
             }
           }
@@ -4682,22 +4699,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
                                 start: header.start, end: header.end,
                                 device: engine.kind || 'webgpu', hidden: engine.manifest.hidden,
                                 layers: engine.manifest.layers, multi: true, from }, new Uint8Array(0)));
-          // 12-02: once, a few seconds after loading and only while nothing else runs: where a word's
-          // time goes on this chip (diagnostics)
-          if (engine.profilePass && !engine.profiled) {
-            engine.profiled = true;
-            const E2 = engine;
-            let tries = 0;
-            const tryProfile = async () => {
-              // right after loading the host checks and times the crew: wait until this device is idle
-              if (performance.now() - lastWork < 3000 || busy > 0) { if (++tries < 60) setTimeout(tryProfile, 10000); return; }
-              try {
-                const r = await (E2.exclusive ? E2.exclusive(() => E2.profilePass()) : E2.profilePass());
-                reportDiag(`gpu profile, layers ${E2.manifest.start}-${E2.manifest.end}: one word ${r.realMs} ms in ${r.passes} passes / ${r.jobs} jobs; the same jobs empty ${r.emptyMs} ms (${Math.round(100 * r.emptyMs / Math.max(0.1, r.realMs))}% of the word is the cost of launching jobs)`);
-              } catch (e) { reportDiag('gpu profile failed: ' + String(e && e.message || e).slice(0, 120)); }
-            };
-            setTimeout(tryProfile, 5000);
-          }
+          scheduleProfile(engine);
           if (header.pool === 'scout') { scoutEngine = engine; engine = crewKeep; return; }
           if (engine.startWarm && header.warm !== false) {
             // only within 10 s of real work: warm during answers, idle between them
