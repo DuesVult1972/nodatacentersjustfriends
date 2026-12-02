@@ -1,18 +1,33 @@
 // The friends app on the page host (11-27): the page loads with no errors, the network starts,
 // the app's five requests are answered by the page (status, plan, jobs), Contribute is wired.
 // One headless Chrome as a visitor (no graphics work).
-//   node scripts/app_ui_test.mjs http://127.0.0.1:9988 <invite>
+//   node scripts/app_ui_test.mjs                 (starts its own local site: Cloudflare's local runner)
+//   node scripts/app_ui_test.mjs <site> <invite>  (an already running site)
+// 12-02: run with no site it used to load "undefined" and fail 7 checks, which read as a broken app
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-const [SITE, INVITE] = process.argv.slice(2);
+const ARGS = process.argv.slice(2);
+// a site is used only with its invite (run_all passes the test file server and a reference file)
+const given = ARGS.length >= 2 && /^https?:/.test(ARGS[0]) && !/[\/.]json$|\//.test(ARGS[1]);
+let SITE = given ? ARGS[0] : null, INVITE = given ? ARGS[1] : 'test-invite', site = null, siteDir = null;
+if (!SITE) {
+  const P = 9400 + Math.floor(Math.random() * 300);
+  siteDir = mkdtempSync(tmpdir() + '/ui-site-');
+  site = spawn('npx', ['wrangler', 'dev', '--local', '--port', String(P), '--persist-to', siteDir, '--var', 'INVITE:' + INVITE],
+               { cwd: new URL('../meet', import.meta.url).pathname, stdio: 'ignore', detached: true });
+  SITE = 'http://localhost:' + P;
+  let up = false;
+  for (let i = 0; i < 120 && !up; i++) { try { up = (await fetch(SITE + '/healthz')).ok; } catch (e) {} if (!up) await new Promise((r) => setTimeout(r, 500)); }
+  if (!up) { console.log('FAIL the local site did not start'); try { process.kill(-site.pid, 'SIGKILL'); } catch (e) {} process.exit(1); }
+}
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const dir = mkdtempSync(tmpdir() + '/ui-chrome-'), PORT = 9333;
 const proc = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${dir}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' });
 let fails = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) fails++; };
-const done = () => { try { proc.kill('SIGKILL'); } catch (e) {} setTimeout(() => { try { rmSync(dir, { recursive: true, force: true }); } catch (e) {} process.exit(fails ? 1 : 0); }, 800); };
+const done = () => { try { proc.kill('SIGKILL'); } catch (e) {} if (site) { try { process.kill(-site.pid, 'SIGKILL'); } catch (e) {} try { rmSync(siteDir, { recursive: true, force: true }); } catch (e) {} } setTimeout(() => { try { rmSync(dir, { recursive: true, force: true }); } catch (e) {} process.exit(fails ? 1 : 0); }, 800); };
 setTimeout(() => { console.log('FAIL: over 3 minutes'); fails++; done(); }, 180000).unref();
 try {
   let list;
