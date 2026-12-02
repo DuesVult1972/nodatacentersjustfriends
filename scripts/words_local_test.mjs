@@ -125,9 +125,18 @@ try {
   await join('laptop', 'laptop'); await sleep(1500);
   await join('phone-a', 'phone'); for (let i = 0; i < 400 && !measured(1); i++) await sleep(250);
   if (!DIRECT) { await join('phone-b', 'phone'); for (let i = 0; i < 400 && !measured(2); i++) await sleep(250); }
-  else { await join('phone-b', 'phone'); for (let i = 0; i < 400 && !measured(2); i++) await sleep(250); }
+  else if (!process.env.HOSTDEV) { await join('phone-b', 'phone'); for (let i = 0; i < 400 && !measured(2); i++) await sleep(250); }
+  // HOSTDEV=1 (12-02 live: the host's own device slot carried layers, last in the chain, and every
+  // link to it failed): one phone, the host's own slot carries the rest
   for (let i = 0; i < 720 && !(people.laptop.fleet && people.laptop.fleet.status === 'ready'); i++) await sleep(250);
   const chain = events.filter((e) => e.event === 'chat_ready').pop();
+  if (process.env.HOSTDEV) {
+    // live order: the host's own slot LAST, so the phone has to open the link in to it
+    const fl = people.laptop.fleet, cur = fl.current, ev0 = events.length;
+    const names = [...cur.names].reverse();
+    await (fl.planning = fl.planning.then(() => fl._apply(cur.plan, names, cur.ranges)));
+    for (const e of events.slice(ev0)) if (/chain_|health|chat_ready|plan$|host_device/.test(e.event)) console.log('      ev', JSON.stringify(e).slice(0, 240));
+  }
   console.log('      chain:', JSON.stringify(chain && chain.stages), 'host layers', JSON.stringify(chain && chain.host));
   await join('plain', 'laptop', false);
   await join('private', 'laptop', false, { askKit });

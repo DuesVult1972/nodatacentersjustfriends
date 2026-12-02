@@ -184,7 +184,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   // 12-02: the host's crew changes too (links off/on, re-plans, answers continued), or a Deep Brief
   // that slows down can't say why from the log
   const TIMED = ['private_timing', 'brief_phase', 'phone_kit', 'page_stall', 'phone_gpu_off', 'chain_off', 'chain_retry', 'chain_on',
-                 'chat_ready', 'health_failed', 'answer_continued', 'speed_measured', 'plan', 'upgrade_start', 'upgraded', 'upgrade_reverted', 'upgrade_failed', 'worker_hello', 'worker_lost', 'probe_failed'];
+                 'chat_ready', 'health_failed', 'answer_continued', 'speed_measured', 'plan', 'upgrade_start', 'upgraded', 'upgrade_reverted', 'upgrade_failed', 'worker_hello', 'worker_lost', 'probe_failed', 'chain_signal_dropped'];
   const diag = () => {
     try {
       const L = window.NDC_LOG || [];
@@ -193,7 +193,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
                  link: !!c.link, ua: UA.slice(0, 80), code },
         events: L.slice(-40).map((e) => { const o = { ...e }; delete o.facts; return JSON.stringify(o).slice(0, 300); }),
         // 12-01: timings kept apart (pings and other chatter push them out of the last 40)
-        timing: L.filter((e) => TIMED.includes(e.event)).slice(-40).map((e) => JSON.stringify(e).slice(0, 300)) }) }).catch(() => {});
+        timing: L.filter((e) => TIMED.includes(e.event) || (e.event === 'diag' && /chain link/.test(e.msg || ''))).slice(-40).map((e) => JSON.stringify(e).slice(0, 300)) }) }).catch(() => {});
     } catch (e) {}
   };
   setInterval(diag, 60000)  /* 11-28: was 15 s (Cloudflare's daily limit) */; setTimeout(diag, 3000);

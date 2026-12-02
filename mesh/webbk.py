@@ -3965,6 +3965,8 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
     async function serveSeed(h) {                       // the seed's side
       const pc = new RTCPeerConnection({ iceServers: ice });
       peerConns.add(pc);
+      // 12-02: the answering side of a chain link says when it fails too
+      if (h.purpose === 'relay') { reportDiag('chain link from ' + h.from + ': offer arrived'); pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'failed') reportDiag('chain link from ' + h.from + ' failed (ice ' + pc.iceConnectionState + ')'); }); }
       pc.ondatachannel = (ev) => {
         const dc = ev.channel; dc.binaryType = 'arraybuffer';
         if (h.purpose === 'relay' || dc.label === 'relay') {
@@ -4096,10 +4098,12 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
       });
       rtcAnswers.delete(sid);
       const drop = () => { relayLinks.delete(name); try { pc.close(); } catch (e) {} };
-      if (!sdp) { drop(); return null; }
+      // 12-02 (live: "no chain link to PC (host)" every time, never offline): say which step failed
+      const cands = (d) => { const t = {}; for (const m of String(d || '').matchAll(/ typ (\w+)/g)) t[m[1]] = (t[m[1]] || 0) + 1; return JSON.stringify(t); };
+      if (!sdp) { reportDiag('chain link to ' + name + ' failed: no answer in 10 s (offered ' + cands(pc.localDescription && pc.localDescription.sdp) + ')'); drop(); return null; }
       await pc.setRemoteDescription({ type: 'answer', sdp });
       const open = await new Promise((r) => { if (dc.readyState === 'open') return r(true); dc.onopen = () => r(true); setTimeout(() => r(false), 10000); });
-      if (!open) { drop(); return null; }
+      if (!open) { reportDiag('chain link to ' + name + ' failed: answered but never opened (ice ' + pc.iceConnectionState + ', conn ' + pc.connectionState + '; offered ' + cands(pc.localDescription.sdp) + ', they offered ' + cands(sdp) + ')'); drop(); return null; }
       dc.onclose = drop;
       reportDiag('chain link to ' + name + ' open');
       return dc;

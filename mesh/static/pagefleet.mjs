@@ -192,12 +192,14 @@ export class PageFleet {
     const src = this.devices.get(from), dst = this.devices.get(h.to);
     // a device answering or calling an asker (words stay on the asker's device, no extra trip)
     if (src && !dst && /^a:/.test(h.to || '') && this.onAskerSignal) return this.onAskerSignal(h.to, { op: 'rtc', kind: h.kind, sid: String(h.sid || '').slice(0, 40), sdp: String(h.sdp || '').slice(0, 20000), from });
-    if (!src || !dst || src === dst || !dst.alive) return;
+    // 12-02: a chain link's signal that is dropped here says why (live: links to the host's own slot always failed)
+    const dropped = (why) => { if (h.purpose === 'relay') this.log({ event: 'chain_signal_dropped', from, to: h.to, kind: h.kind, why }); };
+    if (!src || !dst || src === dst || !dst.alive) return dropped(!src ? 'unknown sender' : !dst ? 'unknown receiver' : src === dst ? 'to itself' : 'receiver gone');
     // a device carrying layers never hands pieces out (its link is busy with answers): the
     // only link to it is the chain; piece links go to helpers (11-27, like the Python host)
     if (h.kind === 'offer' && h.purpose !== 'relay' && this.stages.includes(dst.stage)) return;
     const sdp = String(h.sdp || '');
-    if (sdp.length > 20000) return;
+    if (sdp.length > 20000) return dropped('connection message too long (' + sdp.length + ')');
     try { dst.link.send(encodeFrame({ op: 'rtc', kind: h.kind, sid: String(h.sid || '').slice(0, 40), sdp, from, ...(h.purpose === 'relay' ? { purpose: 'relay' } : {}) })); } catch (e) {}
   }
 
