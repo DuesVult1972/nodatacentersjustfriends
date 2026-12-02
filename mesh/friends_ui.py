@@ -697,6 +697,8 @@ const QUOTES = [
   ['The madman is not the man who has lost his reason. The madman is the man who has lost everything except his reason.', 'G.K. Chesterton, Orthodoxy (1908)'],
   ['Let us be warned from this: the religion of the future will not be a mere cult or sect, but a powerful and profound religion thats absolutely convincing to the mind and heart of modern man.', 'Seraphim Rose, Orthodoxy and the Religion of the Future'],
   ['If you give up on the Living God, the throne is not going to remain empty.', 'Orthodoxy and the Religion of the Future (Seraphim Rose)'],
+  ['A simple man with Scripture has more authority than the Pope or a council.', 'Martin Luther'],
+  ['No government can guarantee security. It can only tax production and gradually crush the power to pay taxes. It only uses up the gains of the past and postpones the developments of the future.', 'Henry Ford'],
   ['No data centers. Just friends.', 'Scout'],
 ];
 let idleT = null, lastQuote = -1, heroQuoteUntil = 0;
