@@ -393,6 +393,96 @@ export async function makeQ4Scorer(device, { q, scale, vocab, H }) {
   return (n) => { const r = turn.then(() => run(n)); turn = r.catch(() => {}); return r; };
 }
 
+// 12-01 (measured live, iPad Deep Brief: the phone's own step took 130-240 ms a word scoring every
+// word on the processor; Safari before iOS 26 has no WebGPU): the same 4-bit pass in WebGL2, which
+// every iPhone and iPad Safari runs. One fragment scores 4 words; each word's row is 256 texels
+// of 4 bytes (8 four-bit numbers); scores come back as 32-bit floats. Same numbers as the JS pass
+// up to float rounding (the exact pass that follows decides the word).
+const GLSL_Q4 = `#version 300 es
+precision highp float; precision highp int; precision highp usampler2D; precision highp sampler2D;
+uniform usampler2D Q; uniform sampler2D S; uniform sampler2D X;
+uniform int vocab; uniform int outW;
+out vec4 o;
+float rowScore(int v) {
+  float total = 0.0;
+  int base = v * 256;
+  for (int g = 0; g < 32; g++) {
+    float t = 0.0;
+    for (int k = 0; k < 8; k++) {
+      int idx = base + g * 8 + k;
+      uvec4 b = texelFetch(Q, ivec2(idx & 4095, idx >> 12), 0);
+      int e = (g * 64 + k * 8) >> 2;
+      vec4 xa = texelFetch(X, ivec2(e, 0), 0), xb = texelFetch(X, ivec2(e + 1, 0), 0);
+      t += (float(b.r & 15u) - 8.0) * xa.x + (float(b.r >> 4u) - 8.0) * xa.y
+         + (float(b.g & 15u) - 8.0) * xa.z + (float(b.g >> 4u) - 8.0) * xa.w
+         + (float(b.b & 15u) - 8.0) * xb.x + (float(b.b >> 4u) - 8.0) * xb.y
+         + (float(b.a & 15u) - 8.0) * xb.z + (float(b.a >> 4u) - 8.0) * xb.w;
+    }
+    int si = v * 32 + g;
+    total += t * texelFetch(S, ivec2(si & 4095, si >> 12), 0).r;
+  }
+  return total;
+}
+void main() {
+  int frag = int(gl_FragCoord.y) * outW + int(gl_FragCoord.x);
+  vec4 r = vec4(0.0);
+  for (int j = 0; j < 4; j++) { int v = frag * 4 + j; if (v < vocab) r[j] = rowScore(v); }
+  o = r;
+}`;
+export function makeQ4ScorerGL({ q, scale, vocab, H }) {
+  if (H !== 2048 || PHONE.group !== 64) throw new Error('the WebGL pass is built for 2048 numbers in groups of 64');
+  const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
+  const gl = cv.getContext('webgl2', { antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false });
+  if (!gl) throw new Error('no WebGL2');
+  if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('WebGL2 here cannot render float numbers');
+  const W = 4096, texels = vocab * 256, qh = Math.ceil(texels / W), sh = Math.ceil(vocab * 32 / W);
+  if (qh > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('the 4-bit layer is too big for a texture here');
+  const sh_ = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error('WebGL shader: ' + gl.getShaderInfoLog(x)); return x; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh_(gl.VERTEX_SHADER, '#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }'));
+  gl.attachShader(prog, sh_(gl.FRAGMENT_SHADER, GLSL_Q4));
+  gl.linkProgram(prog); if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error('WebGL link: ' + gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const tex = (unit, internal, fmt, type, w, h, data) => {
+    const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, fmt, type, data);
+    return t;
+  };
+  // the textures need whole rows: pad the last one
+  const qPad = q.byteLength === W * qh * 4 ? q : (() => { const b = new Uint8Array(W * qh * 4); b.set(q); return b; })();
+  const sPad = scale.length === W * sh ? scale : (() => { const b = new Float32Array(W * sh); b.set(scale); return b; })();
+  tex(0, gl.RGBA8UI, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, W, qh, new Uint8Array(qPad.buffer, qPad.byteOffset, W * qh * 4));
+  tex(1, gl.R32F, gl.RED, gl.FLOAT, W, sh, sPad);
+  const xTex = tex(2, gl.RGBA32F, gl.RGBA, gl.FLOAT, H / 4, 1, new Float32Array(H));
+  if (gl.getError() !== gl.NO_ERROR) throw new Error('no room on the graphics chip for the 4-bit output layer');
+  gl.uniform1i(gl.getUniformLocation(prog, 'Q'), 0); gl.uniform1i(gl.getUniformLocation(prog, 'S'), 1); gl.uniform1i(gl.getUniformLocation(prog, 'X'), 2);
+  const outW = 256, outH = Math.ceil(vocab / 4 / outW);
+  gl.uniform1i(gl.getUniformLocation(prog, 'vocab'), vocab); gl.uniform1i(gl.getUniformLocation(prog, 'outW'), outW);
+  const target = gl.createTexture(); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, target);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, outW, outH, 0, gl.RGBA, gl.FLOAT, null);
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('WebGL2 here cannot write float numbers');
+  const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  gl.viewport(0, 0, outW, outH);
+  const buf = new Float32Array(outW * outH * 4);
+  let turn = Promise.resolve();
+  const run = async (n) => {
+    if (gl.isContextLost()) throw new Error('the graphics chip reset (WebGL context lost)');
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, xTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, H / 4, 1, gl.RGBA, gl.FLOAT, n);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.readPixels(0, 0, outW, outH, gl.RGBA, gl.FLOAT, buf);
+    return buf.slice(0, vocab);
+  };
+  return (n) => { const r = turn.then(() => run(n)); turn = r.catch(() => {}); return r; };
+}
+
 // readRows(ids) -> Map(id -> Uint16Array(H)) of exact bf16 rows (the caller adds the decoys)
 export function makePhoneEdges({ head, embedKeep = null, embed4 = null, norm, eps, eos, model, readRows, readEmbedRows = null, scorer = null, lookups = true }) {
   const { q, scale, keep, vocab, H, common } = head;

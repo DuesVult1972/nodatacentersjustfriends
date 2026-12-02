@@ -54,6 +54,17 @@ html[data-theme="frontier"][data-bg="sky"] body, html[data-theme="frontier"][dat
 .modelbtn span { color: var(--muted); font-size: 14px; }
 #models-back { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 30; }
 #models-back[hidden], #models-pop[hidden] { display: none; }
+/* 12-01 (Butch: "deep brief should be default but a toggle for normal prompt interaction, with a popup
+   that it's slower and why"): the switch beside Send, and its popup */
+.mode-btn { flex: none; align-self: center; font: 800 12px/1.1 var(--sans); border: 2px solid var(--ink); border-radius: 999px; padding: 6px 10px;
+  background: var(--white); box-shadow: 2px 2px 0 var(--ink); white-space: nowrap; }
+.mode-btn[aria-pressed="true"] { background: var(--mustard); }
+#mode-back { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 30; }
+#mode-back[hidden], #mode-pop[hidden] { display: none; }
+#mode-pop { position: fixed; z-index: 31; left: 50%; top: 18vh; transform: translateX(-50%); width: min(460px, 92vw);
+  background: var(--card); border: var(--bw) solid var(--ink); border-radius: var(--r); box-shadow: var(--pop); padding: 16px 18px; }
+#mode-pop h3 { font-family: var(--display); margin: 0 0 8px; font-size: 20px; }
+#mode-pop p { margin: 0 0 10px; font-size: 15px; }
 #models-pop { position: fixed; z-index: 31; left: 50%; top: 6vh; transform: translateX(-50%); width: min(560px, 94vw); max-height: 86vh; overflow: auto;
   background: var(--card); border: var(--bw) solid var(--ink); border-radius: var(--r); box-shadow: var(--pop); padding: 16px 18px; }
 #models-pop h3 { font-family: var(--display); margin: 0 0 4px; font-size: 22px; }
@@ -1271,7 +1282,7 @@ async function submit(c, m, mode, messages, prepared) {
   }
   for (let tries = 0; ; tries++) {
     try {
-      const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 900, split: mode === 'heavy' && !!m.brief });
+      const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 900, split: mode === 'heavy' && !!m.brief && m.deep !== false });
       Object.assign(m, { job: j.id, model: j.model, status: j.status, note: j.note || m.note, t0: Date.now(), queue_position: j.queue_position });
       upd(c); poll(c, m); return;
     } catch (e) {
@@ -1499,13 +1510,25 @@ async function answerHere(c, m, history) {
   } catch (e) { m.status = 'failed'; m.error = 'Scout on this device had a problem: ' + e.message; }
   delete m.stop; touch(c); upd(c);
 }
+let DEEP = store.get('ndc_deep', true);
+function paintMode() { const b = $('#mode-btn'); if (!b) return; b.setAttribute('aria-pressed', DEEP ? 'true' : 'false'); b.textContent = DEEP ? 'Deep Brief' : 'Normal'; }
+window.toggleDeep = () => {
+  if (DEEP) { $('#mode-back').hidden = false; $('#mode-pop').hidden = false; return; }   // turning it off: say why first
+  DEEP = true; store.set('ndc_deep', true); paintMode(); clip('Deep Brief is on: big questions get split into parts the crew answers at once.', 'happy', 5000);
+};
+window.closeMode = (useNormal) => {
+  $('#mode-back').hidden = true; $('#mode-pop').hidden = true;
+  if (useNormal) { DEEP = false; store.set('ndc_deep', false); paintMode(); }
+};
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#mode-pop') && !$('#mode-pop').hidden) closeMode(false); });
+setTimeout(paintMode, 0);
 function startBuild(c, goal, why) {
   // 11-25 Deep Brief (Butch): no questions first and no rewrite. The request goes straight
   // to the crew: Scout plans the questions, the crew answers them in parallel waves and
   // writes one brief, with things you didn't ask about.
   c.build = { goal, auto: true };
   // 12-01 (Butch, iPad: "the whole screen is full of this nonsense"): one short line
-  pushMsg(c, { kind: 'fox', pose: 'calling', text: 'This one’s for the crew. I’ll ping you when your brief is ready.' });
+  pushMsg(c, { kind: 'fox', pose: 'calling', text: DEEP ? 'This one’s for the crew. I’ll ping you when your brief is ready.' : 'This one’s for the crew. I’ll ping you when the answer is ready.' });
   clip('Planning the questions for the crew…', 'thinking', 5000);
   const note = projNote(c).trim();
   const brief = goal.trim() + (note ? '\n\n' + (note.startsWith('About this project') ? note : 'About this project: ' + note).slice(0, 1600) : '');
@@ -1526,7 +1549,7 @@ function sendBrief(m) {
   const goalAt = c.msgs.findIndex((x) => x.key === m.key);
   const messages = pastMsgs(c, goalAt).concat([{ role: 'user', content: m.text }]);
   const joining = WK.started && !isOnline() && WK.cls !== 'err' && !(ST && ST.me && ST.me.eligible);
-  const job = pushMsg(c, { kind: 'crew', status: joining ? 'waiting' : 'queued', content: '', t0: Date.now(), messages, brief: m.key });
+  const job = pushMsg(c, { kind: 'crew', status: joining ? 'waiting' : 'queued', content: '', t0: Date.now(), messages, brief: m.key, deep: DEEP });
   $('#prompt').placeholder = 'Message Scout'; grow();
   if (joining) { clip('Your device is still joining. The brief goes to the crew by itself the moment it’s in.', 'map', 8000); return; }
   clip('Firing up the crew! I’ll let you know when your answer is ready.', 'calling', 7000);
@@ -2184,6 +2207,13 @@ APP_PAGE = (r"""<!doctype html>
   </nav>
 </div></header>
 <button id="setup-strip" hidden onclick="go('welcome')" aria-live="polite"><svg class="gearspin on" viewBox="0 0 64 44" aria-hidden="true"><g class="g1"><path d="M22 4l3 0 1 5 4 2 4-3 2 2-3 4 2 4 5 1 0 3-5 1-2 4 3 4-2 2-4-3-4 2-1 5-3 0-1-5-4-2-4 3-2-2 3-4-2-4-5-1 0-3 5-1 2-4-3-4 2-2 4 3 4-2z"/><circle cx="23.5" cy="20.5" r="5"/></g><g class="g2"><path d="M47 18l2 0 1 3 2 1 3-2 1 1-2 3 1 2 3 1 0 2-3 1-1 2 2 3-1 1-3-2-2 1-1 3-2 0-1-3-2-1-3 2-1-1 2-3-1-2-3-1 0-2 3-1 1-2-2-3 1-1 3 2 2-1z"/><circle cx="48" cy="30" r="3.4"/></g></svg><span id="strip-t"></span><span class="strip-more">details</span><i id="strip-bar"></i></button>
+<div id="mode-back" hidden onclick="closeMode(false)"></div>
+<div id="mode-pop" role="dialog" aria-labelledby="mode-h" hidden>
+  <h3 id="mode-h">Switch to a normal answer?</h3>
+  <p>A normal answer is written one word after another by the whole crew. Nothing runs side by side, so a big question takes longer and covers less.</p>
+  <p>Deep Brief splits your question into parts the crew answers at the same time, then writes one brief, so you get more in about the same time.</p>
+  <div class="row" style="flex-wrap:wrap"><button class="btn alt small" onclick="closeMode(true)">Use normal answers</button><button class="btn small" onclick="closeMode(false)">Keep Deep Brief</button></div>
+</div>
 <div id="models-back" hidden onclick="closeModels()"></div>
 <div id="models-pop" role="dialog" aria-labelledby="models-h" hidden><button class="x" onclick="closeModels()" aria-label="Close">×</button>
   <h3 id="models-h">Pick the crew’s model</h3><div class="note" id="models-sub"></div><div id="models-list"></div></div>
@@ -2239,6 +2269,7 @@ APP_PAGE = (r"""<!doctype html>
   <form class="ask" id="ask" autocomplete="off">
     <label class="sr" for="prompt">Message Scout</label>
     <textarea id="prompt" rows="1" placeholder="Tell Scout what you want to do today" enterkeyhint="send"></textarea>
+    <button class="mode-btn" id="mode-btn" type="button" onclick="toggleDeep()" aria-pressed="true" title="Deep Brief: the crew splits big questions into parts it answers at once">Deep Brief</button>
     <button class="stop-btn" id="stop-btn" type="button" onclick="stopAnswer()" aria-label="Stop the answer" title="Stop" hidden><i></i></button>
     <button class="btn" type="submit">Send</button>
   </form>

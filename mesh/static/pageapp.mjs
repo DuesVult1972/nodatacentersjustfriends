@@ -12,7 +12,7 @@
 // A small classic script in the page (export_page.py APP) catches those requests first and
 // waits here until the network is up.
 import { Contributor, privateCrewOf, scoutRoute } from './contribute.mjs';
-import { loadEdges, savedPhoneKit, makePhoneEdges, hubEdges, makeQ4Scorer } from './pagehost.mjs';
+import { loadEdges, savedPhoneKit, makePhoneEdges, hubEdges, makeQ4Scorer, makeQ4ScorerGL } from './pagehost.mjs';
 import { makeTokenizer, chatPrompt, promptFor, REPLY_PREFIX } from './scout_tok.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -68,6 +68,9 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     // 11-29: the 4-bit pass on the graphics chip when there is one (~15 ms a word vs ~230 ms in JS)
     let scorer = null;
     try { const dev = await gpuDevice(); if (dev) scorer = await makeQ4Scorer(dev, kit.head); } catch (e) { scorer = null; }
+    // 12-01: no WebGPU (Safari before iOS 26): the same pass in WebGL2 (measured live: the iPad spent
+    // 130-240 ms a word on this step on its processor)
+    if (!scorer) { try { scorer = makeQ4ScorerGL(kit.head); say('picking words on this device\'s graphics chip (WebGL)'); } catch (e) { scorer = null; } }
     return { tok, chatPrompt: promptFor(model), edges: makePhoneEdges({ ...kit, scorer, lookups }) };
   };
   // 11-29 (Butch: a first question waited ~1.75 min while a computer downloaded the full 1.2 GB
@@ -97,7 +100,10 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       if (est && est.quota && est.quota - (est.usage || 0) < 0.8e9) { ls.set('ndc_kit_phone', 'no:not enough free storage on this phone'); throw Object.assign(new Error('not enough free storage on this phone'), { noKit: true }); }
       ls.set('ndc_kit_phone', 'no:the browser closed the page while this phone got ready');   // replaced when it's ready
     }
-    try { const kit = await phoneKit(); ls.set('ndc_kit_phone', 'ok'); return kit; }
+    // 12-01 (measured live, iPad Deep Brief: with lookups 1,124 ms a word on the phone, 521 rare
+    // words looked up in 160; without them 126-238 ms, and the brief read well): a phone writes rare
+    // words from its 4-bit copy and never looks rows up; common words (nearly all) stay exact
+    try { const kit = await phoneKit({ lookups: false }); ls.set('ndc_kit_phone', 'ok'); return kit; }
     catch (e) { if (!was) ls.set('ndc_kit_phone', 'no:' + String(e && e.message || e).slice(0, 80)); throw Object.assign(e, { noKit: true }); }
   };
   const askKit = mobile ? (phoneWords && !String(ls.get('ndc_kit_phone') || '').startsWith('no') ? phoneKitSafe : null) : computerKit;
