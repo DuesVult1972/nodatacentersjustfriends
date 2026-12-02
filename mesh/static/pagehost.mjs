@@ -119,7 +119,7 @@ export function makeEdges({ vocab, hidden: H, eps, embed, head, norm, eos, model
 // word is the same one the full layer picks. A finalist outside the common words is fetched
 // exactly, mixed in with decoy rows, so whoever serves the rows can't tell which was wanted.
 // Measured on the 0.6B: the true word was in the 4-bit copy's top 8 every time (2,265 of 2,265).
-export const PHONE = { group: 64, common: 20000, finalists: 32, decoys: 15, errFloor: 2 };
+export const PHONE = { group: 64, common: 20000, finalists: 32, decoys: 15, errFloor: 2, gapX: 3 };
 // built row by row, so a phone can squeeze the layer as it streams in (never holding all of it)
 export class PhoneHeadBuilder {
   constructor(vocab, H, common = PHONE.common) {
@@ -495,7 +495,7 @@ export function makePhoneEdges({ head, embedKeep = null, embed4 = null, norm, ep
         exact.set(id, e); if (e > bestC) bestC = e;
         this.stats.maxErr = Math.max(this.stats.maxErr || 0, Math.abs(e - a));
       }
-      const gap = Math.max(PHONE.errFloor, 3 * (this.stats.maxErr || 0));
+      const gap = Math.max(PHONE.errFloor, PHONE.gapX * (this.stats.maxErr || 0));
       const rare = [...approx].filter(([id, a]) => !exact.has(id) && a >= bestC - gap).map(([id]) => id);
       if (rare.length && !lookups) {
         // 11-29: a computer's first questions (its exact copy still downloading) don't look rare

@@ -1145,7 +1145,7 @@ function render(scroll) {
     if (!p) { p = (BUILD[m.kind] || BUILD.fox)(m); if (render.ready) p.el.classList.add('new'); nodes.set(m.key, p); }
     if (th.children[i] !== p.el) th.insertBefore(p.el, th.children[i] || null);
     p.up();
-    const at = m.at || m.t0; if (at && !p.el.hidden) { const t = stampOf(at); if (p.el.dataset.time !== t) p.el.dataset.time = t; }
+    const at = m.doneAt || m.at || m.t0; if (at && !p.el.hidden) { const t = stampOf(at); if (p.el.dataset.time !== t) p.el.dataset.time = t; }
   });
   for (const [k, p] of nodes) if (!keep.has(k)) { p.el.remove(); nodes.delete(k); }
   render.ready = true;
@@ -1234,6 +1234,8 @@ async function poll(c, m) {
     else if (m.kind === 'crew' && j.status === 'queued' && wasPos && j.queue_position < wasPos) clip(`Moving up: you’re #${j.queue_position} in line.`, 'map');
     upd(c); if (m.kind === 'scout' && CUR === c && VIEW === 'chat') window.scrollTo(0, document.body.scrollHeight);
     if (['ready', 'failed', 'cancelled'].includes(j.status)) {
+      // 12-01 (Butch: "when the crew finally finishes an answer the time stamp should be updated to the finish time")
+      if (!m.doneAt) m.doneAt = Date.now();
       if (m.kind === 'crew' && j.status === 'ready' && was !== 'ready') { announceReady(c, m); rememberAnswer(c, m); }
       if (m.kind === 'crew' && j.status === 'failed') clip('The crew hit a snag. Tap “Try again” and I’ll resend the same brief.', 'surprised');
       break;
@@ -1493,7 +1495,7 @@ async function answerHere(c, m, history) {
   try {
     const pc = projContext(c, 600);
     await LOCAL.scout.generate((pc ? [{ role: 'system', content: pc }] : []).concat(scoutContext(history, pc.length)), 400, (piece) => { m.content = (m.content || '') + piece; upd(c); if (CUR === c && VIEW === 'chat') window.scrollTo(0, document.body.scrollHeight); }, () => stopped);
-    m.status = 'ready';
+    m.status = 'ready'; m.doneAt = Date.now();
   } catch (e) { m.status = 'failed'; m.error = 'Scout on this device had a problem: ' + e.message; }
   delete m.stop; touch(c); upd(c);
 }

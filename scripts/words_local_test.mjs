@@ -85,7 +85,8 @@ try {
   const askKit = async () => {
     const full = await loadEdges('', fetch);
     if (!PHONE) return { tok, chatPrompt: tokMod.chatPrompt, edges: full };   // the asker's own copy
-    const { buildPhoneHead, makePhoneEdges } = await import(ROOT + 'mesh/static/pagehost.mjs');
+    const { buildPhoneHead, makePhoneEdges, PHONE: PH } = await import(ROOT + 'mesh/static/pagehost.mjs');
+    if (process.env.GAPX) PH.gapX = +process.env.GAPX;
     const meta = await (await realFetch(ORIGIN + '/host/edges/meta', { headers: { 'X-NDC-Token': 'nodatacentersjustfriends' } })).json();
     const buf = await (await realFetch(ORIGIN + '/host/edges', { headers: { 'X-NDC-Token': 'nodatacentersjustfriends' } })).arrayBuffer();
     const headU16 = new Uint16Array(buf, meta.embed[0], meta.embed[1] / 2);        // tied: the head is the embedding
