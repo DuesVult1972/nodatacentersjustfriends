@@ -761,6 +761,17 @@ export class PageFleet {
 
   // the chain an asker can talk to directly: only when every layer between the edges is on
   // devices (the host carries none); else the asker's numbers go through the host as before
+  // 12-01 (live: an iPad's answers went through the host for a whole Deep Brief and the log
+  // couldn't say why): the reason the direct path is off, sent to the asker
+  directWhyNot() {
+    const co = this.coordinator;
+    if (!co) return 'the crew is not ready';
+    if (Date.now() < this.chainOffUntil) return 'device-to-device links are off for a while (two devices could not link)';
+    if (!co.stages.some((st) => st instanceof ChainStage)) return this.chain ? 'only one device carries layers' : 'chains are turned off';
+    if (co.stages.length !== 1) return 'the host carries some layers itself';
+    return '';
+  }
+
   directChain(sess) {
     const co = this.coordinator;
     if (!co || co.stages.length !== 1 || !(co.stages[0] instanceof ChainStage)) return null;

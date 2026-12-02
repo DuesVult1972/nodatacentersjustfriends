@@ -539,7 +539,7 @@ export class Contributor {
               this.askerLinks.set('a:' + from, send);
               this.directSessions.set(m.session, send);
             }
-            send({ op: 'go', id: m.id, ...(chain ? { chain } : {}) });
+            send({ op: 'go', id: m.id, ...(chain ? { chain } : m.direct ? { nodirect: fleet.directWhyNot() } : {}) });
           }).then(() => this.fleet && this.fleet.endHidden(ss)), (pos) => send({ op: 'queued', id: m.id, position: pos }));
         } catch (e) { send({ op: 'error', id: m.id, error: String(e && e.message || e) }); }
         return;
@@ -683,13 +683,19 @@ export class Contributor {
       const rid = session + ':' + (++stepNo);
       const t = setTimeout(() => { directWaits.delete(rid); bad(Object.assign(new Error('the crew did not answer in 30 s'), { restart: true })); }, 30000);
       directWaits.set(rid, { ok: (v) => { clearTimeout(t); ok(v); }, bad: (e) => { clearTimeout(t); bad(e); } });
-      firstLink.send(encodeFrame({ op: 'forward', session, start_pos: pos, n, hidden: H, wire: 'f16', id: 0, route: chain.route,
-                                   reply_id: rid, reply_to: me, last: chain.last }, new Uint8Array(toF16(X).buffer)));
+      try {
+        firstLink.send(encodeFrame({ op: 'forward', session, start_pos: pos, n, hidden: H, wire: 'f16', id: 0, route: chain.route,
+                                     reply_id: rid, reply_to: me, last: chain.last }, new Uint8Array(toF16(X).buffer)));
+      } catch (e) {                                  // 12-01: a closed link ("invalid state") fails this ask; the retry starts fresh
+        clearTimeout(t); directWaits.delete(rid); this._dropPrivate();
+        bad(Object.assign(new Error('the link to the first device closed'), { restart: true }));
+      }
     });
     try {
       link.send(JSON.stringify({ op: 'begin', id: beginId, session, direct: typeof RTCPeerConnection !== 'undefined' }));
       const g = await go;
       alive = setInterval(() => { try { link.send(JSON.stringify({ op: 'alive', session })); } catch (e) {} }, Math.min(30000, (this.pvIdleMs || 120000) / 4));
+      let whyNot = g && g.nodirect ? String(g.nodirect).slice(0, 120) : '';
       if (g && g.chain) {
         chain = g.chain;
         // 11-29: one link to the first device for all of this page's questions (it keeps one per asker)
@@ -704,8 +710,8 @@ export class Contributor {
             firstLink = await p;
           }
         } catch (e) {
-          if (!this._pvFirst) { try { const p = openTo(chain.first); this._pvFirst = { dev: chain.first, p }; firstLink = await p; } catch (e2) { this._pvFirst = null; firstLink = null; chain = null; } }
-          else { firstLink = null; chain = null; }
+          if (!this._pvFirst) { try { const p = openTo(chain.first); this._pvFirst = { dev: chain.first, p }; firstLink = await p; } catch (e2) { this._pvFirst = null; firstLink = null; chain = null; whyNot = 'no link to the first device: ' + String(e2 && e2.message || e2).slice(0, 80); } }
+          else { firstLink = null; chain = null; whyNot = 'the link to the first device was still opening'; }
         }
       }
       const step = async (pos, X, n) => {
@@ -744,7 +750,7 @@ export class Contributor {
       }
       const st = edges.stats || {};
       this.log({ event: 'private_timing', words: n, prompt_words: ids.length, secs: +((Date.now() - tm.t0) / 1000).toFixed(1), open_s: +(tm.open / 1000).toFixed(1),
-                 own_ms_word: Math.round(tm.edge / Math.max(1, n)), crew_ms_word: Math.round(tm.crew / Math.max(1, n)), direct: !!firstLink,
+                 own_ms_word: Math.round(tm.edge / Math.max(1, n)), crew_ms_word: Math.round(tm.crew / Math.max(1, n)), direct: !!firstLink, ...(firstLink ? {} : { why_not_direct: whyNot || (g && !g.chain ? 'the host offered no chain' : '') }),
                  rare_looked_up: st.rare || 0, rare_4bit: (st.approx || 0) + (st.approxIn || 0), phone: !!edges.phone });
       return text;
     } finally {
@@ -756,7 +762,18 @@ export class Contributor {
     }
   }
 
-  _dropChat() { if (this.chatLink) { const l = this.chatLink; this.chatLink = null; l.then((x) => x.close(), () => {}); } }
+  _dropChat() { if (this.chatLink) { const l = this.chatLink; this.chatLink = null; l.then((x) => x.close(), () => {}); } this._dropPrivate(); }
+
+  // 12-01 (live: after the host changed, the iPad's retry failed with "The object is in an invalid
+  // state": it reused the old link to the first device): a retry opens every private link afresh
+  _dropPrivate() {
+    const first = this._pvFirst; this._pvFirst = null;
+    if (first) first.p.then((dc) => { try { dc.close(); } catch (e) {} }, () => {});
+    for (const pc of [...(this._pvFirstPcs || []), ...(this._pvReplyPcs || [])]) { try { pc.close(); } catch (e) {} }
+    this._pvFirstPcs = []; this._pvReplyPcs = []; this._pvOffers = new Set();
+    const waits = this._pvWaits; this._pvWaits = null; this._pvFrame = null;
+    if (waits) for (const w of waits.values()) { try { w.bad(Object.assign(new Error('the link to the crew was reset'), { restart: true })); } catch (e) {} }
+  }
 
   async chat(messages, { maxTokens = 400, onText, onRestart, onQueued, tries = 3 } = {}) {
     let soFar = '';                        // words of this answer already shown (private path)

@@ -26,11 +26,15 @@ export { Directory };
 const DEFAULTS = {
   TTL_MS: 15000,               // a lease not renewed for this long is free
   GATHER_MS: 4000,             // first election: wait this long for candidates to speak up
-  MARGIN: 0.25,                // a challenger must beat the host by 25%...
+  // 12-01 (live: the lease went PC -> Mac -> PC during one iPad Deep Brief, each move reloading
+  // the whole crew, and the crew ran 3x slower under the "better" Mac): a working host is moved
+  // only for a device at least twice as good, and only after 5 quiet minutes. A host that is
+  // gone or keeps missing renewals still moves at once (lease expiry, benching).
+  MARGIN: 1.0,                 // a challenger must beat the host by 100%...
   HOLD_MS: 180000,             // ...for 3 minutes before the lease moves (no flapping)
   DRAIN_MS: 120000,            // a host asked to hand over gets this long to release
-  QUIET_MS: 60000,             // 12-01: ...counted only once it has been idle this long (no move mid-answer)
-  BUSY_CAP_MS: 900000,         // a host busy longer than this hands over anyway
+  QUIET_MS: 300000,            // ...counted only once nobody has asked anything for this long
+  BUSY_CAP_MS: 3600000,        // a host busy longer than this hands over anyway
   TICK_MS: 10000,              // 11-28: was 2 s (Cloudflare's free daily operation limit ran out)
   REPORT_MS: 30000,            // how often a crew tells the directory who is in it (at once on joins/leaves/ready)
 };

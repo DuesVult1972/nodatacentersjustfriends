@@ -42,7 +42,7 @@ try { Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'node
 
 const PORT = 8900 + Math.floor(Math.random() * 300);
 let meet = spawn('npx', ['wrangler', 'dev', '--local', '--var', 'CREWS_CACHE_S:0', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-ct-${PORT}`,
-  '--var', 'GATHER_MS:500', '--var', 'TICK_MS:250', '--var', 'TTL_MS:15000', '--var', 'HOLD_MS:3000', '--var', 'DRAIN_MS:15000'],
+  '--var', 'GATHER_MS:500', '--var', 'TICK_MS:250', '--var', 'TTL_MS:15000', '--var', 'HOLD_MS:3000', '--var', 'DRAIN_MS:15000', '--var', 'QUIET_MS:2000', '--var', 'MARGIN:0.25'],
   { cwd: ROOT + 'meet', stdio: ['ignore', 'pipe', 'pipe'], detached: true });
 let mlog = ''; meet.stdout.on('data', (d) => { mlog += d; }); meet.stderr.on('data', (d) => { mlog += d; });
 for (let i = 0; ; i++) {
@@ -158,6 +158,20 @@ try {
     const t0 = Date.now(); const r0 = await ask('private', p0);
     check(r0.text === want0 && Date.now() - t0 > 6000, `a private answer longer than the host's idle limit finishes whole (${((Date.now() - t0) / 1000).toFixed(1)} s vs a 6 s limit)`);
     for (const p of Object.values(people)) p.pvIdleMs = 0;
+    // 12-01 (live: after the host changed, the iPad's retry failed with "The object is in an
+    // invalid state" and every later part went through the host): the link to the first device
+    // dies mid-answer; the answer still finishes word for word and the next one is direct again
+    const [p2, want2] = Object.entries(ref)[2];
+    const before = hostSteps;
+    const cut = (async () => { for (let i = 0; i < 200 && !people.private._pvFirst; i++) await sleep(25); await sleep(300);
+      const f = people.private._pvFirst; if (f) (await f.p).close(); })();
+    const r2 = await ask('private', p2); await cut;
+    const retried = events.some((e) => e.event === 'chat_retry' && e.who === 'private');
+    const r3 = await ask('private', p2);
+    const lastT = events.filter((e) => e.event === 'private_timing' && e.who === 'private').pop() || {};
+    check(r2.text === want2 && r3.text === want2 && retried && lastT.direct === true,
+      `the link to the first device dies mid-answer: it still finishes whole, and the next answer is direct again (retried ${retried}, direct ${lastT.direct}${lastT.why_not_direct ? ', why not: ' + lastT.why_not_direct : ''})`);
+    hostSteps = before;                     // the retry may have gone through the host once
   }
   // 12-01 (phones keep their words by default now): a phone whose kit can't load still gets its
   // answer, sent as text, and the reason is kept (the app shows it on the question)
