@@ -65,12 +65,6 @@ html[data-theme="frontier"][data-bg="sky"] body, html[data-theme="frontier"][dat
   background: var(--ink); transition: transform .15s; }
 .mode-btn[aria-checked="true"] .trk { background: var(--mustard); }
 .mode-btn[aria-checked="true"] .trk i { transform: translateX(16px); }
-.mode-col { flex: none; align-self: center; display: flex; flex-direction: column; align-items: center; gap: 4px; }
-/* 12-01 (Butch: "button under deep brief toggle for effort, shorter word option as default") */
-.effort-btn { font: 800 10px/1 var(--sans); color: var(--ink); background: var(--white); border: 2px solid var(--ink); border-radius: 999px;
-  padding: 3px 7px; box-shadow: 1px 1px 0 var(--ink); cursor: pointer; white-space: nowrap; }
-.effort-btn[data-effort="full"] { background: var(--mustard); }
-.effort-btn[hidden] { display: none; }
 .mode-btn:focus-visible .trk { outline: 3px solid var(--ink); outline-offset: 2px; }
 #mode-back { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 30; }
 #mode-back[hidden], #mode-pop[hidden] { display: none; }
@@ -222,6 +216,7 @@ html.calm *, html.calm *::before, html.calm *::after { animation: none !importan
 .chip { border: var(--bw) solid var(--ink); background: var(--white); border-radius: 99px; padding: 6px 14px;
   font-weight: 700; font-size: 14px; cursor: pointer; transition: transform .08s, background .15s; min-height: 36px; }
 .chip:hover { background: var(--mustard); }
+.chip[aria-pressed="true"] { background: var(--mustard); }   /* 12-01: the picked one shows (effort, background) */
 .chip:active { transform: translate(2px, 2px); }
 .chip.picked { background: var(--mustard); }
 .chip:disabled { opacity: .55; cursor: default; }
@@ -1525,10 +1520,9 @@ async function answerHere(c, m, history) {
 }
 let DEEP = store.get('ndc_deep', true);
 let EFFORT = store.get('ndc_effort', 'short') === 'full' ? 'full' : 'short';
-function paintEffort() { const b = $('#effort-btn'); if (!b) return; b.dataset.effort = EFFORT; b.textContent = 'Effort: ' + (EFFORT === 'full' ? 'Full' : 'Short'); b.hidden = !DEEP;
-  b.title = EFFORT === 'full' ? 'Effort: Full - longer parts and a fuller brief, takes longer. Tap for Short.' : 'Effort: Short - shorter parts and a tighter brief, comes back sooner. Tap for Full.'; }
-window.toggleEffort = () => { EFFORT = EFFORT === 'full' ? 'short' : 'full'; store.set('ndc_effort', EFFORT); paintEffort();
-  clip(EFFORT === 'full' ? 'Effort: Full. Longer, more detailed briefs; they take longer.' : 'Effort: Short. Tighter briefs that come back sooner.', 'happy', 4000); };
+// 12-01 (Butch: the switch and Effort stacked looked cluttered): Effort lives in Gear > Settings
+function paintEffort() { for (const b of document.querySelectorAll('[data-effort]')) b.setAttribute('aria-pressed', b.dataset.effort === EFFORT ? 'true' : 'false'); }
+window.setEffort = (e) => { EFFORT = e === 'full' ? 'full' : 'short'; store.set('ndc_effort', EFFORT); paintEffort(); };
 function paintMode() { paintEffort(); const b = $('#mode-btn'); if (!b) return; b.setAttribute('aria-checked', DEEP ? 'true' : 'false'); b.title = DEEP ? 'Deep Brief is on: the crew splits big questions into parts it answers at once. Tap for a normal answer.' : 'Deep Brief is off: normal answers. Tap to turn it on.'; }
 window.toggleDeep = () => {
   if (DEEP) { $('#mode-back').hidden = false; $('#mode-pop').hidden = false; return; }   // turning it off: say why first
@@ -2177,12 +2171,18 @@ function paintGear() {
         <div class="row" id="bg-pick" style="flex-wrap:wrap;gap:8px;margin-top:6px">
           ${[['cream', 'Cream', '#fff1d4'], ['sage', 'Sage', '#e4efdc'], ['mint', 'Mint', '#dcf2e8'], ['sky', 'Sky', '#e0eef7'], ['fog', 'Fog', '#ebede7']]
             .map(([k, n, c]) => `<button class="chip" data-bg="${k}" onclick="setBg('${k}')" aria-pressed="false"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid var(--ink);background:${c};vertical-align:-2px;margin-right:6px"></span>${n}</button>`).join('')}
-        </div></div>${moveLayers}</div></details>
+        </div></div>
+      <div style="margin-top:12px"><b>Deep Brief effort</b>
+        <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:6px">
+          <button class="chip" data-effort="short" onclick="setEffort('short')" aria-pressed="false">Short</button>
+          <button class="chip" data-effort="full" onclick="setEffort('full')" aria-pressed="false">Full</button>
+        </div>
+        <div class="muted" style="font-size:13px;margin-top:4px">Short comes back sooner. Full writes a longer, more detailed brief.</div></div>${moveLayers}</div></details>
     <div class="gear-foot"><a href="/about">How it works →</a></div>`;
   const rest = $('#gear-rest');
   if (rest.dataset.html === html) return;   // unchanged: keep the buttons under the user's finger
   rest.dataset.html = html; rest.innerHTML = html;
-  applyLook();
+  applyLook(); paintEffort();
 }
 // ---- boot ---------------------------------------------------------------------------------
 (async () => {
@@ -2287,8 +2287,7 @@ APP_PAGE = (r"""<!doctype html>
   <form class="ask" id="ask" autocomplete="off">
     <label class="sr" for="prompt">Message Scout</label>
     <textarea id="prompt" rows="1" placeholder="Tell Scout what you want to do today" enterkeyhint="send"></textarea>
-    <div class="mode-col"><button class="mode-btn" id="mode-btn" type="button" role="switch" onclick="toggleDeep()" aria-checked="true" aria-label="Deep Brief" title="Deep Brief: the crew splits big questions into parts it answers at once"><span class="trk"><i></i></span><span class="lbl">Deep Brief</span></button>
-    <button class="effort-btn" id="effort-btn" type="button" onclick="toggleEffort()" data-effort="short" title="Effort: Short answers come back sooner. Tap for Full (longer, more detail).">Effort: Short</button></div>
+    <button class="mode-btn" id="mode-btn" type="button" role="switch" onclick="toggleDeep()" aria-checked="true" aria-label="Deep Brief" title="Deep Brief: the crew splits big questions into parts it answers at once"><span class="trk"><i></i></span><span class="lbl">Deep</span></button>
     <button class="stop-btn" id="stop-btn" type="button" onclick="stopAnswer()" aria-label="Stop the answer" title="Stop" hidden><i></i></button>
     <button class="btn" type="submit">Send</button>
   </form>
