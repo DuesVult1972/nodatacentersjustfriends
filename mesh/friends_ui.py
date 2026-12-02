@@ -65,6 +65,16 @@ html[data-theme="frontier"][data-bg="sky"] body, html[data-theme="frontier"][dat
   background: var(--ink); transition: transform .15s; }
 .mode-btn[aria-checked="true"] .trk { background: var(--mustard); }
 .mode-btn[aria-checked="true"] .trk i { transform: translateX(16px); }
+/* 12-01 (Butch: "effort as a sub setting of the deep brief toggle, in the chat"): a small ▾ beside the switch opens it */
+.deep-grp { flex: none; align-self: center; display: flex; align-items: flex-start; gap: 1px; }
+.deep-more { border: 0; background: none; font: 800 16px/1 var(--sans); color: var(--ink); padding: 6px 6px; min-width: 28px; min-height: 32px; cursor: pointer; }
+.deep-more[hidden] { display: none; }
+.deep-more[aria-expanded="true"] { transform: rotate(180deg); }
+#deep-menu { position: fixed; z-index: 32; width: 230px; background: var(--white); border: var(--bw, 2px) solid var(--ink); border-radius: 14px;
+  box-shadow: 3px 3px 0 var(--ink); padding: 10px 12px; font-size: 14px; }
+#deep-menu[hidden] { display: none; }
+#deep-menu .row { display: flex; gap: 8px; margin: 8px 0 6px; }
+#deep-menu .hint { font-size: 12px; opacity: .75; }
 .mode-btn:focus-visible .trk { outline: 3px solid var(--ink); outline-offset: 2px; }
 #mode-back { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 30; }
 #mode-back[hidden], #mode-pop[hidden] { display: none; }
@@ -1520,10 +1530,21 @@ async function answerHere(c, m, history) {
 }
 let DEEP = store.get('ndc_deep', true);
 let EFFORT = store.get('ndc_effort', 'short') === 'full' ? 'full' : 'short';
-// 12-01 (Butch: the switch and Effort stacked looked cluttered): Effort lives in Gear > Settings
+// 12-01 (Butch: Effort is a sub-setting of the Deep switch, in the chat): the ▾ menu beside it
 function paintEffort() { for (const b of document.querySelectorAll('[data-effort]')) b.setAttribute('aria-pressed', b.dataset.effort === EFFORT ? 'true' : 'false'); }
-window.setEffort = (e) => { EFFORT = e === 'full' ? 'full' : 'short'; store.set('ndc_effort', EFFORT); paintEffort(); };
-function paintMode() { paintEffort(); const b = $('#mode-btn'); if (!b) return; b.setAttribute('aria-checked', DEEP ? 'true' : 'false'); b.title = DEEP ? 'Deep Brief is on: the crew splits big questions into parts it answers at once. Tap for a normal answer.' : 'Deep Brief is off: normal answers. Tap to turn it on.'; }
+window.setEffort = (e) => { EFFORT = e === 'full' ? 'full' : 'short'; store.set('ndc_effort', EFFORT); paintEffort(); setTimeout(() => closeDeepMenu(), 250); };
+function closeDeepMenu() { const m = $('#deep-menu'), b = $('#deep-more'); if (m) m.hidden = true; if (b) b.setAttribute('aria-expanded', 'false'); }
+window.toggleDeepMenu = () => {
+  const m = $('#deep-menu'), b = $('#deep-more'); if (!m || !b) return;
+  if (!m.hidden) return closeDeepMenu();
+  paintEffort(); m.hidden = false; b.setAttribute('aria-expanded', 'true');
+  const r = b.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w + 12)) + 'px';
+  m.style.top = Math.max(8, r.top - h - 10) + 'px';
+};
+document.addEventListener('click', (e) => { const m = $('#deep-menu'); if (m && !m.hidden && !e.target.closest('#deep-menu, #deep-more')) closeDeepMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDeepMenu(); });
+function paintMode() { paintEffort(); const more = $('#deep-more'); if (more) { more.hidden = !DEEP; if (!DEEP) closeDeepMenu(); } const b = $('#mode-btn'); if (!b) return; b.setAttribute('aria-checked', DEEP ? 'true' : 'false'); b.title = DEEP ? 'Deep Brief is on: the crew splits big questions into parts it answers at once. Tap for a normal answer.' : 'Deep Brief is off: normal answers. Tap to turn it on.'; }
 window.toggleDeep = () => {
   if (DEEP) { $('#mode-back').hidden = false; $('#mode-pop').hidden = false; return; }   // turning it off: say why first
   DEEP = true; store.set('ndc_deep', true); paintMode(); clip('Deep Brief is on: big questions get split into parts the crew answers at once.', 'happy', 5000);
@@ -2172,12 +2193,7 @@ function paintGear() {
           ${[['cream', 'Cream', '#fff1d4'], ['sage', 'Sage', '#e4efdc'], ['mint', 'Mint', '#dcf2e8'], ['sky', 'Sky', '#e0eef7'], ['fog', 'Fog', '#ebede7']]
             .map(([k, n, c]) => `<button class="chip" data-bg="${k}" onclick="setBg('${k}')" aria-pressed="false"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid var(--ink);background:${c};vertical-align:-2px;margin-right:6px"></span>${n}</button>`).join('')}
         </div></div>
-      <div style="margin-top:12px"><b>Deep Brief effort</b>
-        <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:6px">
-          <button class="chip" data-effort="short" onclick="setEffort('short')" aria-pressed="false">Short</button>
-          <button class="chip" data-effort="full" onclick="setEffort('full')" aria-pressed="false">Full</button>
-        </div>
-        <div class="muted" style="font-size:13px;margin-top:4px">Short comes back sooner. Full writes a longer, more detailed brief.</div></div>${moveLayers}</div></details>
+${moveLayers}</div></details>
     <div class="gear-foot"><a href="/about">How it works →</a></div>`;
   const rest = $('#gear-rest');
   if (rest.dataset.html === html) return;   // unchanged: keep the buttons under the user's finger
@@ -2287,7 +2303,10 @@ APP_PAGE = (r"""<!doctype html>
   <form class="ask" id="ask" autocomplete="off">
     <label class="sr" for="prompt">Message Scout</label>
     <textarea id="prompt" rows="1" placeholder="Tell Scout what you want to do today" enterkeyhint="send"></textarea>
-    <button class="mode-btn" id="mode-btn" type="button" role="switch" onclick="toggleDeep()" aria-checked="true" aria-label="Deep Brief" title="Deep Brief: the crew splits big questions into parts it answers at once"><span class="trk"><i></i></span><span class="lbl">Deep</span></button>
+    <div class="deep-grp"><button class="mode-btn" id="mode-btn" type="button" role="switch" onclick="toggleDeep()" aria-checked="true" aria-label="Deep Brief" title="Deep Brief: the crew splits big questions into parts it answers at once"><span class="trk"><i></i></span><span class="lbl">Deep</span></button><button class="deep-more" id="deep-more" type="button" onclick="toggleDeepMenu()" aria-label="Deep Brief options" aria-haspopup="true" aria-expanded="false">▾</button></div>
+    <div id="deep-menu" role="menu" hidden><b>Deep Brief effort</b>
+      <div class="row"><button class="chip" data-effort="short" onclick="setEffort('short')" aria-pressed="false">Short</button><button class="chip" data-effort="full" onclick="setEffort('full')" aria-pressed="false">Full</button></div>
+      <div class="hint">Short comes back sooner. Full writes a longer, more detailed brief.</div></div>
     <button class="stop-btn" id="stop-btn" type="button" onclick="stopAnswer()" aria-label="Stop the answer" title="Stop" hidden><i></i></button>
     <button class="btn" type="submit">Send</button>
   </form>
