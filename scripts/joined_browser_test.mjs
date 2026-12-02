@@ -66,6 +66,32 @@ window.slowLoad = async (url, slowCalls) => {
   } catch (e) { return { loaded: false, error: String(e.message || e).slice(0, 160) }; }
   finally { Q.onSubmittedWorkDone = wd; B.mapAsync = ma; }
 };
+// 12-02: a batch of prompt words through one layer, experts read once per batch (grouped) vs once
+// per word (old): same numbers, and the time a batch takes each way
+window.batchCmp = async (url, H, n, R) => {
+  const rows = (seed, k) => { const X = new Float32Array(k * H); for (let i = 0; i < X.length; i++) X[i] = Math.sin(i * 0.0071 + seed * 1.3) * 0.8; return X; };
+  const res = {};
+  for (const grouped of [false, true]) {
+    globalThis.NDC_MOE_GROUPED = grouped;   // explicit both ways (off by default on devices)
+    const E = await createEngine(url, { maxCtx: 256, maxSessions: 1, onStatus: () => {} });
+    E.reset('s'); E.useSession('s');
+    const out = await E.forwardBatch(rows(1, n), n, 0);
+    E.reset('s'); E.useSession('s'); await E.forwardBatch(rows(2, n), n, 0);      // warm
+    const t0 = performance.now();
+    for (let r = 0; r < R; r++) { E.reset('s'); E.useSession('s'); await E.forwardBatch(rows(3 + r, n), n, 0); }
+    res[grouped ? 'grouped' : 'old'] = { out, ms: (performance.now() - t0) / R };
+    if (E.dispose) E.dispose();
+  }
+  globalThis.NDC_MOE_GROUPED = undefined;
+  let worstCos = 1, worstRel = 0;
+  for (let k = 0; k < n; k++) {
+    let d = 0, na = 0, nb = 0, e = 0;
+    for (let i = 0; i < H; i++) { const a = res.old.out[k * H + i], b = res.grouped.out[k * H + i]; d += a * b; na += a * a; nb += b * b; e += (a - b) ** 2; }
+    worstCos = Math.min(worstCos, d / Math.sqrt(na * nb)); worstRel = Math.max(worstRel, Math.sqrt(e / na));
+  }
+  return { rows: n, worstCos: +worstCos.toFixed(6), worstRel: +worstRel.toExponential(2), old_ms: +res.old.ms.toFixed(1), grouped_ms: +res.grouped.ms.toFixed(1),
+           old_ms_word: +(res.old.ms / n).toFixed(2), grouped_ms_word: +(res.grouped.ms / n).toFixed(2) };
+};
 window.ready = true;
 </script>`;
 const srv = http.createServer((req, res) => {
@@ -112,6 +138,16 @@ try {
     const rep = await ev(`slowLoad('/shard?start=0&end=4', 40)`);
     const ok2 = rep && !rep.loaded && /partial:2:.*3 times/.test(rep.error); if (!ok2) fails++;
     console.log(`${ok2 ? 'ok  ' : 'FAIL'} a slowdown that repeats still stops it (GPU swapping): ${JSON.stringify(rep)}`);
+  }
+  if (process.env.BATCH) {
+    // 12-02: prompt words in a batch read each expert once (grouped): same numbers, faster
+    const big = JSON.parse(readFileSync(ROOT + 'mesh/static/hostfiles/model.json', 'utf8'));
+    for (const n of (process.env.BATCH_ROWS || '8').split(',').map(Number)) {
+      const r = await ev(`batchCmp('/shard?model=${BIG}&start=0&end=1', ${big.hidden}, ${n}, 10)`);
+      const ok = r && !r.error && r.worstCos >= 0.9999 && r.worstRel <= 0.01;
+      if (!ok) fails++;
+      console.log(`${ok ? 'ok  ' : 'FAIL'} the crew's 30B, 1 real layer, ${n} prompt words at once: grouped experts give the same numbers: ${JSON.stringify(r)}`);
+    }
   }
   if (process.env.MOE) {
     const big = JSON.parse(readFileSync(ROOT + 'mesh/static/hostfiles/model.json', 'utf8'));

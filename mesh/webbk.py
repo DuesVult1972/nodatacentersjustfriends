@@ -775,6 +775,105 @@ fn moe_q4(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) li
   if (t == 0u && row < mpe.rows_per_e) { me_y[b * mpe.ybatch + slot * mpe.rows_per_e + row] = mred[lid.x]; }
 }
 
+// 12-02 (measured live: the Mac read a prompt at ~12.5 ms a word, the same as one word alone, because
+// moe_q4 reads an expert's weights once per word that picked it): grouped by expert, in two steps.
+// moe_compact lists the experts this batch picked and, for each, the (word, slot) pairs that picked
+// it (grp: [count, then per used expert: expert, first pair, pairs], then the pairs). moe_q4g runs
+// one workgroup per used expert and reads each weight once for up to 8 of its pairs.
+@group(0) @binding(0) var<storage, read> gc_sel: array<u32>;
+@group(0) @binding(1) var<storage, read_write> gc_grp: array<u32>;
+@group(0) @binding(2) var<uniform> mgc: MoeP;
+var<workgroup> gccount: array<u32, 256>;
+var<workgroup> gcstart: array<u32, 256>;
+@compute @workgroup_size(256)
+fn moe_compact(@builtin(local_invocation_id) lid: vec3<u32>) {
+  // one thread per expert counts who picked it; thread 0 lays the lists out; each thread writes its own
+  let total = mgc._p0 * mgc.topk;
+  let pairs0 = 1u + 3u * mgc.experts;
+  let e = lid.x;
+  var c = 0u;
+  if (e < mgc.experts) {
+    for (var i = 0u; i < total; i = i + 1u) { if (gc_sel[(i / mgc.topk) * 2u * mgc.topk + (i % mgc.topk)] == e) { c = c + 1u; } }
+  }
+  gccount[e] = c;
+  workgroupBarrier();
+  if (e == 0u) {
+    var used = 0u;
+    var at = 0u;
+    for (var x = 0u; x < mgc.experts; x = x + 1u) {
+      gcstart[x] = at;
+      if (gccount[x] > 0u) { gc_grp[1u + used * 3u] = x; gc_grp[2u + used * 3u] = at; gc_grp[3u + used * 3u] = gccount[x]; used = used + 1u; at = at + gccount[x]; }
+    }
+    gc_grp[0] = used;
+  }
+  workgroupBarrier();
+  if (e < mgc.experts && c > 0u) {
+    var w = gcstart[e];
+    for (var i = 0u; i < total; i = i + 1u) { if (gc_sel[(i / mgc.topk) * 2u * mgc.topk + (i % mgc.topk)] == e) { gc_grp[pairs0 + w] = i; w = w + 1u; } }
+  }
+}
+@group(0) @binding(6) var<storage, read> me_grp: array<u32>;
+var<workgroup> gred: array<f32, 1024>;
+var<workgroup> gcnt: u32;
+@compute @workgroup_size(128)
+fn moe_q4g(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  let r = lid.x / 32u;
+  let t = lid.x % 32u;
+  let u = wg.y;
+  // how many pairs this workgroup's expert has (0 past the experts picked), read once for all threads
+  if (lid.x == 0u) { gcnt = select(0u, me_grp[3u + u * 3u], u < me_grp[0]); }
+  let cnt = workgroupUniformLoad(&gcnt);
+  if (cnt == 0u) { return; }
+  let e = me_grp[1u + u * 3u];
+  let p0 = 1u + 3u * mpe.experts + me_grp[2u + u * 3u];
+  let row = wg.x * 4u + r;
+  let n32 = mpe.cols >> 5u;
+  let ngroups = mpe.cols >> 6u;
+  let grow = e * mpe.rows_per_e + row;
+  let wbase = grow * n32;
+  let sbase = grow * ngroups;
+  for (var c0 = 0u; c0 < cnt; c0 = c0 + 8u) {
+    let m = min(8u, cnt - c0);
+    var acc = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var xb = array<u32, 8>(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+    for (var k = 0u; k < m; k = k + 1u) {
+      let i = me_grp[p0 + c0 + k];
+      xb[k] = ((i / mpe.topk) * mpe.xbatch + (i % mpe.topk) * mpe.xstride) >> 2u;
+    }
+    if (row < mpe.rows_per_e) {
+      var j = t;
+      loop {
+        if (j >= n32) { break; }
+        let p = me_w[wbase + j];
+        let sc = me_s[sbase + (j >> 1u)];
+        for (var k = 0u; k < m; k = k + 1u) {
+          let xi = xb[k] + j * 8u;
+          let part = q4dot_m(p.x, me_x[xi], me_x[xi + 1u]) + q4dot_m(p.y, me_x[xi + 2u], me_x[xi + 3u])
+                   + q4dot_m(p.z, me_x[xi + 4u], me_x[xi + 5u]) + q4dot_m(p.w, me_x[xi + 6u], me_x[xi + 7u]);
+          acc[k] = acc[k] + part * sc;
+        }
+        j = j + 32u;
+      }
+    }
+    for (var k = 0u; k < 8u; k = k + 1u) { gred[k * 128u + lid.x] = acc[k]; }
+    workgroupBarrier();
+    var stride = 16u;
+    loop {
+      if (stride == 0u) { break; }
+      if (t < stride) { for (var k = 0u; k < 8u; k = k + 1u) { gred[k * 128u + lid.x] = gred[k * 128u + lid.x] + gred[k * 128u + lid.x + stride]; } }
+      workgroupBarrier();
+      stride = stride / 2u;
+    }
+    if (t == 0u && row < mpe.rows_per_e) {
+      for (var k = 0u; k < m; k = k + 1u) {
+        let i = me_grp[p0 + c0 + k];
+        me_y[(i / mpe.topk) * mpe.ybatch + (i % mpe.topk) * mpe.rows_per_e + row] = gred[k * 128u + lid.x];
+      }
+    }
+    workgroupBarrier();
+  }
+}
+
 @group(0) @binding(0) var<storage, read> ms_gu: array<f32>;
 @group(0) @binding(1) var<storage, read_write> ms_act: array<f32>;
 @group(0) @binding(2) var<uniform> mps: MoeP;
@@ -1520,7 +1619,7 @@ export async function createEngine(shardUrl, opts = {}) {
     pipe[name] = device.createComputePipeline({ layout: mvLayout,
                                                 compute: { module, entryPoint: name } });
   }
-  for (const name of ['moe_route', 'moe_q4', 'moe_swiglu', 'moe_combine']) {
+  for (const name of ['moe_route', 'moe_q4', 'moe_compact', 'moe_q4g', 'moe_swiglu', 'moe_combine']) {
     pipe[name] = device.createComputePipeline({ layout: 'auto',
                                                 compute: { module, entryPoint: name } });
   }
@@ -1617,8 +1716,13 @@ export async function createEngine(shardUrl, opts = {}) {
 
   // Activation buffers hold up to MAXB rows (row r at r*dim) for batched passes.
   const MAXB = 8;
+  // 12-02: grouped experts for batches (tests switch it off to compare: globalThis.NDC_MOE_GROUPED = false)
+  const MOE_GROUPED = globalThis.NDC_MOE_GROUPED === true;   // off until it measures faster (it didn't at 8 words: 5.1 -> 8.9 ms a layer)
   const MOE_ONE_ROW = /intel/i.test(String(adapterInfo.vendor || '') + ' ' + String(adapterInfo.architecture || '')) &&
                       !/arc/i.test(String(adapterInfo.description || '') + ' ' + String(adapterInfo.architecture || ''));
+  // 12-02 (the crew's prompt reading was slow and the log couldn't say which device or why): the
+  // chip this page got, and whether it reads a prompt one word at a time
+  const promptRead = { words: 0, ms: 0, passes: 0 };
   const x = storage(H * MAXB), h = storage(H * MAXB), tmp = storage(H * MAXB);
   const q = storage(QD * MAXB), k = storage(KVD * MAXB), v = storage(KVD * MAXB);
   const attn = storage(QD * MAXB), proj = storage(H * MAXB);
@@ -1628,6 +1732,9 @@ export async function createEngine(shardUrl, opts = {}) {
   const MOE_ROWS = 8;     // = MAXB below: a batch of prompt rows goes through each MoE kernel at once
   const moeGu = MOE ? storage(MOE_ROWS * TOPK * 2 * MI) : null, moeAct = MOE ? storage(MOE_ROWS * TOPK * MI) : null;
   const moeD = MOE ? storage(MOE_ROWS * TOPK * H) : null, moeSel = MOE ? storage(MOE_ROWS * 2 * TOPK) : null;
+  const moeGrp = MOE ? storage(1 + 3 * MOE.experts + MOE_ROWS * TOPK) : null;   // 12-02: experts this batch picked, and who picked them
+  reportDiag(`graphics chip for layers ${manifest.start}-${manifest.end}: ${[adapterInfo.vendor, adapterInfo.architecture, adapterInfo.description].filter(Boolean).join(' / ') || 'unknown'}` +
+             (MOE ? `; prompt words ${MOE_ONE_ROW ? 'one at a time (Intel: avoids the Windows GPU reset)' : 'up to ' + MAXB + ' at a time'}` : ''));
 
   // One KV cache PER LAYER. A single shared cache is subtly wrong: each layer
   // overwrites the previous layer's keys, which only happens to be harmless
@@ -1702,7 +1809,7 @@ export async function createEngine(shardUrl, opts = {}) {
     u[l].qRope = unif(); u[l].kRope = unif();
     u[l].kvk = unif(); u[l].kvv = unif();
     u[l].attn = unif(32);
-    if (MOE) for (const key of ['moeR', 'moeGU', 'moeDn', 'moeSw', 'moeC']) u[l][key] = unif(48);
+    if (MOE) for (const key of ['moeR', 'moeGU', 'moeDn', 'moeSw', 'moeC', 'moeCp']) u[l][key] = unif(48);
   }
 
   // one token row of a mixture-of-experts feed-forward; *Off are byte offsets
@@ -1712,29 +1819,41 @@ export async function createEngine(shardUrl, opts = {}) {
     const W = (k) => gpu.get(`${layer}.${k}`);
     const P = (ub, rowsPerE, cols, xstride, xbatch, ybatch) => {
       device.queue.writeBuffer(ub, 0, new Uint32Array([MOE.experts, TOPK, MI, H,
-        rowsPerE, cols, xstride, MOE.norm_topk ? 1 : 0, xbatch, ybatch, 0, 0]));
+        rowsPerE, cols, xstride, MOE.norm_topk ? 1 : 0, xbatch, ybatch, n, 0]));
       return ub;
     };
+    // 12-02: a batch of words reads each expert once (moe_q4g); one word keeps moe_q4
+    const grouped = n > 1 && MOE_GROUPED;
+    // entries by position; a null leaves that binding out (12-02: moe_q4g has no binding 5)
     const B = (pl, list) => device.createBindGroup({ layout: pl.getBindGroupLayout(0),
-      entries: list.map((r, i) => ({ binding: i, resource: r })) });
+      entries: list.map((r, i) => r && { binding: i, resource: r }).filter(Boolean) });
     const U = u[layer];
     pass.setPipeline(pipe.moe_route);
     pass.setBindGroup(0, B(pipe.moe_route, [{ buffer: W('router').w }, { buffer: h }, { buffer: moeSel },
                                              { buffer: P(U.moeR, 0, H, 0, 0, 0) }]));
     pass.dispatchWorkgroups(1, n);
     const egu = W('egu'), edn = W('edown');
-    pass.setPipeline(pipe.moe_q4);
-    pass.setBindGroup(0, B(pipe.moe_q4, [{ buffer: egu.w }, { buffer: egu.s }, { buffer: h },
-      { buffer: moeGu }, { buffer: P(U.moeGU, 2 * MI, H, 0, H, TOPK * 2 * MI) }, { buffer: moeSel }]));
-    pass.dispatchWorkgroups(Math.ceil(2 * MI / 4), TOPK, n);
+    const q4 = grouped ? pipe.moe_q4g : pipe.moe_q4;
+    const used = Math.min(MOE.experts, n * TOPK);            // at most this many experts picked
+    if (grouped) {
+      pass.setPipeline(pipe.moe_compact);
+      pass.setBindGroup(0, B(pipe.moe_compact, [{ buffer: moeSel }, { buffer: moeGrp }, { buffer: P(U.moeCp, 0, 0, 0, 0, 0) }]));
+      pass.dispatchWorkgroups(1);
+    }
+    pass.setPipeline(q4);
+    pass.setBindGroup(0, B(q4, [{ buffer: egu.w }, { buffer: egu.s }, { buffer: h },
+      { buffer: moeGu }, { buffer: P(U.moeGU, 2 * MI, H, 0, H, TOPK * 2 * MI) }, ...(grouped ? [null, { buffer: moeGrp }] : [{ buffer: moeSel }])]));
+    if (grouped) pass.dispatchWorkgroups(Math.ceil(2 * MI / 4), used, 1);
+    else pass.dispatchWorkgroups(Math.ceil(2 * MI / 4), TOPK, n);
     pass.setPipeline(pipe.moe_swiglu);
     pass.setBindGroup(0, B(pipe.moe_swiglu, [{ buffer: moeGu }, { buffer: moeAct },
                                               { buffer: P(U.moeSw, 0, 0, 0, 0, 0) }]));
     pass.dispatchWorkgroups(Math.ceil(TOPK * MI / 128), n);
-    pass.setPipeline(pipe.moe_q4);
-    pass.setBindGroup(0, B(pipe.moe_q4, [{ buffer: edn.w }, { buffer: edn.s }, { buffer: moeAct },
-      { buffer: moeD }, { buffer: P(U.moeDn, H, MI, MI, TOPK * MI, TOPK * H) }, { buffer: moeSel }]));
-    pass.dispatchWorkgroups(Math.ceil(H / 4), TOPK, n);
+    pass.setPipeline(q4);
+    pass.setBindGroup(0, B(q4, [{ buffer: edn.w }, { buffer: edn.s }, { buffer: moeAct },
+      { buffer: moeD }, { buffer: P(U.moeDn, H, MI, MI, TOPK * MI, TOPK * H) }, ...(grouped ? [null, { buffer: moeGrp }] : [{ buffer: moeSel }])]));
+    if (grouped) pass.dispatchWorkgroups(Math.ceil(H / 4), used, 1);
+    else pass.dispatchWorkgroups(Math.ceil(H / 4), TOPK, n);
     pass.setPipeline(pipe.moe_combine);
     pass.setBindGroup(0, B(pipe.moe_combine, [{ buffer: resBuf }, { buffer: moeD }, { buffer: moeSel },
       { buffer: outBuf }, { buffer: P(U.moeC, 0, 0, 0, 0, 0) }]));
@@ -2175,6 +2294,20 @@ export async function createEngine(shardUrl, opts = {}) {
     // n rows (input = n*H floats) from startPos; chunks of up to 8 rows, each
     // chunk one command encoder, one submit, one read-back.
     async forwardBatch(input, n, startPos) {
+      // 12-02: prompt reading speed on this device, said every 200 words
+      const tRead = performance.now();
+      try { return await this._forwardBatch(input, n, startPos); }
+      finally {
+        if (n > 1) {
+          promptRead.words += n; promptRead.ms += performance.now() - tRead; promptRead.passes += 1;
+          if (promptRead.words >= 200) {
+            reportDiag(`prompt words read: ${promptRead.words} in ${promptRead.ms.toFixed(0)} ms (${(promptRead.ms / promptRead.words).toFixed(1)} ms a word, ${manifest.end - manifest.start} layers, ${(promptRead.words / promptRead.passes).toFixed(0)} words a piece)`);
+            promptRead.words = 0; promptRead.ms = 0; promptRead.passes = 0;
+          }
+        }
+      }
+    },
+    async _forwardBatch(input, n, startPos) {
       // mixture of experts on an Intel iGPU: one row per submit -- a batched MoE
       // pass is long enough there to trip the Windows GPU watchdog (device lost)
       // 11-21: 8 rows per submit for MoE everywhere else (a 1,000-token prompt took

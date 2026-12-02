@@ -193,7 +193,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
                  link: !!c.link, ua: UA.slice(0, 80), code },
         events: L.slice(-40).map((e) => { const o = { ...e }; delete o.facts; return JSON.stringify(o).slice(0, 300); }),
         // 12-01: timings kept apart (pings and other chatter push them out of the last 40)
-        timing: L.filter((e) => TIMED.includes(e.event) || (e.event === 'diag' && /chain link/.test(e.msg || ''))).slice(-40).map((e) => JSON.stringify(e).slice(0, 300)) }) }).catch(() => {});
+        timing: L.filter((e) => TIMED.includes(e.event) || (e.event === 'diag' && /chain link|graphics chip for layers|prompt words read/.test(e.msg || ''))).slice(-40).map((e) => JSON.stringify(e).slice(0, 300)) }) }).catch(() => {});
     } catch (e) {}
   };
   setInterval(diag, 60000)  /* 11-28: was 15 s (Cloudflare's daily limit) */; setTimeout(diag, 3000);
