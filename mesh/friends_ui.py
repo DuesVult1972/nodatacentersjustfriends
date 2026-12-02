@@ -649,6 +649,10 @@ const QUOTES = [
   ['Political language… is designed to make lies sound truthful and murder respectable, and to give an appearance of solidity to pure wind.', 'George Orwell, “Politics and the English Language” (1946)'],
   ['Tradition means giving votes to the most obscure of all classes, our ancestors. It is the democracy of the dead.', 'G.K. Chesterton, Orthodoxy (1908)'],
   ['The madman is not the man who has lost his reason. The madman is the man who has lost everything except his reason.', 'G.K. Chesterton, Orthodoxy (1908)'],
+  // 12-01 (Butch: "that book, pull notable quotes from it"): as the book's Goodreads quote page
+  // gives them (the book's text itself wasn't reachable to check against)
+  ['How is the Orthodox Christian prepared to withstand deception?', 'Seraphim Rose, Orthodoxy and the Religion of the Future (1975)'],
+  ['If you give up on the Living God, the throne is not going to remain empty.', 'Orthodoxy and the Religion of the Future (Seraphim Rose)'],
   ['No data centers. Just friends.', 'Scout'],
 ];
 let idleT = null, lastQuote = -1, heroQuoteUntil = 0;
@@ -1075,8 +1079,7 @@ const BUILD = {
     el('span', 'spacer', p.band);
     p.bell = el('button', 'btn alt small', p.band, '🔔 Ping me'); p.bell.dataset.act = 'ping';
     p.bell.onclick = () => askPing(m);
-    p.off = el('button', 'btn alt small', p.band, 'Call off'); p.off.dataset.act = 'call-off';
-    p.off.onclick = () => { if (m.status === 'waiting') { m.status = 'cancelled'; upd(CUR); return; } fetch('/jobs/' + m.job + '/cancel', { method: 'POST' }); };
+    // 12-01 (Butch: "call off isn't needed with the stop button below")
     // 12-01 (Butch: "the whole screen is full of this nonsense"): the status line and the answer;
     // no step pills, no explanations
     p.inner = el('div', 'inner', p.card);
@@ -1094,7 +1097,7 @@ const BUILD = {
       setPose(p, m.status === 'failed' ? 'surprised' : live && age < 2500 ? 'calling' : live ? 'map' : m.status === 'ready' ? 'complete' : 'clever');
       p.who.textContent = 'The crew' + (m.model ? ' · ' + niceModel(m.model) : '');
       p.band.className = 'band ' + (m.status || ''); p.st.textContent = crewText(m);
-      show(p.dots, live || m.status === 'waiting'); show(p.off, live || m.status === 'waiting');
+      show(p.dots, live || m.status === 'waiting');
       show(p.bell, live && 'Notification' in window && !m.ping);
       renderBody(p.body, m.content, live);
       show(p.body, !!m.content); show(p.inner, !!m.content || m.status === 'failed');
