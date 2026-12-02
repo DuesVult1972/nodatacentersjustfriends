@@ -70,7 +70,13 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     try { const dev = await gpuDevice(); if (dev) scorer = await makeQ4Scorer(dev, kit.head); } catch (e) { scorer = null; }
     // 12-01: no WebGPU (Safari before iOS 26): the same pass in WebGL2 (measured live: the iPad spent
     // 130-240 ms a word on this step on its processor)
-    if (!scorer) { try { scorer = makeQ4ScorerGL(kit.head); say('picking words on this device\'s graphics chip (WebGL)'); } catch (e) { scorer = null; } }
+    // a page the browser closed while this was setting up (memory) skips it from then on, like the kit
+    const glWas = ls.get('ndc_gl') || '';
+    if (!scorer && (glWas === '' || glWas === 'ok')) {
+      ls.set('ndc_gl', 'trying');
+      try { const sc = makeQ4ScorerGL(kit.head); await sc(new Float32Array(kit.head.H)); scorer = sc; ls.set('ndc_gl', 'ok'); say('picking words on this device\'s graphics chip (WebGL)'); }
+      catch (e) { scorer = null; ls.set('ndc_gl', 'no:' + String(e && e.message || e).slice(0, 80)); }
+    }
     return { tok, chatPrompt: promptFor(model), edges: makePhoneEdges({ ...kit, scorer, lookups }) };
   };
   // 11-29 (Butch: a first question waited ~1.75 min while a computer downloaded the full 1.2 GB
