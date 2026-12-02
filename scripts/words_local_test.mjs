@@ -172,7 +172,7 @@ try {
   }
   // 11-29 (live: a Deep Brief's brief was cut mid-word): a private answer that lasts longer than
   // the host's idle limit still finishes (the asker tells the host it's alive)
-  if (DIRECT) {                            // the direct path is where the host can't see the steps
+  if (DIRECT && !process.env.ONLY_PIECES) {   // the direct path is where the host can't see the steps
     for (const p of Object.values(people)) p.pvIdleMs = 6000;
     const [p0, want0] = Object.entries(ref)[0];
     const t0 = Date.now(); const r0 = await ask('private', p0);
@@ -242,6 +242,22 @@ try {
     const r1 = await ask('nokit', p1);
     check(r1.text === want1 && people.nokit.wordsAsText === 'test: no room for the kit' && events.some((e) => e.event === 'words_as_text' && e.who === 'nokit'),
       `a phone that can't keep its words still gets the right answer, as text, and says why (${JSON.stringify(people.nokit.wordsAsText)})`);
+  }
+  if (process.env.ONLY_PIECES) process.env.SKIP_REST = '1';
+  // 12-02 (live: a wave-2 part spent ~33 s reading its prompt, piece after piece): a prompt in many
+  // pieces goes out all at once; same words, and faster than one piece at a time
+  if (DIRECT) {
+    const P = people.private, [pp, wantP] = Object.entries(ref)[1];
+    P.pieceBytes = 3 * model.hidden * 2;                       // 3 rows a piece: many pieces
+    const run = async (pipe) => { P.pipelinePieces = pipe; const r = await ask('private', pp); const t = events.filter((e) => e.event === 'private_timing' && e.who === 'private').pop() || {}; return { r, t }; };
+    const one = await run(false), all = await run(true);
+    P.pieceBytes = 0; P.pipelinePieces = undefined;
+    console.log('      one at a time:', JSON.stringify(one.t).slice(0, 300)); console.log('      all at once:', JSON.stringify(all.t).slice(0, 300));
+    // the speed can't show here: every simulated device computes on one thread and device-to-device
+    // links have no delay; live, the trips between pieces overlap
+    check(one.r.text === wantP && all.r.text === wantP && all.t.direct && all.t.pieces_together === true && all.t.prompt_pieces === one.t.prompt_pieces && one.t.prompt_pieces > 3,
+      `a prompt in many pieces goes out all at once, same words (${one.t.prompt_pieces} pieces; ${one.t.open_s} s one at a time -> ${all.t.open_s} s, ${one.t.prompt_words} words in pieces of 3)`);
+    if (process.env.ONLY_PIECES) { console.log(fails ? `${fails} FAILED` : 'ONLY PIECES: PASS'); killMeet(); process.exit(fails ? 1 : 0); }
   }
   // 11-29 (live: Deep Brief's 4 parts at once never finished on the private path): 4 private
   // questions at once, from one asker, all finish with the right words

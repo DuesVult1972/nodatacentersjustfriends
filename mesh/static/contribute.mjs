@@ -684,9 +684,9 @@ export class Contributor {
       return false;
     });
     let stepNo = 0;
-    const fwdDirect = (pos, X, n) => new Promise((ok, bad) => {
+    const fwdDirect = (pos, X, n, ms = 30000) => new Promise((ok, bad) => {
       const rid = session + ':' + (++stepNo);
-      const t = setTimeout(() => { directWaits.delete(rid); bad(Object.assign(new Error('the crew did not answer in 30 s'), { restart: true })); }, 30000);
+      const t = setTimeout(() => { directWaits.delete(rid); bad(Object.assign(new Error(`the crew did not answer in ${Math.round(ms / 1000)} s`), { restart: true })); }, ms);
       directWaits.set(rid, { ok: (v) => { clearTimeout(t); ok(v); }, bad: (e) => { clearTimeout(t); bad(e); } });
       try {
         firstLink.send(encodeFrame({ op: 'forward', session, start_pos: pos, n, hidden: H, wire: 'f16', id: 0, route: chain.route,
@@ -731,15 +731,35 @@ export class Contributor {
       const timed = async (k, f) => { const t = performance.now(); try { return await f(); } finally { tm[k] += performance.now() - t; } };
       const ids = tok.encode(chatPrompt(messages));
       const X = new Float32Array(ids.length * H);
+      const tEmbed = performance.now();
       for (let r = 0; r < ids.length; r++) X.set(await timed('edge', () => edges.embed(ids[r])), r * H);   // a phone may fetch a rare word's row
+      tm.embedOpen = performance.now() - tEmbed;
       // one frame if it fits a data channel message (~256 KB); longer prompts go in pieces
       const per = Math.max(1, Math.floor(200000 / (H * 4)));
       let out = null;
-      const perDirect = Math.max(1, Math.floor(200000 / (H * 2)));     // f16 frames to the first device
+      const perDirect = Math.max(1, Math.floor((this.pieceBytes || 200000) / (H * 2)));     // f16 frames to the first device (tests: smaller)
       const rowsPer = firstLink ? perDirect : per;
-      for (let r = 0; r < ids.length; r += rowsPer) {
-        const k = Math.min(rowsPer, ids.length - r);
-        out = await timed('crew', () => step(r, X.subarray(r * H, (r + k) * H), k));
+      if (firstLink && ids.length > rowsPer && this.pipelinePieces !== false) {
+        // 12-02 (live, iPad Deep Brief: each wave-2 part spent ~33 s reading a ~420-word prompt, piece
+        // after piece, each waiting for the last to come all the way back): every piece goes out at
+        // once, in order. Each device still runs them in order, but the next device works on piece 1
+        // while this one does piece 2, and the trips overlap instead of adding up.
+        const sends = [];
+        for (let r = 0, i = 0; r < ids.length; r += rowsPer, i++) {
+          const k = Math.min(rowsPer, ids.length - r);
+          sends.push(fwdDirect(r, X.subarray(r * H, (r + k) * H), k, 30000 + i * 15000).then((o) => o.subarray((k - 1) * H, k * H)));
+        }
+        const tP = performance.now();
+        const outs = await timed('crew', () => Promise.all(sends));
+        out = outs[outs.length - 1];
+        tm.pieces = { n: sends.length, s: +((performance.now() - tP) / 1000).toFixed(2), together: true };
+      } else {
+        const tP = performance.now(); let n = 0;
+        for (let r = 0; r < ids.length; r += rowsPer, n++) {
+          const k = Math.min(rowsPer, ids.length - r);
+          out = await timed('crew', () => step(r, X.subarray(r * H, (r + k) * H), k));
+        }
+        tm.pieces = { n, s: +((performance.now() - tP) / 1000).toFixed(2), together: false };
       }
       tm.open = Date.now() - tm.t0;
       let next = await timed('edge', () => edges.next(out));
@@ -762,7 +782,7 @@ export class Contributor {
       const pick = st.picks ? { pick_gpu_ms: Math.round((now.g - prev.g) / dp), pick_scan_ms: Math.round((now.s - prev.s) / dp), pick_exact_ms: Math.round((now.e - prev.e) / dp),
         // 12-02: of the graphics chip's time, its work vs getting the scores back; which shader
         ...(now.n > prev.n ? { gpu_work_ms: +((now.w - prev.w) / dn).toFixed(1), gpu_read_ms: +((now.r - prev.r) / dn).toFixed(1), gpu_wide: !!st.gpuWide } : {}) } : {};
-      this.log({ event: 'private_timing', words: n, prompt_words: ids.length, secs: +((Date.now() - tm.t0) / 1000).toFixed(1), open_s: +(tm.open / 1000).toFixed(1),
+      this.log({ event: 'private_timing', words: n, prompt_words: ids.length, secs: +((Date.now() - tm.t0) / 1000).toFixed(1), open_s: +(tm.open / 1000).toFixed(1), open_embed_s: +((tm.embedOpen || 0) / 1000).toFixed(1), ...(tm.pieces ? { prompt_pieces: tm.pieces.n, prompt_crew_s: tm.pieces.s, pieces_together: tm.pieces.together } : {}),
                  own_ms_word: Math.round(tm.edge / Math.max(1, n)), crew_ms_word: Math.round(tm.crew / Math.max(1, n)), direct: !!firstLink, ...(firstLink ? {} : { why_not_direct: whyNot || (g && !g.chain ? 'the host offered no chain' : '') }),
                  ...pick, rare_looked_up: st.rare || 0, rare_4bit: (st.approx || 0) + (st.approxIn || 0), phone: !!edges.phone });
       return text;
