@@ -478,7 +478,18 @@ export class Contributor {
     // words stay on the asker's device (11-27): private sessions run only the middle of the model
     const sessions = new Map();          // session -> { id, co, crew, done, at }
     const endSession = (sid) => { const ss = sessions.get(sid); if (ss) { sessions.delete(sid); ss.done(); } };
-    link.addEventListener('close', () => { this.chatLinks.delete(link); if (this.askerLinks && this.askerLinks.get('a:' + from) === send) this.askerLinks.delete('a:' + from); for (const sid of [...sessions.keys()]) { this.directSessions && this.directSessions.delete(sid); this.directLinks && this.directLinks.delete(sid); endSession(sid); } });
+    let gone = false;                    // 12-02: closed or replaced: questions still in line for it don't start
+    link.addEventListener('close', () => { gone = true; });
+    const dropAll = () => { gone = true; for (const sid of [...sessions.keys()]) { this.directSessions && this.directSessions.delete(sid); this.directLinks && this.directLinks.delete(sid); endSession(sid); } };
+    link.addEventListener('close', () => { this.chatLinks.delete(link); if (this.askerLinks && this.askerLinks.get('a:' + from) === send) this.askerLinks.delete('a:' + from); dropAll(); });
+    // 12-02 (live: an iPad's link to the meeting point dropped mid Deep Brief; the host never heard its
+    // relayed link close, kept its 4 parts counted as running, and turned the retries away "one at a
+    // time"): a device has one link to the host at a time, so a newer one ends what the older carried
+    this.chatByDev = this.chatByDev || new Map();
+    const prev = this.chatByDev.get(from);
+    if (prev && prev.link !== link) { this.log({ event: 'chat_link_replaced', from, carried: prev.count() }); prev.drop(); }
+    this.chatByDev.set(from, { link, count: () => sessions.size, drop: () => { dropAll(); try { link.close(); } catch (e) {} } });
+    link.addEventListener('close', () => { const cur = this.chatByDev.get(from); if (cur && cur.link === link) this.chatByDev.delete(from); });
     const idle = setInterval(() => {                 // the limit is read each time (tests shorten it)
       const idleMs = this.pvIdleMs || 120000;
       // a direct session's steps never pass through here, so quiet means nothing: it ends when the
@@ -530,6 +541,7 @@ export class Contributor {
         try {
           await this.queue.run(from, this._priority(from), () => new Promise((done) => {
             const fleet = this.fleet;
+            if (gone) { done(); return; }
             if (!fleet) { done(); return send({ op: 'error', id: m.id, error: 'this page stopped hosting' }); }
             fleet.inFlight += 1;
             fleet.lastBusy = Date.now();
@@ -621,7 +633,7 @@ export class Contributor {
       else if (m.op === 'error') goBad(new Error(m.error));
       return true;
     });
-    const onClose = () => fail(new Error('the host changed'));
+    const onClose = () => fail(new Error('the link to the host dropped'));
     link.addEventListener('close', onClose);
     const fwd = (pos, X, n) => new Promise((ok, bad) => {
       const id = beginId + ':' + (nextId++);         // unique across asks sharing this link
@@ -867,7 +879,7 @@ export class Contributor {
             else if (m.op === 'error') { off(); bad(new Error(m.error)); }
             return true;
           });
-          link.addEventListener('close', () => bad(new Error('the host changed')));
+          link.addEventListener('close', () => bad(new Error('the link to the host dropped')));
           link.send(JSON.stringify({ op: 'ask', id, messages, max_tokens: maxTokens }));
         });
       } catch (e) {
