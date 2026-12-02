@@ -383,6 +383,8 @@ export class Contributor {
     this.askerLinks = this.askerLinks || new Map();          // 'a:<dev>' -> send(json)
     this.directSessions = this.directSessions || new Map();  // session -> send(json)
     this.fleet.onAskerSignal = (to, msg) => { const f = this.askerLinks.get(to); if (f) f(msg); };
+    this.directLinks = this.directLinks || new Map();        // session -> the asker's link (binary frames)
+    this.fleet.onAskerFrame = (id, frame) => { const l = this.directLinks.get(id.split(':')[0]); if (l) { try { l.send(frame); } catch (e) {} } };
     this.fleet.onAskerError = (h) => {
       const sid = String(h.id || '').split(':')[0];
       const f = this.directSessions.get(sid);
@@ -476,7 +478,7 @@ export class Contributor {
     // words stay on the asker's device (11-27): private sessions run only the middle of the model
     const sessions = new Map();          // session -> { id, co, crew, done, at }
     const endSession = (sid) => { const ss = sessions.get(sid); if (ss) { sessions.delete(sid); ss.done(); } };
-    link.addEventListener('close', () => { this.chatLinks.delete(link); if (this.askerLinks && this.askerLinks.get('a:' + from) === send) this.askerLinks.delete('a:' + from); for (const sid of [...sessions.keys()]) { this.directSessions && this.directSessions.delete(sid); endSession(sid); } });
+    link.addEventListener('close', () => { this.chatLinks.delete(link); if (this.askerLinks && this.askerLinks.get('a:' + from) === send) this.askerLinks.delete('a:' + from); for (const sid of [...sessions.keys()]) { this.directSessions && this.directSessions.delete(sid); this.directLinks && this.directLinks.delete(sid); endSession(sid); } });
     const idle = setInterval(() => {                 // the limit is read each time (tests shorten it)
       const idleMs = this.pvIdleMs || 120000;
       // a direct session's steps never pass through here, so quiet means nothing: it ends when the
@@ -514,7 +516,7 @@ export class Contributor {
       if (m.op === 'end') {
         const ss = sessions.get(m.session);
         if (ss && ss.co && this.fleet && m.words > 0) this.fleet._credit(ss.crew || [], Math.min(+m.words || 0, 4000));   // direct: the asker counts its words
-        this.directSessions && this.directSessions.delete(m.session);
+        this.directSessions && this.directSessions.delete(m.session); this.directLinks && this.directLinks.delete(m.session);
         return endSession(m.session);
       }
       if (m.op === 'rtc') {                // an asker linking to the chain's first or last device
@@ -538,6 +540,7 @@ export class Contributor {
             if (chain) {
               this.askerLinks.set('a:' + from, send);
               this.directSessions.set(m.session, send);
+              this.directLinks.set(m.session, link);
             }
             send({ op: 'go', id: m.id, ...(chain ? { chain } : m.direct ? { nodirect: fleet.directWhyNot() } : {}) });
           }).then(() => this.fleet && this.fleet.endHidden(ss)), (pos) => send({ op: 'queued', id: m.id, position: pos }));
@@ -601,6 +604,8 @@ export class Contributor {
         const buf = raw instanceof ArrayBuffer ? raw : raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
         if (new Uint8Array(buf)[0] !== 0x7b) {
           const { header: h, blob } = decodeFrame(buf);
+          // 12-02: the chain's answer passed on by the host (its own slot was the last device)
+          if (h.op === 'forward' && this._pvWaits && this._pvWaits.has(h.id)) { this._pvFrame(buf); return true; }
           const w = waits.get(h.id);
           if (!w || h.session && h.session !== session) return false;
           waits.delete(h.id);
@@ -685,7 +690,8 @@ export class Contributor {
       directWaits.set(rid, { ok: (v) => { clearTimeout(t); ok(v); }, bad: (e) => { clearTimeout(t); bad(e); } });
       try {
         firstLink.send(encodeFrame({ op: 'forward', session, start_pos: pos, n, hidden: H, wire: 'f16', id: 0, route: chain.route,
-                                     reply_id: rid, reply_to: me, last: chain.last }, new Uint8Array(toF16(X).buffer)));
+                                     reply_id: rid, reply_to: me, last: chain.last, ...(chain.by_host ? { by_host: chain.by_host } : {}),
+                                     ...(chain.reply_by_host ? { reply_by_host: true } : {}) }, new Uint8Array(toF16(X).buffer)));
       } catch (e) {                                  // 12-01: a closed link ("invalid state") fails this ask; the retry starts fresh
         clearTimeout(t); directWaits.delete(rid); this._dropPrivate();
         bad(Object.assign(new Error('the link to the first device closed'), { restart: true }));

@@ -130,7 +130,8 @@ export class PageFleet {
       try { link.close(); } catch (e) {}
       return;
     }
-    const stage = new RemoteStage(link, name, (h) => (h.op === 'rtc' ? this._relaySignal(name, h) : this.onAskerError && this.onAskerError(h)));
+    const stage = new RemoteStage(link, name, (h, blob) => (h.op === 'rtc' ? this._relaySignal(name, h)
+      : h.to_slot ? this._toSlot(name, h, blob) : h.to_asker ? this._toAsker(name, h, blob) : this.onAskerError && this.onAskerError(h)));
     const d = { name, link, stage, alive: true, measured: null, loaded: null, reserve };
     const old = this.devices.get(name);
     if (old) this._lost(name, 'reconnected');
@@ -183,6 +184,43 @@ export class PageFleet {
     }
     if (this.coordinator) { this._watchUpgrade(d); this._seedHelpers(); }   // a working pool: only a clear win changes it
     else this._schedule();
+  }
+
+  // 12-02: hops into or out of the host's own slot, and its reply to an asker, go by the host: two
+  // devices behind one home router often can't link directly, but both already reach the host.
+  // Only between chain members, and only next to the host's own slot.
+  _chainOf(remote) {
+    const ch = new ChainStage(remote); ch.byHost = this._byHost(remote.map((st) => st.name));
+    // chains being checked count too (the check runs before the chain takes questions)
+    this._chains = (this._chains || []).concat([ch]).slice(-4);
+    return ch;
+  }
+  // the chain names a hop belongs to: the chain answering, or one just built and being checked
+  _chainFor(from, to) {
+    for (const ch of [...(this._chains || [])].reverse()) {
+      const names = ch.stages.map((st) => st.name);
+      if (names.includes(from) && (!to || (ch.byHost || []).includes(to))) return names;
+    }
+    return null;
+  }
+  _slotName(stages) { const st = stages.find((x) => { const d = this.devices.get(x.name); return d && d.reserve; }); return st ? st.name : null; }
+  _byHost(names) {
+    const slot = this._slotName(names.map((name) => ({ name }))); if (!slot) return null;
+    const i = names.indexOf(slot);
+    return [slot, ...(i + 1 < names.length ? [names[i + 1]] : [])];
+  }
+  _toSlot(from, h, blob) {
+    const names = this._chainFor(from, h.to_slot);
+    const d = this.devices.get(h.to_slot);
+    if (!d || !d.alive || !names) { this.log({ event: 'chain_signal_dropped', from, to: h.to_slot, kind: 'hop', why: !d || !d.alive ? 'receiver gone' : 'not next to the host’s own slot' }); return; }
+    const { to_slot, ...rest } = h;
+    try { d.link.send(encodeFrame(rest, blob)); } catch (e) {}
+  }
+  _toAsker(from, h, blob) {
+    const names = this._chainFor(from);
+    if (!names || from !== this._slotName(names.map((name) => ({ name })))) return;
+    const { to_asker, ...rest } = h;
+    if (this.onAskerFrame) this.onAskerFrame(String(rest.id || ''), encodeFrame(rest, blob));
   }
 
   // chain mode: devices open WebRTC links to each other; the host passes the two short
@@ -455,7 +493,7 @@ export class PageFleet {
     // the devices in a row are one chain (device to device), unless two of them couldn't link lately
     const remote = stages.filter((st) => st instanceof RemoteStage);
     const useChain = this.chain && remote.length >= 1 && Date.now() >= this.chainOffUntil;
-    const run = useChain ? [new ChainStage(remote), ...stages.filter((st) => !(st instanceof RemoteStage))] : stages;
+    const run = useChain ? [this._chainOf(remote), ...stages.filter((st) => !(st instanceof RemoteStage))] : stages;
     this.current = { msPerToken: plan.ms_per_token, layers: plan.layers, plan, names, ranges, measuredMs: null };
     const co = new PageCoordinator(this.edges, run);
     if (useChain) this.log({ event: 'chain_on', devices: remote.map((st) => st.name) });
@@ -819,7 +857,7 @@ export class PageFleet {
     const remote = co0.stages.filter((st) => st instanceof RemoteStage);
     if (!remote.length) return 'done';
     this.log({ event: 'chain_retry', live: true, running: this.inFlight });
-    const co = new PageCoordinator(this.edges, [new ChainStage(remote), ...co0.stages.filter((st) => !(st instanceof RemoteStage))]);
+    const co = new PageCoordinator(this.edges, [this._chainOf(remote), ...co0.stages.filter((st) => !(st instanceof RemoteStage))]);
     let said = '', ok = !this.health;
     if (this.health) {
       try { const r = await co.generateIds(this.health.ids, 6, {}); said = this.health.text(r.ids || []); ok = this.health.check(said); }
@@ -845,6 +883,8 @@ export class PageFleet {
     if (Date.now() < this.chainOffUntil) return 'device-to-device links are off for a while (two devices could not link)';
     if (!co.stages.some((st) => st instanceof ChainStage)) return this.chain ? 'only one device carries layers' : 'chains are turned off';
     if (co.stages.length !== 1) return 'the host carries some layers itself';
+    const slot = this._slotName(co.stages[0].stages || []);
+    if (slot && co.stages[0].stages[0].name === slot) return 'the host’s own device carries the first layers (its steps go the host’s way)';
     return '';
   }
 
@@ -853,7 +893,13 @@ export class PageFleet {
     if (!co || co.stages.length !== 1 || !(co.stages[0] instanceof ChainStage)) return null;
     sess.co = co; sess.crew = this._crewNow();
     const names = co.stages[0].stages.map((st) => st.name);
-    return { first: names[0], route: names.slice(1), last: names[names.length - 1], hidden: this.model.hidden };
+    // 12-02: the asker's own link goes to the first device; when that's the host's own slot the
+    // asker's steps go the host's way (the host is that device), else the slot's hops go by the host
+    const slot = this._slotName(co.stages[0].stages);
+    if (slot && names[0] === slot) return null;
+    const by = this._byHost(names);
+    return { first: names[0], route: names.slice(1), last: names[names.length - 1], hidden: this.model.hidden,
+             ...(by ? { by_host: by } : {}), ...(slot && names[names.length - 1] === slot ? { reply_by_host: true } : {}) };
   }
   relayFromAsker(asker, m, sess) {
     const chain = sess && sess.co && sess.co.stages[0] instanceof ChainStage ? sess.co.stages[0].stages.map((st) => st.name) : [];

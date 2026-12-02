@@ -4595,13 +4595,19 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
             if (header.route && header.route.length) {
               // 11-25 chain: hand the output straight to the next device
               const next = header.route[0];
+              const fwdHead = { op: 'forward', session: header.session, start_pos: header.start_pos,
+                                n: header.n, hidden: header.hidden, wire: header.wire === 'f16' ? 'f16' : 'f32',
+                                route: header.route.slice(1), reply_id: header.reply_id,
+                                ...(header.reply_to ? { reply_to: header.reply_to } : {}),
+                                ...(header.by_host ? { by_host: header.by_host } : {}), ...(header.reply_by_host ? { reply_by_host: true } : {}),
+                                wan_ms: header.wan_ms || 0, id: 0, last: header.last,
+                                ...(header.epoch !== undefined ? { epoch: header.epoch } : {}) };
+              // 12-02 (live: a direct link into the host's own slot never opened - two devices behind one
+              // home router often can't reach each other directly, while both reach the host): a hop
+              // into or out of the host's own slot goes over this device's link to the host
+              if (Array.isArray(header.by_host) && header.by_host.includes(next)) { ws.send(encodeFrame({ ...fwdHead, to_slot: next }, payload)); return; }
               const link = await relayTo(next);
-              const fwd = encodeFrame({ op: 'forward', session: header.session, start_pos: header.start_pos,
-                                        n: header.n, hidden: header.hidden, wire: header.wire === 'f16' ? 'f16' : 'f32',
-                                        route: header.route.slice(1), reply_id: header.reply_id,
-                                        ...(header.reply_to ? { reply_to: header.reply_to } : {}),
-                                        wan_ms: header.wan_ms || 0, id: 0, last: header.last,
-                                        ...(header.epoch !== undefined ? { epoch: header.epoch } : {}) }, payload);
+              const fwd = encodeFrame(fwdHead, payload);
               if (!link || link.readyState !== 'open') {
                 ws.send(encodeFrame({ op: 'forward', ok: false, id: header.reply_id, error: 'no chain link to ' + next }, new Uint8Array(0)));
                 return;
@@ -4616,6 +4622,7 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
                                         position: E.position, wire: header.wire === 'f16' ? 'f16' : 'f32' }, payload);
               // 11-27 (words stay on the asker's device, no extra trip): the asker gets the
               // chain's output straight from here; the host never sees it
+              if (header.reply_to && header.reply_by_host) { ws.send(encodeFrame({ op: 'forward', ok: true, id: header.reply_id, ms: +ms.toFixed(2), position: E.position, wire: header.wire === 'f16' ? 'f16' : 'f32', to_asker: header.reply_to }, payload)); return; }
               if (header.reply_to) {
                 const link = await relayTo(header.reply_to);
                 if (link && link.readyState === 'open') { link.send(fin); return; }

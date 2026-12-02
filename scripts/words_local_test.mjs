@@ -136,6 +136,12 @@ try {
     const names = [...cur.names].reverse();
     await (fl.planning = fl.planning.then(() => fl._apply(cur.plan, names, cur.ranges)));
     for (const e of events.slice(ev0)) if (/chain_|health|chat_ready|plan$|host_device/.test(e.event)) console.log('      ev', JSON.stringify(e).slice(0, 240));
+    // 12-02: hops next to the host's own slot and its reply to the asker go by the host (live, a
+    // direct link into the slot never opened); answers stay word for word and stay off the host's steps
+    let toSlot = 0, toAsker = 0;
+    const ts = fl._toSlot.bind(fl), ta = fl._toAsker.bind(fl);
+    fl._toSlot = (...a) => { toSlot++; return ts(...a); }; fl._toAsker = (...a) => { toAsker++; return ta(...a); };
+    globalThis.__hostdevCheck = () => ({ toSlot, toAsker });
   }
   console.log('      chain:', JSON.stringify(chain && chain.stages), 'host layers', JSON.stringify(chain && chain.host));
   await join('plain', 'laptop', false);
@@ -159,6 +165,11 @@ try {
     }
   }
   check(same === 6, 'both ways give the exact reference answers (3 questions each)');
+  if (process.env.HOSTDEV) {
+    const c = globalThis.__hostdevCheck(), t = events.filter((e) => e.event === 'private_timing' && e.who === 'private').pop() || {};
+    check(c.toSlot > 0 && c.toAsker > 0 && t.direct === true && !events.some((e) => e.event === 'chain_off'),
+      `the host's own slot last in the chain: its hops and its reply go by the host, answers exact and direct (${JSON.stringify(c)}, direct ${t.direct})`);
+  }
   // 11-29 (live: a Deep Brief's brief was cut mid-word): a private answer that lasts longer than
   // the host's idle limit still finishes (the asker tells the host it's alive)
   if (DIRECT) {                            // the direct path is where the host can't see the steps

@@ -805,7 +805,7 @@ export class RemoteStage {
       }
       if (header.op === 'rtc') { if (this.onOther) this.onOther(header, blob); return; }   // a link to another device
       const w = this.waits.get(header.id);
-      if (!w) { if (header.op === 'forward' && header.ok === false && this.onOther) this.onOther(header, blob); return; }   // an asker's step failed
+      if (!w) { if (header.op === 'forward' && (header.ok === false || header.to_slot || header.to_asker) && this.onOther) this.onOther(header, blob); return; }   // an asker's step failed, or a hop the host passes on
       this.waits.delete(header.id);
       if (header.ok === false) w.reject(new Error(`${name}: ${header.error || 'failed'}`));
       else w.resolve({ header, blob: blob.slice() });
@@ -912,7 +912,7 @@ export class ChainStage {
     });
     if (first.link.readyState !== undefined && first.link.readyState !== 1) throw new Error(`${first.name}: link closed`);
     first.link.send(encodeFrame({ op: 'forward', session, start_pos: pos, n, hidden: H, wire: 'f16', id: 0,
-                                  route: this.stages.slice(1).map((st) => st.name), reply_id: rid,
+                                  route: this.stages.slice(1).map((st) => st.name), reply_id: rid, ...(this.byHost ? { by_host: this.byHost } : {}),
                                   last: this.stages[this.stages.length - 1].name }, new Uint8Array(toF16(X).buffer)));
     const { blob } = await reply;
     return fromF16(new Uint16Array(blob.buffer, blob.byteOffset, blob.byteLength / 2));
