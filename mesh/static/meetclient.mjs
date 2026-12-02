@@ -217,10 +217,18 @@ export class MeetClient {
       let last = '', at = 0;
       try { last = sessionStorage.getItem('ndc_reloaded_for') || ''; at = +sessionStorage.getItem('ndc_reloaded') || 0; } catch (e) {}
       const target = m.code || 'unknown';
-      if (last === target || Date.now() - at < 20000) { this.say('newer code on the site (already reloaded for it; staying)'); return; }
-      try { sessionStorage.setItem('ndc_reloaded_for', target); sessionStorage.setItem('ndc_reloaded', String(Date.now())); } catch (e) {}
-      this.say('newer code on the site: reloading');
-      if (globalThis.location && globalThis.location.reload) setTimeout(() => globalThis.location.reload(), 500);
+      // 12-01 (live: the PC reloaded the moment a deploy landed, got the old page from an edge
+      // that hadn't updated yet, then stayed on old code and the crew never got the fix): a page
+      // still on old code after reloading tries again a minute later, up to 3 times per version
+      let tries = 0; try { tries = last === target ? +sessionStorage.getItem('ndc_reload_tries') || 1 : 0; } catch (e) {}
+      if (tries >= 3) { this.say('newer code on the site (reloaded 3 times for it; staying)'); return; }
+      if (this._reloadTimer) return;
+      const wait = tries ? Math.max(500, at + 60000 - Date.now()) : Math.max(500, at + 20000 - Date.now());
+      this.say(tries ? `newer code on the site: reloading again in ${Math.round(wait / 1000)} s (the last reload got old code)` : 'newer code on the site: reloading');
+      this._reloadTimer = setTimeout(() => {
+        try { sessionStorage.setItem('ndc_reloaded_for', target); sessionStorage.setItem('ndc_reloaded', String(Date.now())); sessionStorage.setItem('ndc_reload_tries', String(tries + 1)); } catch (e) {}
+        if (globalThis.location && globalThis.location.reload) globalThis.location.reload();
+      }, wait);
     } else if (m.op === 'move') {
       // 11-27 (crews): the directory merges this crew into another; the page rejoins there
       if (this.onMove) this.onMove(m);
