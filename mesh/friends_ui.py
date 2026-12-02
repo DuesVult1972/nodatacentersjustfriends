@@ -657,12 +657,13 @@ const TIPS = [
 // shares a line on liberty and authority. Only quotes whose wording and author
 // are well documented (famous misattributions are left out on purpose).
 const QUOTES = [
+  // 12-02: Butch's reviewed list (took four out, added one)
   ['Society in every state is a blessing, but government even in its best state is but a necessary evil.', 'Thomas Paine, Common Sense (1776)'],
   ['I hold it that a little rebellion now and then is a good thing.', 'Thomas Jefferson, letter to James Madison (1787)'],
   ['The tree of liberty must be refreshed from time to time with the blood of patriots and tyrants.', 'Thomas Jefferson, letter to William Stephens Smith (1787)'],
   ['Whenever any Form of Government becomes destructive of these ends, it is the Right of the People to alter or to abolish it.', 'Declaration of Independence (1776)'],
   ['Those who would give up essential Liberty, to purchase a little temporary Safety, deserve neither Liberty nor Safety.', 'Benjamin Franklin (1755)'],
-  ['I heartily accept the motto, “That government is best which governs least.”', 'Henry David Thoreau, Civil Disobedience (1849)'],
+  ['I heartily accept the motto, “That government is best which governs least.', 'Henry David Thoreau, Civil Disobedience (1849)'],
   ['Under a government which imprisons any unjustly, the true place for a just man is also a prison.', 'Henry David Thoreau, Civil Disobedience (1849)'],
   ['Power tends to corrupt, and absolute power corrupts absolutely.', 'Lord Acton, letter to Bishop Creighton (1887)'],
   ['Government is the great fiction through which everybody endeavors to live at the expense of everybody else.', 'Frédéric Bastiat, “The State” (1848)'],
@@ -676,20 +677,13 @@ const QUOTES = [
   ['He will take your sons, and appoint them for himself… and ye shall cry out in that day because of your king.', '1 Samuel 8, Samuel’s warning about kings'],
   ['Every man has a property in his own person: this nobody has any right to but himself.', 'John Locke, Second Treatise of Government (1689)'],
   ['The natural progress of things is for liberty to yield, and government to gain ground.', 'Thomas Jefferson, letter to Edward Carrington (1788)'],
-  ['If men were angels, no government would be necessary.', 'James Madison, Federalist No. 51 (1788)'],
-  // 12-01 (Butch: "George Orwell 1984 or similar quotes too"): short lines, word for word
   ['War is peace. Freedom is slavery. Ignorance is strength.', 'George Orwell, 1984 (1949)'],
   ['Who controls the past controls the future: who controls the present controls the past.', 'George Orwell, 1984 (1949)'],
   ['Freedom is the freedom to say that two plus two make four. If that is granted, all else follows.', 'George Orwell, 1984 (1949)'],
   ['If you want a picture of the future, imagine a boot stamping on a human face — for ever.', 'George Orwell, 1984 (1949)'],
-  ['Big Brother is watching you.', 'George Orwell, 1984 (1949)'],
-  ['All animals are equal, but some animals are more equal than others.', 'George Orwell, Animal Farm (1945)'],
   ['Political language… is designed to make lies sound truthful and murder respectable, and to give an appearance of solidity to pure wind.', 'George Orwell, “Politics and the English Language” (1946)'],
-  ['Tradition means giving votes to the most obscure of all classes, our ancestors. It is the democracy of the dead.', 'G.K. Chesterton, Orthodoxy (1908)'],
   ['The madman is not the man who has lost his reason. The madman is the man who has lost everything except his reason.', 'G.K. Chesterton, Orthodoxy (1908)'],
-  // 12-01 (Butch: "that book, pull notable quotes from it"): as the book's Goodreads quote page
-  // gives them (the book's text itself wasn't reachable to check against)
-  ['How is the Orthodox Christian prepared to withstand deception?', 'Seraphim Rose, Orthodoxy and the Religion of the Future (1975)'],
+  ['Let us be warned from this: the religion of the future will not be a mere cult or sect, but a powerful and profound religion thats absolutely convincing to the mind and heart of modern man.', 'Seraphim Rose, Orthodoxy and the Religion of the Future'],
   ['If you give up on the Living God, the throne is not going to remain empty.', 'Orthodoxy and the Religion of the Future (Seraphim Rose)'],
   ['No data centers. Just friends.', 'Scout'],
 ];
