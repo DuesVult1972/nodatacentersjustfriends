@@ -22,6 +22,15 @@ const { RTCPeerConnection } = await import(require.resolve('node-datachannel/pol
 globalThis.RTCPeerConnection = RTCPeerConnection;
 // RELAY=1: as if no direct link could open (some home networks): everything goes through the meeting point
 if (process.env.RELAY) globalThis.NDC_RELAY_ONLY = true;
+// 12-02: relayed links send raw bytes (counted), not base64 inside JSON
+const relayCount = { bin: 0, b64: 0 };
+if (process.env.RELAY) {
+  const { MeetClient } = await import(new URL('../mesh/static/meetclient.mjs', import.meta.url).pathname);
+  const sb = MeetClient.prototype._sendBin, ss = MeetClient.prototype._send;
+  MeetClient.prototype._sendBin = function (...a) { relayCount.bin++; return sb.apply(this, a); };
+  MeetClient.prototype._send = function (m) { if (m && m.op === 'relay' && m.b) relayCount.b64++; return ss.call(this, m); };
+  globalThis.__relayCount = relayCount;
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 globalThis.window = globalThis;
 globalThis.location = new URL(ORIGIN + '/worker');
@@ -173,6 +182,11 @@ try {
   { const on = events.filter((e) => e.event === 'chain_on').length, off = events.filter((e) => e.event === 'chain_off');
     console.log(`  chain mode: ${on && !off.length ? 'used, no fallback' : 'NOT USED' + (off.length ? ' (' + off[0].why + ')' : '')}`);
     if (!on || off.length) fails++; }
+  if (process.env.RELAY) {
+    const rc = globalThis.__relayCount;
+    console.log(`  relayed binary messages: ${rc.bin} as raw bytes, ${rc.b64} as base64 text`);
+    if (!(rc.bin > 0 && rc.b64 === 0)) { console.log('  FAIL relayed links should send raw bytes only'); fails++; }
+  }
   console.log(fails ? `${fails} FAILED` : 'CONTRIBUTE: ALL PASS');
   exitCode = fails ? 1 : 0;
 } catch (e) {

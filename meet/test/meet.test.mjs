@@ -115,14 +115,16 @@ try {
   });
 
   await test('relay: binary frames reach the target, labelled with the sender', async () => {
-    const to = new TextEncoder().encode('dev-b');
-    const f = new Uint8Array(1 + to.length + 3); f[0] = to.length; f.set(to, 1); f.set([7, 8, 9], 1 + to.length);
+    // 12-02: [to length][to][sid length][sid][bytes]; the receiver gets [from length][from][sid length][sid][bytes]
+    const to = new TextEncoder().encode('dev-b'), sid = new TextEncoder().encode('r1');
+    const f = new Uint8Array(2 + to.length + sid.length + 3); f[0] = to.length; f.set(to, 1); f[1 + to.length] = sid.length; f.set(sid, 2 + to.length); f.set([7, 8, 9], 2 + to.length + sid.length);
     a.ws.send(f);
     const end = Date.now() + 3000;
     while (!b.bins.length && Date.now() < end) await sleep(30);
     const g = b.bins[0]; assert.ok(g, 'no frame');
-    const from = new TextDecoder().decode(g.subarray(1, 1 + g[0]));
-    assert.equal(from, 'dev-a'); assert.deepEqual([...g.subarray(1 + g[0])], [7, 8, 9]);
+    const n = g[0], from = new TextDecoder().decode(g.subarray(1, 1 + n)), sn = g[1 + n];
+    assert.equal(from, 'dev-a'); assert.equal(new TextDecoder().decode(g.subarray(2 + n, 2 + n + sn)), 'r1');
+    assert.deepEqual([...g.subarray(2 + n + sn)], [7, 8, 9]);
   });
 
   let oldEpoch;

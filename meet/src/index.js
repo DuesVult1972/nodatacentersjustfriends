@@ -423,7 +423,7 @@ export class Meet {
     if (deployed && code && code !== deployed) {
       server.send(JSON.stringify({ op: 'reload', why: 'the site has newer code', code: deployed }));
     }
-    server.send(JSON.stringify({ op: 'welcome', dev, code: deployed, host: this.hostInfo() }));
+    server.send(JSON.stringify({ op: 'welcome', dev, code: deployed, host: this.hostInfo(), bin_relay: 1 }));
     this.toHost({ op: 'peer', dev, code, owner, state: 'joined', name: server.deserializeAttachment().name });
     await this.tickSoon();
     return new Response(null, { status: 101, webSocket: client });
@@ -569,18 +569,37 @@ export class Meet {
 
   async webSocketError(ws) { return this.webSocketClose(ws); }
 
+  // 12-02: a relayed link's binary messages as raw bytes ([to length][to][sid length][sid][bytes];
+  // the receiver gets the sender's id in place of "to"). A page still on older code (mid-deploy)
+  // gets the old form: base64 inside a JSON relay message.
   relay(ws, me, buf) {
     const b = new Uint8Array(buf);
-    if (b.length < 2) return;
+    if (b.length < 3 || b.length > 1100000) return;
     const n = b[0];
-    if (n === 0 || 1 + n > b.length) return;
+    if (n === 0 || 2 + n > b.length) return;
     const to = new TextDecoder().decode(b.subarray(1, 1 + n));
+    const sn = b[1 + n];
+    if (sn === 0 || 2 + n + sn > b.length) return;
+    const sid = new TextDecoder().decode(b.subarray(2 + n, 2 + n + sn));
+    if (!/^[A-Za-z0-9_.:-]{1,80}$/.test(sid)) return;
     const from = new TextEncoder().encode(me.dev);
-    const out = new Uint8Array(1 + from.length + b.length - 1 - n);
+    const rest = b.subarray(1 + n);                         // [sid length][sid][bytes]
+    const out = new Uint8Array(1 + from.length + rest.length);
     out[0] = from.length;
     out.set(from, 1);
-    out.set(b.subarray(1 + n), 1 + from.length);
-    for (const t of this.ctx.getWebSockets(to)) t.send(out);
+    out.set(rest, 1 + from.length);
+    const deployed = this.env.CODE_VERSION || '';
+    let old = null;
+    for (const t of this.ctx.getWebSockets(to)) {
+      const a = t.deserializeAttachment() || {};
+      if (!deployed || a.code === deployed) { t.send(out); continue; }
+      if (!old) {
+        const body = b.subarray(2 + n + sn); let s = '';
+        for (let i = 0; i < body.length; i += 0x8000) s += String.fromCharCode.apply(null, body.subarray(i, i + 0x8000));
+        old = JSON.stringify({ op: 'relay', sid, b: 1, d: btoa(s), from: me.dev });
+      }
+      t.send(old);
+    }
   }
 
   // -- the lease ---------------------------------------------------------------

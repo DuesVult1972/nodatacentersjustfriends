@@ -1153,9 +1153,7 @@ const BUILD = {
     p.body = el('div', 'body', p.inner);
     p.err = el('div', 'note', p.inner);
     p.retry = el('button', 'btn alt small retry', p.col, 'Try again'); p.retry.style.marginTop = '6px'; p.retry.onclick = () => retry(m);
-    // 11-25 Deep Brief: change one detail; only the parts it touches are redone
-    p.chg = el('button', 'btn alt small', p.col, '✏️ Change a detail'); p.chg.style.marginTop = '6px';
-    p.chg.onclick = () => startChange(m);
+    // 12-02 (Butch: "change a detail" was confusing next to a follow-up and editing the message): gone
     p.exp = exportBar(p.col, m);
     p.up = () => {
       p.exp();
@@ -1169,7 +1167,7 @@ const BUILD = {
       renderBody(p.body, m.content, live);
       show(p.body, !!m.content); show(p.inner, !!m.content || m.status === 'failed');
       p.err.textContent = m.status === 'failed' ? (m.error || '') : ''; show(p.err, m.status === 'failed');
-      show(p.chg, m.status === 'ready' && !!m.brief && !!m.job); show(p.retry, m.status === 'failed');
+      show(p.retry, m.status === 'failed');
     };
     return p;
   },
@@ -1367,13 +1365,6 @@ async function submit(c, m, mode, messages, prepared) {
       m.status = 'failed'; m.error = e.message; upd(c); return;
     }
   }
-}
-function startChange(m) {
-  const c = CUR; if (!c) return;
-  c.change = m.key;
-  $('#prompt').placeholder = 'What changed? e.g. “budget is $2,000” or “we’re driving, not flying”';
-  grow(); $('#prompt').focus();
-  clip('Tell me what changed. I’ll redo only the parts it touches.', 'clever', 6000);
 }
 async function sendChange(c, m) {
   try {

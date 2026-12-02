@@ -70,6 +70,7 @@ onmessage = (e) => {
   const m = e.data;
   if (m.t === 'open') {
     ws = new WebSocket(m.url);
+    ws.binaryType = 'arraybuffer';
     ws.onopen = () => postMessage({ t: 'open' });
     ws.onerror = () => postMessage({ t: 'error' });
     ws.onclose = (ev) => { stop(); postMessage({ t: 'close', code: ev.code, reason: ev.reason }); };
@@ -154,6 +155,7 @@ export class MeetClient {
     if (this.model && this.model !== 'default') q.set('model', this.model);
     const full = `${this.url}${this.url.includes('?') ? '&' : '?'}${q}`;
     const ws = this.WS ? new this.WS(full) : workerSocket(full);
+    try { ws.binaryType = 'arraybuffer'; } catch (e) {}
     this.ws = ws;
     ws.onopen = () => {
       if (ws !== this.ws) return;
@@ -164,7 +166,16 @@ export class MeetClient {
       this.everOpen = true;
     };
     ws.onerror = () => {};
-    ws.onmessage = (e) => { if (ws === this.ws) this._on(JSON.parse(e.data)); };
+    ws.onmessage = (e) => {
+      if (ws !== this.ws) return;
+      // 12-02: relayed binary messages come as raw bytes (were base64 inside JSON: a third bigger, parsed twice)
+      if (typeof e.data !== 'string') {
+        if (e.data && typeof e.data.arrayBuffer === 'function' && !(e.data instanceof ArrayBuffer)) e.data.arrayBuffer().then((b) => this._onBin(b));
+        else this._onBin(e.data instanceof ArrayBuffer ? e.data : e.data.buffer.slice(e.data.byteOffset, e.data.byteOffset + e.data.byteLength));
+        return;
+      }
+      this._on(JSON.parse(e.data));
+    };
     ws.onclose = (e) => {
       for (const l of [...this.relays.values()]) l._shut();     // relayed links ride on this socket
       if (ws !== this.ws || this.closed) return;
@@ -179,8 +190,25 @@ export class MeetClient {
   get score() { return this._score; }
   get isHost() { return this.host === this.dev; }
   _send(m) { try { this.ws.send(JSON.stringify(m)); } catch (e) {} }
+  // 12-02 binary relay: [to length][to][sid length][sid][bytes] out; the meeting point swaps
+  // the address for the sender's ([from length][from][sid length][sid][bytes]) on the way in
+  _sendBin(to, sid, d) {
+    const enc = new TextEncoder(), t = enc.encode(to), s = enc.encode(sid);
+    const body = d instanceof ArrayBuffer ? new Uint8Array(d) : new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+    const out = new Uint8Array(2 + t.length + s.length + body.length);
+    out[0] = t.length; out.set(t, 1); out[1 + t.length] = s.length; out.set(s, 2 + t.length); out.set(body, 2 + t.length + s.length);
+    this.ws.send(out.buffer);
+  }
+  _onBin(buf) {
+    const b = new Uint8Array(buf); if (b.length < 3) return;
+    const n = b[0], sn = b[1 + n]; if (2 + n + sn > b.length) return;
+    const sid = new TextDecoder().decode(b.subarray(2 + n, 2 + n + sn));
+    const link = this.relays.get(sid);
+    if (link) link._recv({ raw: buf.slice(2 + n + sn) });
+  }
 
   _on(m) {
+    if (m.op === 'welcome') this.binRelay = !!m.bin_relay;      // 12-02: the meeting point passes raw bytes on
     if (m.op === 'welcome' || m.op === 'host' || m.op === 'not_host') {
       const h = m.op === 'host' ? (m.dev ? { dev: m.dev, epoch: m.epoch } : null) : m.host;
       const was = this.host;
@@ -257,6 +285,7 @@ export class MeetClient {
       send(d) {
         if (link.readyState !== 1) throw new Error('relay closed');
         const bin = typeof d !== 'string';
+        if (bin && self.binRelay && self.ws && self.ws.readyState === 1) return self._sendBin(to, sid, d);
         self._send({ op: 'relay', to, sid, b: bin ? 1 : 0, d: bin ? toB64(d) : d });
       },
       close() { if (link.readyState !== 1) return; self._send({ op: 'relay', to, sid, close: 1 }); shut(); } };
@@ -267,7 +296,7 @@ export class MeetClient {
     };
     link._recv = (m) => {
       if (m.close) return shut();
-      const ev = { data: m.b ? fromB64(m.d) : m.d };
+      const ev = { data: m.raw ? m.raw : m.b ? fromB64(m.d) : m.d };
       if (link.onmessage) link.onmessage(ev); for (const f of link.listeners.message) f(ev);
     };
     link._shut = shut;
