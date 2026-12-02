@@ -4687,13 +4687,16 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
           if (engine.profilePass && !engine.profiled) {
             engine.profiled = true;
             const E2 = engine;
-            setTimeout(async () => {
-              if (performance.now() - lastWork < 3000 || busy > 0) return;
+            let tries = 0;
+            const tryProfile = async () => {
+              // right after loading the host checks and times the crew: wait until this device is idle
+              if (performance.now() - lastWork < 3000 || busy > 0) { if (++tries < 60) setTimeout(tryProfile, 10000); return; }
               try {
                 const r = await (E2.exclusive ? E2.exclusive(() => E2.profilePass()) : E2.profilePass());
                 reportDiag(`gpu profile, layers ${E2.manifest.start}-${E2.manifest.end}: one word ${r.realMs} ms in ${r.passes} passes / ${r.jobs} jobs; the same jobs empty ${r.emptyMs} ms (${Math.round(100 * r.emptyMs / Math.max(0.1, r.realMs))}% of the word is the cost of launching jobs)`);
               } catch (e) { reportDiag('gpu profile failed: ' + String(e && e.message || e).slice(0, 120)); }
-            }, 5000);
+            };
+            setTimeout(tryProfile, 5000);
           }
           if (header.pool === 'scout') { scoutEngine = engine; engine = crewKeep; return; }
           if (engine.startWarm && header.warm !== false) {
