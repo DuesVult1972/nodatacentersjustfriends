@@ -27,6 +27,12 @@ function deviceId() {
 }
 const UA = navigator.userAgent || '';
 const mobile = /iPhone|iPad|Android|Mobile/i.test(UA) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(UA));
+// 12-01 (Butch: "i dont want people thinking this site broke their device"): a page that stops
+// responding for over a second is written down (how long, while visible or not), so a freeze
+// shows up in diagnostics instead of only in someone's hand
+{ let last = performance.now();
+  setInterval(() => { const now = performance.now(), late = now - last - 1000; last = now;
+    if (late > 1000) (window.NDC_LOG ||= []).push({ event: 'page_stall', secs: +(late / 1000).toFixed(1), hidden: document.hidden, mobile, t: Date.now() }); }, 1000); }
 function deviceName() {
   const saved = ls.get('qm_name'); if (saved) return saved.slice(0, 40);
   if (/iPhone/.test(UA)) return 'iPhone';
@@ -64,19 +70,27 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   const phoneKit = async ({ lookups = true } = {}) => {
     const model = await fetch('/host/model').then(need);
     const tok = makeTokenizer(await fetch('/host/tokenizer.json').then(need));
-    const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => say(`getting ready to keep your words on this device: ${Math.round(100 * g / t)}% (once)`) });
+    const tKit = performance.now(); let fetched = false;
+    const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => { fetched = true; say(`getting ready to keep your words on this device: ${Math.round(100 * g / t)}% (once)`); } });
     // 11-29: the 4-bit pass on the graphics chip when there is one (~15 ms a word vs ~230 ms in JS)
     let scorer = null;
     try { const dev = await gpuDevice(); if (dev) scorer = await makeQ4Scorer(dev, kit.head); } catch (e) { scorer = null; }
     // 12-01: no WebGPU (Safari before iOS 26): the same pass in WebGL2 (measured live: the iPad spent
     // 130-240 ms a word on this step on its processor)
     // a page the browser closed while this was setting up (memory) skips it from then on, like the kit
+    // 12-01 (Butch: the iPad's home screen froze for a minute after a Deep Brief): one WebGL draw
+    // scores all 151k words; on an iPhone/iPad the page shares the graphics chip with the home
+    // screen, and the gain measured live was small (~125 vs 126-238 ms a word). Phones and tablets
+    // stay on the processor; ndc_gl=force turns it back on for testing.
     const glWas = ls.get('ndc_gl') || '';
-    if (!scorer && (glWas === '' || glWas === 'ok')) {
+    if (!scorer && (glWas === 'force' || (!mobile && (glWas === '' || glWas === 'ok')))) {
       ls.set('ndc_gl', 'trying');
-      try { const sc = makeQ4ScorerGL(kit.head); await sc(new Float32Array(kit.head.H)); scorer = sc; ls.set('ndc_gl', 'ok'); say('picking words on this device\'s graphics chip (WebGL)'); }
+      try { const sc = makeQ4ScorerGL(kit.head); await sc(new Float32Array(kit.head.H)); scorer = Object.assign(sc, { gl: true }); if (glWas !== 'force') ls.set('ndc_gl', 'ok'); say('picking words on this device\'s graphics chip (WebGL)'); }
       catch (e) { scorer = null; ls.set('ndc_gl', 'no:' + String(e && e.message || e).slice(0, 80)); }
     }
+    // 12-01: where the kit came from and what picks words, for diagnostics (no guessing next time)
+    (window.NDC_LOG ||= []).push({ event: 'phone_kit', from: fetched ? 'downloaded' : 'saved', secs: +((performance.now() - tKit) / 1000).toFixed(1),
+                                   scorer: scorer ? (scorer.gl ? 'webgl' : 'webgpu') : 'processor', mobile: !!mobile });
     return { tok, chatPrompt: promptFor(model), edges: makePhoneEdges({ ...kit, scorer, lookups }) };
   };
   // 11-29 (Butch: a first question waited ~1.75 min while a computer downloaded the full 1.2 GB
@@ -141,7 +155,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
                  link: !!c.link, ua: UA.slice(0, 80), code },
         events: L.slice(-40).map((e) => { const o = { ...e }; delete o.facts; return JSON.stringify(o).slice(0, 300); }),
         // 12-01: timings kept apart (pings and other chatter push them out of the last 40)
-        timing: L.filter((e) => e.event === 'private_timing' || e.event === 'brief_phase').slice(-30).map((e) => JSON.stringify(e).slice(0, 300)) }) }).catch(() => {});
+        timing: L.filter((e) => ['private_timing', 'brief_phase', 'phone_kit', 'page_stall'].includes(e.event)).slice(-30).map((e) => JSON.stringify(e).slice(0, 300)) }) }).catch(() => {});
     } catch (e) {}
   };
   setInterval(diag, 60000)  /* 11-28: was 15 s (Cloudflare's daily limit) */; setTimeout(diag, 3000);
