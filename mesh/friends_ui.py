@@ -298,6 +298,8 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .msg.user { align-self: flex-end; max-width: 86%; background: var(--sky); border: var(--bw) solid var(--ink);
   border-radius: 18px 18px 4px 18px; padding: 10px 14px; white-space: pre-wrap; font-weight: 500; }
 [data-theme="mono"] .msg.user { background: #f2f2f2; }
+.kitbar { height: 6px; margin: 0 14px 10px; border-radius: 3px; background: rgba(0,0,0,.12); overflow: hidden; }
+.kitbar i { display: block; height: 100%; width: 3%; background: var(--mustard, #e8b931); transition: width .4s; }
 /* 12-02 (Butch): edit a message after the answer finishes or is stopped */
 .msg.user .edit-msg { display: block; margin: 4px 0 -4px auto; background: none; border: 0; padding: 4px 0 4px 10px;
   font: inherit; font-size: 12px; font-weight: 700; color: var(--ink); opacity: .55; cursor: pointer; white-space: nowrap; }
@@ -1162,6 +1164,8 @@ const BUILD = {
     p.card = el('div', 'crew', p.col);
     p.band = el('div', 'band', p.card); p.st = el('span', 'st', p.band);
     p.dots = el('span', 'dots', p.band); p.dots.innerHTML = '<i></i><i></i><i></i>';
+    // 12-02: first run on a device: how far the kit download is
+    p.kitbar = el('div', 'kitbar', p.card); p.kitfill = el('i', '', p.kitbar);
     el('span', 'spacer', p.band);
     p.bell = el('button', 'btn alt small', p.band, '🔔 Ping me'); p.bell.dataset.act = 'ping';
     p.bell.onclick = () => askPing(m);
@@ -1181,6 +1185,7 @@ const BUILD = {
       setPose(p, m.status === 'failed' ? 'surprised' : live && age < 2500 ? 'calling' : live ? 'map' : m.status === 'ready' ? 'complete' : 'clever');
       p.who.textContent = 'The crew' + (m.model ? ' · ' + niceModel(m.model) : '');
       p.band.className = 'band ' + (m.status || ''); p.st.textContent = crewText(m);
+      show(p.kitbar, live && m.kit_pct != null); if (m.kit_pct != null) p.kitfill.style.width = Math.max(3, m.kit_pct) + '%';
       show(p.dots, live || m.status === 'waiting');
       show(p.bell, live && 'Notification' in window && !m.ping);
       renderBody(p.body, m.content, live);
@@ -1333,7 +1338,7 @@ async function poll(c, m) {
       j = await r.json();
     } catch (e) { await sleep(2000); continue; }
     const was = m.status, wasPos = m.queue_position;
-    Object.assign(m, { status: j.status, content: j.text, model: j.model || m.model, error: j.error, queue_position: j.queue_position, progress: j.progress || '' });
+    Object.assign(m, { status: j.status, content: j.text, model: j.model || m.model, error: j.error, queue_position: j.queue_position, progress: j.progress || '', kit_pct: j.kit_pct == null ? null : j.kit_pct });
     if (m.kind === 'crew' && j.status === 'processing' && was === 'queued') clip('Your spot came up! The crew is working on it now.', 'map');
     else if (m.kind === 'crew' && j.status === 'queued' && wasPos && j.queue_position < wasPos) clip(`Moving up: you’re #${j.queue_position} in line.`, 'map');
     upd(c); if (m.kind === 'scout' && CUR === c && VIEW === 'chat') window.scrollTo(0, document.body.scrollHeight);

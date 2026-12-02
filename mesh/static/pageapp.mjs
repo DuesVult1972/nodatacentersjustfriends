@@ -71,6 +71,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   const page = pageIn || await import('/shader.js');   // tests pass their own
   let uiSay = () => {};
   const say = (t) => { try { uiSay(t); } catch (e) {} };
+  const kitLoad = { pct: null, done: false };   // 12-02: the first-run kit download, for the answer's own progress line
   const gpuDevice = async () => {
     try {
       const a = navigator.gpu && await navigator.gpu.requestAdapter();
@@ -95,7 +96,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const model = await fetch('/host/model').then(need);
     const tok = makeTokenizer(await fetch('/host/tokenizer.json').then(need));
     const tKit = performance.now(); let fetched = false;
-    const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => { fetched = true; say(`getting ready to keep your words on this device: ${Math.round(100 * g / t)}% (once)`); } });
+    const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => { fetched = true; kitLoad.pct = t ? Math.round(100 * g / t) : 0; say(`getting ready to keep your words on this device: ${kitLoad.pct}% (once)`); } });
     // 11-29: the 4-bit pass on the graphics chip when there is one (~15 ms a word vs ~230 ms in JS)
     let scorer = null;
     // 12-01 (Butch: the iPad's home screen froze; its log showed this WebGPU pass, not WebGL):
@@ -295,6 +296,10 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   let seq = 0;
   const crewModel = () => 'Qwen3-30B-A3B';
   const newJob = (mode) => { const j = { id: `p${Date.now().toString(36)}${(seq++).toString(36)}`, t0: Date.now(), mode, status: 'queued', text: '', model: '', error: '', queue_position: 0, progress: '', cancelled: false }; JOBS.set(j.id, j); return j; };
+  // 12-02 (Butch, alpha: "long as theres a loading bar and verbiage for first run"): a first question on
+  // a new device waits ~a minute while the kit that keeps its words private downloads; the answer's
+  // own line says so, with how far along it is
+  const kitLine = () => `First time on this device: getting it ready to keep your words private${kitLoad.pct != null ? `, ${kitLoad.pct}%` : ''}. About a minute, only once.`;
   const crewAsk = async (j, messages, maxTokens, onText) => {
     if (j.cancelled) throw new Error('cancelled');
     // 11-29 (Butch, iPhone: a question "failed since the crew isn't ready yet"): wait for the crew
@@ -314,6 +319,12 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     }
     const why = phoneAsText() || (c.wordsAsText || '');
     if (why) { j.privacy = 'text'; j.progress = `This phone sends your question to the crew's host as text (${why})`; }
+    else if (c.askKitP && !kitLoad.done) {
+      const was = j.progress;
+      const tick = setInterval(() => { j.progress = kitLine(); j.kit_pct = kitLoad.pct; }, 400);
+      j.progress = kitLine(); j.kit_pct = kitLoad.pct;
+      try { await c.askKitP; kitLoad.done = true; } catch (e) {} finally { clearInterval(tick); j.progress = was; j.kit_pct = null; }
+    }
     const out = await c.chat(messages, { maxTokens, onText: (w, all) => { if (!j.cancelled && onText) onText(all); },
                               onRestart: () => { if (onText) onText(''); }, onQueued: (n) => { j.queue_position = n; } });
     // 11-28 (live: a Deep Brief finished with nothing on screen): the finished answer is what
@@ -593,7 +604,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
         runJob(n, { mode: 'heavy', split: true, messages: j.deep.messages, change: String(body().change || ''), effort: j.effort || 'short' });
         return json({ id: n.id, model: crewModel(), status: n.status, queue_position: 0 });
       }
-      return json({ status: j.status, text: j.text, model: j.model || crewModel(), error: j.error, queue_position: j.queue_position, progress: j.progress });
+      return json({ status: j.status, text: j.text, model: j.model || crewModel(), error: j.error, queue_position: j.queue_position, progress: j.progress, kit_pct: j.kit_pct == null ? null : j.kit_pct });
     }
     if (path === '/device/identify' || path === '/probe/report') {
       try { const r = await window.__ndcFetch(url.href, opts); if (r.ok) return r; } catch (e) {}
