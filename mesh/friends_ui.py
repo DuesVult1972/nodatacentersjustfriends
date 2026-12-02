@@ -65,6 +65,12 @@ html[data-theme="frontier"][data-bg="sky"] body, html[data-theme="frontier"][dat
   background: var(--ink); transition: transform .15s; }
 .mode-btn[aria-checked="true"] .trk { background: var(--mustard); }
 .mode-btn[aria-checked="true"] .trk i { transform: translateX(16px); }
+.mode-col { flex: none; align-self: center; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+/* 12-01 (Butch: "button under deep brief toggle for effort, shorter word option as default") */
+.effort-btn { font: 800 10px/1 var(--sans); color: var(--ink); background: var(--white); border: 2px solid var(--ink); border-radius: 999px;
+  padding: 3px 7px; box-shadow: 1px 1px 0 var(--ink); cursor: pointer; white-space: nowrap; }
+.effort-btn[data-effort="full"] { background: var(--mustard); }
+.effort-btn[hidden] { display: none; }
 .mode-btn:focus-visible .trk { outline: 3px solid var(--ink); outline-offset: 2px; }
 #mode-back { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 30; }
 #mode-back[hidden], #mode-pop[hidden] { display: none; }
@@ -1289,7 +1295,7 @@ async function submit(c, m, mode, messages, prepared) {
   }
   for (let tries = 0; ; tries++) {
     try {
-      const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 900, split: mode === 'heavy' && !!m.brief && m.deep !== false });
+      const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 900, split: mode === 'heavy' && !!m.brief && m.deep !== false, effort: m.effort || 'short' });
       Object.assign(m, { job: j.id, model: j.model, status: j.status, note: j.note || m.note, t0: Date.now(), queue_position: j.queue_position });
       upd(c); poll(c, m); return;
     } catch (e) {
@@ -1518,7 +1524,12 @@ async function answerHere(c, m, history) {
   delete m.stop; touch(c); upd(c);
 }
 let DEEP = store.get('ndc_deep', true);
-function paintMode() { const b = $('#mode-btn'); if (!b) return; b.setAttribute('aria-checked', DEEP ? 'true' : 'false'); b.title = DEEP ? 'Deep Brief is on: the crew splits big questions into parts it answers at once. Tap for a normal answer.' : 'Deep Brief is off: normal answers. Tap to turn it on.'; }
+let EFFORT = store.get('ndc_effort', 'short') === 'full' ? 'full' : 'short';
+function paintEffort() { const b = $('#effort-btn'); if (!b) return; b.dataset.effort = EFFORT; b.textContent = 'Effort: ' + (EFFORT === 'full' ? 'Full' : 'Short'); b.hidden = !DEEP;
+  b.title = EFFORT === 'full' ? 'Effort: Full - longer parts and a fuller brief, takes longer. Tap for Short.' : 'Effort: Short - shorter parts and a tighter brief, comes back sooner. Tap for Full.'; }
+window.toggleEffort = () => { EFFORT = EFFORT === 'full' ? 'short' : 'full'; store.set('ndc_effort', EFFORT); paintEffort();
+  clip(EFFORT === 'full' ? 'Effort: Full. Longer, more detailed briefs; they take longer.' : 'Effort: Short. Tighter briefs that come back sooner.', 'happy', 4000); };
+function paintMode() { paintEffort(); const b = $('#mode-btn'); if (!b) return; b.setAttribute('aria-checked', DEEP ? 'true' : 'false'); b.title = DEEP ? 'Deep Brief is on: the crew splits big questions into parts it answers at once. Tap for a normal answer.' : 'Deep Brief is off: normal answers. Tap to turn it on.'; }
 window.toggleDeep = () => {
   if (DEEP) { $('#mode-back').hidden = false; $('#mode-pop').hidden = false; return; }   // turning it off: say why first
   DEEP = true; store.set('ndc_deep', true); paintMode(); clip('Deep Brief is on: big questions get split into parts the crew answers at once.', 'happy', 5000);
@@ -1556,7 +1567,7 @@ function sendBrief(m) {
   const goalAt = c.msgs.findIndex((x) => x.key === m.key);
   const messages = pastMsgs(c, goalAt).concat([{ role: 'user', content: m.text }]);
   const joining = WK.started && !isOnline() && WK.cls !== 'err' && !(ST && ST.me && ST.me.eligible);
-  const job = pushMsg(c, { kind: 'crew', status: joining ? 'waiting' : 'queued', content: '', t0: Date.now(), messages, brief: m.key, deep: DEEP });
+  const job = pushMsg(c, { kind: 'crew', status: joining ? 'waiting' : 'queued', content: '', t0: Date.now(), messages, brief: m.key, deep: DEEP, effort: EFFORT });
   $('#prompt').placeholder = 'Message Scout'; grow();
   if (joining) { clip('Your device is still joining. The brief goes to the crew by itself the moment it’s in.', 'map', 8000); return; }
   clip('Firing up the crew! I’ll let you know when your answer is ready.', 'calling', 7000);
@@ -2276,7 +2287,8 @@ APP_PAGE = (r"""<!doctype html>
   <form class="ask" id="ask" autocomplete="off">
     <label class="sr" for="prompt">Message Scout</label>
     <textarea id="prompt" rows="1" placeholder="Tell Scout what you want to do today" enterkeyhint="send"></textarea>
-    <button class="mode-btn" id="mode-btn" type="button" role="switch" onclick="toggleDeep()" aria-checked="true" aria-label="Deep Brief" title="Deep Brief: the crew splits big questions into parts it answers at once"><span class="trk"><i></i></span><span class="lbl">Deep Brief</span></button>
+    <div class="mode-col"><button class="mode-btn" id="mode-btn" type="button" role="switch" onclick="toggleDeep()" aria-checked="true" aria-label="Deep Brief" title="Deep Brief: the crew splits big questions into parts it answers at once"><span class="trk"><i></i></span><span class="lbl">Deep Brief</span></button>
+    <button class="effort-btn" id="effort-btn" type="button" onclick="toggleEffort()" data-effort="short" title="Effort: Short answers come back sooner. Tap for Full (longer, more detail).">Effort: Short</button></div>
     <button class="stop-btn" id="stop-btn" type="button" onclick="stopAnswer()" aria-label="Stop the answer" title="Stop" hidden><i></i></button>
     <button class="btn" type="submit">Send</button>
   </form>

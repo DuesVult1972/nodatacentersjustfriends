@@ -57,6 +57,14 @@ check(calls.some((q) => q.includes('Your part: Answer their request itself')) &&
 check(calls.some((q) => q.includes('Car rental: costs') && q.includes("Already worked out")) && calls.some((q) => q.includes('Budget: daily costs') && q.includes("Already worked out")),
   "wave 2 answers the plan's leftovers and the new topics, carrying wave 1's facts");
 check(calls.some((q) => q.includes('Write their answer as ONE') && q.includes('Car rental')), 'the brief merges both waves into one answer');
+// 12-01 (Butch: Effort button, Short by default): Short asks for shorter parts and a tighter brief
+check(calls.some((q) => q.includes('Your part:') && q.includes('Under 110 words')) && calls.some((q) => q.includes('Write their answer as ONE') && q.includes('under 140 words')),
+  'Deep Brief is Short by default (parts under 110 words, the answer under 140)');
+{ const before = calls.length;
+  const jf = await post('/jobs', { mode: 'heavy', split: true, effort: 'full', messages: [{ role: 'user', content: 'Plan a trip to Florida' }] });
+  await until(jf.id); const fc = calls.slice(before);
+  check(fc.some((q) => q.includes('Your part:') && q.includes('Under 160 words')) && fc.some((q) => q.includes('Write their answer as ONE') && q.includes('under 200 words')),
+    'Effort Full asks for the longer parts and brief'); }
 const rv = await post('/jobs/' + j.id + '/revise', { change: 'we are driving' });
 r = await until(rv.id);
 check(r.status === 'ready' && calls.some((q) => q.includes('Update from the person: we are driving')), 'a change re-runs the brief with the update');

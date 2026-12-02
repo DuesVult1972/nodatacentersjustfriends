@@ -287,7 +287,13 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   // waves at once through the crew, write one brief
   // 11-29 (Butch: "deep brief needs work"; live it took ~9 min): one wave of 4, shorter parts, a
   // tighter brief: about half the crew work
-  const WAVE = 4, PART_TOKENS = 260, PLAN_TOKENS = 160, BRIEF_TOKENS = 900, FACTS_CHARS = 360;
+  const WAVE = 4, PLAN_TOKENS = 160, FACTS_CHARS = 360;
+  // 12-01 (Butch: "add a button under deep brief for effort, with the shorter word option as
+  // default"): Short writes shorter parts and a tighter brief (about a third less crew work)
+  const EFFORT = {
+    short: { part: 180, brief: 600, partWords: 110, answerWords: 140, nextSent: '1-3', bullets: '3' },
+    full:  { part: 260, brief: 900, partWords: 160, answerWords: 200, nextSent: '2-4', bullets: '3-5' },
+  };
   // 11-30 (Butch: "forecasts out 3 more prompts the user will likely ask and loads it into one
   // brief"): the crew predicts the questions people ask next, as an expert who has helped many
   // people with the same request (trial on the live crew, scripts/predict_trial.mjs: practical
@@ -297,8 +303,8 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
   const ANSWER_PART = 'Answer their request itself, directly and completely: the concrete answer they came for.';
   const askNext = (q) => `Answer the question they will ask next: "${q}"`;
   const BLIND_SPOT = "What would an experienced expert flag about this request that the person hasn't asked about or likely hasn't thought of? Give the 3-5 that matter most (risks, costs, timing, rules, smarter alternatives), each with one line on why and what to do.";
-  const PART_RULES = "Answer only your part, concretely (names, numbers, ranges where you know them). Only name real places, businesses and airports you are sure of. Where a detail about the person is missing, assume something sensible and say so in a few words. Under 160 words. Then end with a line 'KEY FACTS:' followed by 2-3 short lines the rest of the plan must know.";
-  const BRIEF_ONE = (req, facts) => `The person asked:\n\n${req}\n\nWhat was worked out for them, part by part (key facts), including answers to the questions they're likely to ask next:\n\n${facts}\n\nWrite their answer as ONE well-reasoned piece, the way an expert who did all this work would answer them: answer exactly what they asked first, then answer the questions they'll ask next before they have to ask. Never mention parts, research or waves. Resolve conflicts. Only real places you are sure of. Exactly these sections:\n## The answer\n(the direct answer to what they asked, what to do and why; under 200 words)\n## What you'll ask next\n(each likely next question in bold, then its answer in 2-4 sentences)\n## Things you didn't ask about\n(3-5 bullets from the expert research, each with what to do)\n## Decisions left to you\n(2-4 numbered choices only the person can make, each with the default assumed). Keep it consistent.`;
+  const PART_RULES = (E) => `Answer only your part, concretely (names, numbers, ranges where you know them). Only name real places, businesses and airports you are sure of. Where a detail about the person is missing, assume something sensible and say so in a few words. Under ${E.partWords} words. Then end with a line 'KEY FACTS:' followed by 2-3 short lines the rest of the plan must know.`;
+  const BRIEF_ONE = (req, facts, E) => `The person asked:\n\n${req}\n\nWhat was worked out for them, part by part (key facts), including answers to the questions they're likely to ask next:\n\n${facts}\n\nWrite their answer as ONE well-reasoned piece, the way an expert who did all this work would answer them: answer exactly what they asked first, then answer the questions they'll ask next before they have to ask. Never mention parts, research or waves. Resolve conflicts. Only real places you are sure of. Exactly these sections:\n## The answer\n(the direct answer to what they asked, what to do and why; under ${E.answerWords} words)\n## What you'll ask next\n(each likely next question in bold, then its answer in ${E.nextSent} sentences)\n## Things you didn't ask about\n(${E.bullets} bullets from the expert research, each with what to do)\n## Decisions left to you\n(2-4 numbered choices only the person can make, each with the default assumed). Keep it consistent.`;
   const parseList = (text, cap = 6) => {
     let t = stripThink(text); if (!t.trimStart().startsWith('1.')) t = '1.' + t;
     const out = [], seen = new Set();
@@ -316,9 +322,11 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     if (!m) return [t, t.slice(0, FACTS_CHARS)];
     return [t.slice(0, m.index).trim(), (t.slice(m.index + m[0].length).trim() || t).slice(0, FACTS_CHARS)];
   };
-  const partPrompt = (req, q, carried) => `The person asked:\n\n${req}\n\n---\nYour part: ${q}\n\n` + (carried ? `Already worked out (use it, don't redo it):\n${carried}\n\n` : '') + PART_RULES;
+  const partPrompt = (req, q, carried, E) => `The person asked:\n\n${req}\n\n---\nYour part: ${q}\n\n` + (carried ? `Already worked out (use it, don't redo it):\n${carried}\n\n` : '') + PART_RULES(E);
 
-  async function deepBrief(j, messages, change = '') {
+  async function deepBrief(j, messages, change = '', effort = 'short') {
+    const E = EFFORT[effort] || EFFORT.short;
+    j.effort = EFFORT[effort] ? effort : 'short';
     const ctx = messages.slice(0, -1);
     let request = stripThink(String(messages[messages.length - 1].content || ''));
     if (change) request += `\n\nUpdate from the person: ${change}`;
@@ -328,7 +336,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     if (!ck.topics) ck.v = 2;                          // 11-30: topics are predicted next questions
     // 12-01 (Butch: "really slow" on the iPad; measure first): how long each phase takes
     let tPhase = Date.now();
-    const phase = (name) => { (window.NDC_LOG ||= []).push({ event: 'brief_phase', phase: name, secs: +((Date.now() - tPhase) / 1000).toFixed(1), parts: (ck.parts || []).length }); tPhase = Date.now(); };
+    const phase = (name) => { (window.NDC_LOG ||= []).push({ event: 'brief_phase', phase: name, effort: j.effort, secs: +((Date.now() - tPhase) / 1000).toFixed(1), parts: (ck.parts || []).length }); tPhase = Date.now(); };
     let topics = ck.topics || parseList(await crewAsk(j, [{ role: 'user', content: PLAN_PROMPT(request.slice(-3000)) }], PLAN_TOKENS));
     phase('plan');
     ck.topics = topics; saveJobs();
@@ -347,7 +355,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       if (!todo.length) return;
       j.progress = `${label}: ${todo.map(([t]) => t).join(' · ')}`;
       const one = async ([title, q]) => {
-        try { const text = await crewAsk(j, ctx.concat([{ role: 'user', content: partPrompt(request, q, carried) }]), PART_TOKENS); if (text) { parts.push({ title, text }); saveJobs(); return true; } }
+        try { const text = await crewAsk(j, ctx.concat([{ role: 'user', content: partPrompt(request, q, carried, E) }]), E.part); if (text) { parts.push({ title, text }); saveJobs(); return true; } }
         catch (e) { (window.NDC_LOG ||= []).push({ event: 'deep_part_failed', title: String(title).slice(0, 60), error: String(e && e.message || e).slice(0, 160) }); }
         return false;
       };
@@ -383,8 +391,8 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     j.progress = 'Writing your brief…';
     const before = ck.brief || '';                     // words of the brief written before a reload
     j.text = before;
-    await crewAsk(j, ctx.concat([{ role: 'user', content: BRIEF_ONE(request, facts()) + (before ? REPLY_PREFIX + before : '') }]),
-      Math.max(60, BRIEF_TOKENS - Math.round(before.length / 4)), (all) => { j.text = before + all; ck.brief = j.text; });
+    await crewAsk(j, ctx.concat([{ role: 'user', content: BRIEF_ONE(request, facts(), E) + (before ? REPLY_PREFIX + before : '') }]),
+      Math.max(60, E.brief - Math.round(before.length / 4)), (all) => { j.text = before + all; ck.brief = j.text; });
     phase('brief');
     j.deep = { messages, parts };
   }
@@ -418,7 +426,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     try {
       messages = await withPages(j, messages, body.mode === 'light' ? 1500 : 4000);
       if (body.mode === 'light') await runLight(j, messages, Math.min(+body.max_tokens || 900, 900));
-      else if (body.split) await deepBrief(j, messages, body.change || '');
+      else if (body.split) await deepBrief(j, messages, body.change || '', body.effort || 'short');
       else {
         j.model = crewModel();
         const before = body.resume ? (j.text || '') : '';   // carry on after a reload
@@ -530,7 +538,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       if (m[3] === 'revise' && method === 'POST') {
         if (!j.deep) return json({ error: 'nothing to revise yet' }, 409);
         const n = newJob('heavy');
-        runJob(n, { mode: 'heavy', split: true, messages: j.deep.messages, change: String(body().change || '') });
+        runJob(n, { mode: 'heavy', split: true, messages: j.deep.messages, change: String(body().change || ''), effort: j.effort || 'short' });
         return json({ id: n.id, model: crewModel(), status: n.status, queue_position: 0 });
       }
       return json({ status: j.status, text: j.text, model: j.model || crewModel(), error: j.error, queue_position: j.queue_position, progress: j.progress });
