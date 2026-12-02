@@ -8,7 +8,7 @@ const PORT = 8787 + Math.floor(Math.random() * 500);
 const BASE = `http://127.0.0.1:${PORT}`;
 const WSB = `ws://127.0.0.1:${PORT}`;
 const TOKEN = 'nodatacentersjustfriends';
-const vars = { TTL_MS: 3000, GATHER_MS: 800, HOLD_MS: 3000, DRAIN_MS: 2500, TICK_MS: 250, MARGIN: 0.25, CODE_VERSION: 'v1' };
+const vars = { TTL_MS: 3000, GATHER_MS: 800, HOLD_MS: 3000, DRAIN_MS: 2500, QUIET_MS: 1500, BUSY_CAP_MS: 60000, TICK_MS: 250, MARGIN: 0.25, CODE_VERSION: 'v1' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const dev = spawn('npx', ['wrangler', 'dev', '--local', '--port', String(PORT), '--persist-to', `/tmp/ndcjf-meet-test-${PORT}`,
@@ -172,6 +172,24 @@ try {
     await c.waitHost('dev-big', vars.DRAIN_MS + 4000);
     assert.match((c.msgs.filter((m) => m.op === 'host').at(-1) || {}).why, /timed out/);
     big.close(); better.close();
+  });
+
+  // 12-01 (iPad Deep Brief): the host stepped down in the gap between two waves and the whole
+  // crew reloaded mid-answer. A busy host is not moved until it has been idle QUIET_MS.
+  await test('a busy host is not moved mid-answer, only once it has been idle', async () => {
+    const busy = await new Peer('dev-busy', { score: 5000 }).ready();
+    busy.onHandover = () => busy.send({ op: 'release', epoch: busy.epoch });
+    await c.waitHost('dev-busy', vars.HOLD_MS + vars.DRAIN_MS + 6000);
+    busy.onHandover = null;
+    let inFlight = 1;
+    const beat = setInterval(() => busy.send({ op: 'status', ready: true, inFlight }), 200);
+    const huge = await new Peer('dev-huge', { score: 50000 }).ready();
+    await sleep(vars.HOLD_MS + vars.DRAIN_MS + 2000);
+    assert.equal(c.host, 'dev-busy'); assert.ok(!busy.msgs.some((m) => m.op === 'handover'), 'no handover while busy');
+    inFlight = 0;                                              // the answer is done
+    await busy.waitFor((m) => m.op === 'handover', vars.QUIET_MS + 3000, 'handover once idle');
+    await c.waitHost('dev-huge', vars.DRAIN_MS + 4000);
+    clearInterval(beat); busy.close(); huge.close();
   });
 
   await test('newer code: a page on old code is told to reload', async () => {

@@ -444,8 +444,10 @@ export class Contributor {
   // -- a better host is waiting: finish the answers in flight, then step down ------------
   async _handover(m) {
     this.log({ event: 'contribute_handover', to: m.to, drain_ms: m.drain_ms });
-    const until = Date.now() + Math.max(0, (m.drain_ms || 0) - 2000);
-    while (this.fleet && this.fleet.inFlight > 0 && Date.now() < until) await sleep(200);
+    const until = Date.now() + 900000;     // the meeting point keeps extending while we're busy, then moves anyway at 15 min
+    // 12-01: idle for 20 s, not just this instant: a Deep Brief pauses between waves
+    const busy = () => this.fleet && (this.fleet.inFlight > 0 || Date.now() - (this.fleet.lastBusy || 0) < 20000);
+    while (busy() && Date.now() < until) await sleep(200);
     this.meet.release();
   }
 
@@ -528,7 +530,8 @@ export class Contributor {
             const fleet = this.fleet;
             if (!fleet) { done(); return send({ op: 'error', id: m.id, error: 'this page stopped hosting' }); }
             fleet.inFlight += 1;
-            ss.done = () => { fleet.inFlight -= 1; done(); };
+            fleet.lastBusy = Date.now();
+            ss.done = () => { fleet.inFlight -= 1; fleet.lastBusy = Date.now(); done(); };
             ss.at = Date.now();
             sessions.set(m.session, ss);
             const chain = m.direct ? fleet.directChain(ss) : null;

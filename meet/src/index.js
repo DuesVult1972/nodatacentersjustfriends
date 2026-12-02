@@ -29,6 +29,8 @@ const DEFAULTS = {
   MARGIN: 0.25,                // a challenger must beat the host by 25%...
   HOLD_MS: 180000,             // ...for 3 minutes before the lease moves (no flapping)
   DRAIN_MS: 120000,            // a host asked to hand over gets this long to release
+  QUIET_MS: 60000,             // 12-01: ...counted only once it has been idle this long (no move mid-answer)
+  BUSY_CAP_MS: 900000,         // a host busy longer than this hands over anyway
   TICK_MS: 10000,              // 11-28: was 2 s (Cloudflare's free daily operation limit ran out)
   REPORT_MS: 30000,            // how often a crew tells the directory who is in it (at once on joins/leaves/ready)
 };
@@ -511,6 +513,7 @@ export class Meet {
             progress: g.progress && +g.progress.total > 0 ? { got: Math.max(0, +g.progress.got || 0), total: +g.progress.total, rate: Math.max(0, +g.progress.rate || 0) } : null })) : null;
           if (!this.hostStatus || this.hostStatus.ready !== !!m.ready) { this.dirty = true; this.tickSoon(); }   // ready flips are reported at once
           this.hostStatus = { ready: !!m.ready, inFlight: Math.max(0, +m.inFlight || 0), at: now, gear, phase: String(m.phase || '').slice(0, 120) };
+          if (this.hostStatus.inFlight > 0) this.hostBusyAt = now;     // 12-01: a Deep Brief has gaps between waves
           // the work each device did, counted by the host (contribution credit, 11-27)
           this.work = this.work || { devs: {}, served: 0 };
           if (m.work && typeof m.work === 'object') {
@@ -613,6 +616,7 @@ export class Meet {
     const now = Date.now();
     this.lease = p ? { holder: p.dev, epoch: this.epoch, expires: now + this.cfg.TTL_MS, since: now, why } : null;
     await this.ctx.storage.put('lease', this.lease);
+    this.hostBusyAt = 0;                 // busy belonged to the old host
     this.challenger = null;
     await this.ctx.storage.put('challenger', null);
     const msg = JSON.stringify({ op: 'host', dev: p ? p.dev : null, epoch: this.epoch, why });
@@ -683,7 +687,12 @@ export class Meet {
           this.challenger = { dev: top.dev, since: now };
           await this.ctx.storage.put('challenger', this.challenger);
         }
-        if (now - this.challenger.since >= this.cfg.HOLD_MS) {
+        // 12-01 (iPad Deep Brief): the host stepped down in the gap between two waves and the
+        // whole crew reloaded mid-answer. Wait until it has been idle QUIET_MS (cap BUSY_CAP_MS).
+        const quiet = !this.hostBusyAt || now - this.hostBusyAt >= this.cfg.QUIET_MS
+                      || now - this.challenger.since >= this.cfg.BUSY_CAP_MS;
+        if (!quiet && L.handover) { L.handover.by = Math.max(L.handover.by, now + this.cfg.DRAIN_MS); await this.ctx.storage.put('lease', L); }
+        if (quiet && now - this.challenger.since >= this.cfg.HOLD_MS) {
           if (!L.handover) {
             L.handover = { to: top.dev, by: now + this.cfg.DRAIN_MS };
             await this.ctx.storage.put('lease', L);
