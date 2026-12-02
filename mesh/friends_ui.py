@@ -649,6 +649,8 @@ function clip(text, pose = 'front', ms = 7000, force) {
 }
 // 12-02 (Butch: "besides quotes have scout give some tips... we do have a lot going in here"): what
 // the app does today, in order (each idle turn shows the next one, alternating with a quote)
+// 12-02 (Butch: a working donate button): the page's Ko-fi link; empty = no button anywhere
+const DONATE_URL = '';
 const TIPS = [
   'Quick questions I answer myself. Bigger ones go to the crew: friends’ devices pooled together, no data center anywhere.',
   'Flip on Deep, next to Send, for big questions. The crew splits them into parts it answers at once, then writes one brief.',
@@ -663,7 +665,7 @@ const TIPS = [
   'Contribute my device lends a little of its power while this page is open. That’s what opens the crew to you.',
   'Your chats live on this device only. Projects keep related chats together.',
   'Tired of my tips and quotes? There’s a switch for them under Gear.',
-];
+].concat(DONATE_URL ? ['No company pays for this. If it helps you, you can buy the crew a coffee under Gear.'] : []);
 
 // Idle quotes (Butch 11-21): after 30 s with no taps, typing or scrolling, Scout
 // shares a line on liberty and authority. Only quotes whose wording and author
@@ -2262,7 +2264,7 @@ function paintGear() {
             .map(([k, n, c]) => `<button class="chip" data-bg="${k}" onclick="setBg('${k}')" aria-pressed="false"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid var(--ink);background:${c};vertical-align:-2px;margin-right:6px"></span>${n}</button>`).join('')}
         </div></div>
 ${moveLayers}</div></details>
-    <div class="gear-foot"><a href="/about">How it works →</a></div>`;
+    <div class="gear-foot"><a href="/about">How it works →</a>${DONATE_URL ? ` · <a href="${esc(DONATE_URL)}" target="_blank" rel="noopener">☕ Buy the crew a coffee</a>` : ''}</div>`;
   const rest = $('#gear-rest');
   if (rest.dataset.html === html) return;   // unchanged: keep the buttons under the user's finger
   rest.dataset.html = html; rest.innerHTML = html;
@@ -2291,7 +2293,7 @@ APP_PAGE = (r"""<!doctype html>
 <html lang="en" data-theme="frontier" data-bg="mint"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#dcf2e8">
-<link rel="icon" type="image/png" sizes="32x32" href="/static/fox/icon-32.png"><link rel="apple-touch-icon" href="/static/fox/icon-180.png"><meta property="og:type" content="website"><meta property="og:site_name" content="No Data Centers, Just Friends"><meta property="og:title" content="No Data Centers, Just Friends"><meta property="og:description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><meta property="og:image" content="https://nodatacentersjustfriends.com/static/fox/share.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><title>No Data Centers, Just Friends</title><style>""" + CSS + r"""</style><script src="/static/marked.js"></script></head>
+<link rel="icon" type="image/png" sizes="32x32" href="/static/fox/icon-32.png"><link rel="apple-touch-icon" href="/static/fox/icon-180.png"><meta property="og:type" content="website"><meta property="og:site_name" content="No Data Centers, Just Friends"><meta property="og:title" content="No Data Centers, Just Friends"><meta property="og:description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><meta property="og:image" content="https://nodatacentersjustfriends.com/static/fox/share.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><title>No Data Centers, Just Friends</title><script>/* 12-02 (Butch: an iPad on iOS 12 showed nothing): browsers too old for the site's code get a plain note instead of a broken page; this check is old-style JavaScript on purpose */(function(){var ok=true;try{new Function('var a={};a?.b;a.c??=1;a.d||=2;return class{}')();}catch(e){ok=false;}if(typeof Promise==='undefined'||typeof fetch==='undefined'||typeof WebAssembly==='undefined')ok=false;if(!ok){document.addEventListener('DOMContentLoaded',function(){document.body.innerHTML='<div style="font:18px/1.5 -apple-system,Segoe UI,sans-serif;max-width:520px;margin:12vh auto;padding:0 20px;color:#202020"><h2 style="margin:0 0 10px">This browser is too old for the crew</h2><p>The site needs iOS or iPadOS 15 or newer, or a recent Chrome, Edge, Firefox or Safari. Thanks for stopping by, and try it from a newer phone or computer.</p></div>';});}})();</script><style>""" + CSS + r"""</style><script src="/static/marked.js"></script></head>
 <body>
 <header class="top"><div class="demo" style="display:none">DEMO DATA — devices, regions, answers and counts on this page are made up</div><div class="wrap">
   <button class="menu-btn" id="menu-btn" onclick="openDrawer()" aria-label="Chats and projects" aria-controls="drawer" aria-expanded="false"><i></i><i></i><i></i></button>

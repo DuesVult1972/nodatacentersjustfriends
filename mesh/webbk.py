@@ -4294,7 +4294,11 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
         return h.hex();
       };
       const kept = [];
+      // 12-02 (live: an iPhone's seed failed with "Internal error": iOS storage refused a write and
+      // the clean-up after it threw too): storage refusing a piece stops this device keeping more;
+      // what it already kept stays, and it says why instead of failing the whole seed
       for (const L of layers) {
+       try {
         const url = `${shardUrl}?start=${L}&end=${L + 1}`;
         const mr = await fetch(url + '&meta=1');
         if (!mr.ok) throw new Error('shard manifest: HTTP ' + mr.status);
@@ -4325,10 +4329,17 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
             const back = await cache.match(key);
             if (back && await hashOf(back.body) === m.sha256) { kept.push(L); break; }
           } catch (e) { /* tried again from the host */ }
-          await cache.delete(key);
+          try { await cache.delete(key); } catch (e) {}
           if (!tryHelpers) throw new Error(`layer ${L} failed its checksum`);
         }
         try { const used = JSON.parse(localStorage.getItem('qm_used') || '{}'); used[key] = Date.now(); localStorage.setItem('qm_used', JSON.stringify(used)); } catch (e) {}
+       } catch (e) {
+        const why = String(e && e.message || e).slice(0, 120);
+        if (/checksum|HTTP/.test(why) && !kept.length) throw e;          // a bad download, not a full device: the host should know
+        reportDiag(`stopped keeping layer pieces at layer ${L} (kept ${kept.length}): ${why}`);
+        say(`storage is full here: keeping ${kept.length} layer piece${kept.length === 1 ? '' : 's'} for other devices`, 'muted');
+        break;
+       }
       }
       return kept;
     }
@@ -4826,6 +4837,9 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
           // 11-25 (Decision #180): keep these layers in storage for loading devices
           if (header.ice) ice = header.ice;
           seedMap = header.seeds || {};
+          // 12-02: opening this site's storage can itself fail on iOS ("Internal error"): keep nothing, say so
+          try { await caches.open('qwenmesh-shards-v1'); }
+          catch (e) { reportDiag('this device cannot keep layer pieces: ' + String(e && e.message || e).slice(0, 100)); ws.send(encodeFrame({ op: 'seed', ok: true, id: header.id, layers: [], have: [] }, new Uint8Array(0))); return; }
           // progress frames only when bytes moved (11-26: a stalled seed kept the host
           // waiting an hour because the keep-alive said "alive" with nothing moving)
           let moved = 0, told = -1;
