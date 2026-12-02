@@ -59,6 +59,14 @@ function rememberTest(dev, testedMb, kind = '') {
   } catch (e) {}
 }
 
+// 12-01: the memory a computer set aside to run Scout itself (it says so in its probe), and how
+// much of it the crew may borrow without going past what the memory test held
+function scoutRoom(r) { return r && !r.lend_share && r.scout_local && r.scout_local.ok ? Math.max(0, +r.scout_local.need_mb || 0) : 0; }
+function lendable(m) {
+  if (!m || !m.scout_mb || !m.mem || !m.mem.tested_mb) return 0;
+  return Math.max(0, Math.min(m.scout_mb, m.mem.tested_mb - m.budget_mb - m.scout_mb));
+}
+
 export class PageFleet {
   constructor({ model, edges, makeLocal = null, hostMs = 5, hostMax = 0, budgets = null,
                 settleMs = 1500, workers = 1, say = () => {}, log = () => {}, upgrade = UPGRADE,
@@ -151,7 +159,7 @@ export class PageFleet {
       d.storageMb = +r.storage_mb || 0;
       d.saved = Array.isArray(r.saved) ? r.saved.slice(0, 2000) : [];
       d.measured = { ms_per_layer: +r.ms_per_layer, budget_mb: +(r.budget_mb ?? 400), kind: r.kind,
-                     round_trip_ms: Math.round((Math.min(...pings) + 2) * 10) / 10, mem: r.mem || null };
+                     round_trip_ms: Math.round((Math.min(...pings) + 2) * 10) / 10, mem: r.mem || null, scout_mb: scoutRoom(r) };
       d.probeArgs = { op: 'probe', hidden: M.hidden, heads: M.heads, kv_heads: M.kv_heads, head_dim: M.head_dim,
         intermediate: M.intermediate, bits: M.bits, budgets: this.budgets, layer_mb: layerMb,
         need_mb: Math.ceil(minLayers(M.layers) * M.layer_bytes / 1e6 / 0.8), spike_max_mb: this.spikeMaxMb };
@@ -213,13 +221,25 @@ export class PageFleet {
 
   _planFor2(live) {
     const M = this.model;
-    const build = (list) => {
+    const build0 = (list, borrow) => {
       const devs = list.map((d) => ({ name: d.name, ms_per_layer: d.measured.ms_per_layer,
-                                      max_layers: Math.floor(d.measured.budget_mb * 1e6 / M.layer_bytes),
+                                      max_layers: Math.floor((d.measured.budget_mb + (borrow ? lendable(d.measured) : 0)) * 1e6 / M.layer_bytes),
                                       round_trip_ms: d.measured.round_trip_ms }));
       const why = carriesLayers(devs, M.layers);
       for (const d of devs) if (why[d.name]) d.max_layers = 0;
       return { devs, plan: planLatency(devs, M.layers, this.hostMs, this.hostMax, 0, minLayers(M.layers)) };
+    };
+    // 12-01 (live: the crew sat at "the model has 48 layers, the devices can hold 45"): computers
+    // keep room for running Scout themselves; when the crew can't form without it, it borrows that
+    // room, never past what the memory test held (layers + Scout <= tested)
+    const build = (list) => {
+      try { return build0(list, false); }
+      catch (e) {
+        if (!/not enough memory/.test(String(e && e.message))) throw e;
+        const r = build0(list, true);
+        if (!this.borrowLogged) { this.borrowLogged = true; this.log({ event: 'borrowed_scout_room', devices: list.filter((d) => lendable(d.measured) > 0).map((d) => d.name) }); }
+        return r;
+      }
     };
     const others = live.filter((d) => !d.reserve);
     if (others.length && others.length < live.length) {
@@ -366,7 +386,7 @@ export class PageFleet {
         this.log({ event: 'device_stepped_up', name: d.name, was_mb: m.budget_mb, now_mb: r.budget_mb, held_mb: r.mem && r.mem.tested_mb });
         const up = +r.budget_mb > m.budget_mb;
         this.stepped.set(d.name, { at: Date.now(), flat: !up });
-        if (up) { d.measured = { ...m, budget_mb: +r.budget_mb, mem: r.mem || mem }; raised = true; if (r.mem && r.mem.tested_mb) rememberTest(d.name, r.mem.tested_mb); }
+        if (up) { d.measured = { ...m, budget_mb: +r.budget_mb, mem: r.mem || mem, scout_mb: scoutRoom(r) }; raised = true; if (r.mem && r.mem.tested_mb) rememberTest(d.name, r.mem.tested_mb); }
       } catch (e) { this.stepped.set(d.name, { at: Date.now(), flat: true }); this.log({ event: 'step_up_failed', name: d.name, error: String(e.message || e) }); }
     }
     return raised;
