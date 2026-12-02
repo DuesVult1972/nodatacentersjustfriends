@@ -395,7 +395,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     if (change) request += `\n\nUpdate from the person: ${change}`;
     j.model = crewModel(); j.status = 'processing';
     const ck = j.ckpt = j.ckpt || {};                  // saved progress (picks up after a reload)
-    j.progress = ck.topics ? 'Picking up where it left off…' : 'Predicting what you’ll ask next…';
+    j.progress = ck.topics ? 'Picking up where it left off…' : 'Step 1 of 4: working out what you’ll want to know…';
     if (!ck.topics) ck.v = 2;                          // 11-30: topics are predicted next questions
     // 12-01 (Butch: "really slow" on the iPad; measure first): how long each phase takes
     let tPhase = Date.now();
@@ -416,7 +416,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const wave = async (list, carried, label) => {
       const todo = list.filter(([title]) => !parts.some((p) => p.title === title));   // finished before a reload: kept
       if (!todo.length) return;
-      j.progress = `${label}: ${todo.map(([t]) => t).join(' · ')}`;
+      j.progress = label;
       const one = async ([title, q]) => {
         try { const text = await crewAsk(j, ctx.concat([{ role: 'user', content: partPrompt(request, q, carried, E) }]), E.part); if (text) { parts.push({ title, text }); saveJobs(); return true; } }
         catch (e) { (window.NDC_LOG ||= []).push({ event: 'deep_part_failed', title: String(title).slice(0, 60), error: String(e && e.message || e).slice(0, 160) }); }
@@ -426,7 +426,7 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       // 11-29 (live: after a reload the remaining parts failed and the brief came out short): a
       // part that failed is tried once more before the brief is written
       const again = todo.filter((t, i) => !ok[i]);
-      if (again.length) { j.progress = `Trying ${again.length} part${again.length > 1 ? 's' : ''} again: ${again.map(([t]) => t).join(' · ')}`; await Promise.all(again.map(one)); }
+      if (again.length) { j.progress = `${label.split(':')[0]}: trying ${again.length} part${again.length > 1 ? 's' : ''} again`; await Promise.all(again.map(one)); }
     };
     const facts = () => parts.map((p, i) => `${i + 1}. ${p.title}: ${splitFacts(p.text)[1]}`).join('\n');
     // wave 1: the answer itself, the 2 most likely next questions, what an expert would flag;
@@ -434,13 +434,14 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const asQ = ([t, q]) => [t, ck.v === 2 ? askNext(q) : q];
     const wave1 = [['The answer', ANSWER_PART]].concat(topics.slice(0, WAVE - 2).map(asQ), [['What you might not have thought of', BLIND_SPOT]]);
     const rest = topics.slice(WAVE - 2).map(asQ);
-    await wave(wave1, '', `Wave 1 (${wave1.length} at once)`);
+    // 12-02 (Butch: "what is a wave? why does it say out of 4.. but runs just 2 waves?"): plain steps, 4 in all
+    await wave(wave1, '', `Step 2 of 4: answering ${wave1.length} parts side by side`);
     phase('wave 1');
     // 11-30 (Butch: wave 2 back, #179): the crew reads what wave 1 found and names what to work
     // out next on top of it (topics the plan named that didn't fit wave 1 go first); wave 2
     // answers those all at once, carrying wave 1's key facts
     if (parts.length && !ck.next) {
-      j.progress = 'Reading what wave 1 found: what will you ask next?…';
+      j.progress = 'Step 3 of 4: reading those answers to see what’s still missing…';
       let next = [];
       try { next = parseList(await crewAsk(j, [{ role: 'user', content: NEXT_PROMPT(request.slice(-2000), facts().slice(0, 1800)) }], PLAN_TOKENS)); }
       catch (e) { (window.NDC_LOG ||= []).push({ event: 'deep_next_failed', error: String(e && e.message || e).slice(0, 160) }); }
@@ -449,9 +450,9 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
       saveJobs();
       phase('reading wave 1');
     }
-    if (ck.next && ck.next.length) { await wave(ck.next, facts().slice(0, 1800), `Wave 2 (${ck.next.length} at once, building on wave 1)`); phase('wave 2'); }
+    if (ck.next && ck.next.length) { await wave(ck.next, facts().slice(0, 1800), `Step 3 of 4: filling in ${ck.next.length} more part${ck.next.length === 1 ? '' : 's'}`); phase('wave 2'); }
     if (!parts.length) throw new Error('no part finished');
-    j.progress = 'Writing your brief…';
+    j.progress = 'Step 4 of 4: writing it all up as one answer…';
     const before = ck.brief || '';                     // words of the brief written before a reload
     j.text = before;
     await crewAsk(j, ctx.concat([{ role: 'user', content: BRIEF_ONE(request, facts(), E) + (before ? REPLY_PREFIX + before : '') }]),

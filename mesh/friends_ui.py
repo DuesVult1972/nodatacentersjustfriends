@@ -376,6 +376,8 @@ form.ask textarea { flex: 1; border: 0; background: transparent; resize: none; f
 /* ---- Scout in the corner ------------------------------------------------ */
 #clippy { position: fixed; right: 14px; bottom: 96px; z-index: 8; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: none; }
 #clippy.low { bottom: 16px; }
+body.on-home #clippy:not(.talking) { display: none !important; }
+.homehint { display: block; margin: 6px auto 0; opacity: .7; font-size: 14px; }
 #clippy .fox { width: 74px; pointer-events: auto; cursor: pointer; background: none; border: 0; padding: 0; }
 #clippy .fox img { width: 74px; display: block; }
 #clip-b { pointer-events: auto; max-width: min(260px, calc(100vw - 28px)); background: var(--white); border: var(--bw) solid var(--ink);
@@ -727,12 +729,12 @@ function idleQuote() {
       const tipTurn = idleQuote.n % 2 === 1;
       if (tipTurn) {
         const t = store.get('ndc_tip_i', 0) % TIPS.length; store.set('ndc_tip_i', t + 1);
-        if (VIEW === 'home' && innerWidth < 700 && $('#home-h1')) heroQuote(TIPS[t], 'Scout’s tip', true);
+        if (VIEW === 'home' && $('#home-h1')) heroQuote(TIPS[t], 'Scout’s tip', true);
         else clip(TIPS[t], 'happy', 11000, true);
       } else {
         let i; do { i = Math.floor(Math.random() * QUOTES.length); } while (i === lastQuote && QUOTES.length > 1);
         lastQuote = i;
-        if (VIEW === 'home' && innerWidth < 700 && $('#home-h1')) heroQuote(QUOTES[i][0], QUOTES[i][1]);
+        if (VIEW === 'home' && $('#home-h1')) heroQuote(QUOTES[i][0], QUOTES[i][1]);
         else clip('“' + QUOTES[i][0] + '” — ' + QUOTES[i][1], 'clever', 11000, true);
       }
     }
@@ -751,6 +753,7 @@ function route() {
   if (h.startsWith('chat/')) { const c = DB.chats[h.slice(5)]; if (c) { CUR = c; h = 'chat'; } else h = 'home'; }
   if (!['welcome', 'home', 'chats', 'chat', 'map', 'gear'].includes(h)) h = 'home';
   const changed = VIEW !== h; VIEW = h;
+  document.body.classList.toggle('on-home', h === 'home');   // 12-02: one Scout on home (the big one)
   document.body.dataset.view = h; closeDrawer();
   // a tip belongs to the screen it was said on: clear it when the screen changes
   if (changed || (h === 'chat' && innerWidth < 1200)) { $('#clip-b').hidden = true; $('#clippy').classList.remove('talking'); clearTimeout(clip.h); }
@@ -774,20 +777,13 @@ window.addEventListener('hashchange', route);
 // ---- home ---------------------------------------------------------------------
 function paintHome() {
   const box = $('#homebox'); if (!box || VIEW !== 'home') return;
-  // 11-28 (Butch: projects were pushed down behind the "Tell Scout" box by older chats):
-  // projects first, then the 4 newest chats; the page keeps room below for the box
-  const recent = chatsSorted().slice(0, 4), projs = Object.values(DB.projects).sort((a, b) => b.created - a.created);
+  // 12-02 (Butch: "clean up home page a bit visually too, we do have that sidebar"): projects and
+  // chats live in the ☰ sidebar; home is Scout, the crew model and the box
   box.innerHTML = '';
-  const hp = el('h2', 'sec', box, 'Projects');
-  const np = el('button', 'btn alt small', hp, '+ New project'); np.id = 'home-newproj'; np.onclick = () => { go('chats'); setTimeout(() => startNewProject(), 50); };
-  const pl = el('div', 'list', box);
-  if (!projs.length) el('div', 'empty', pl, 'Projects keep related chats together, with notes Scout passes to the crew.');
-  for (const p of projs) projRow(pl, p);
-  const h = el('h2', 'sec', box, 'Recent chats');
-  const all = el('button', 'link', h, recent.length ? 'see all' : ''); all.onclick = () => go('chats');
-  const list = el('div', 'list', box);
-  if (!recent.length) el('div', 'empty', list, 'No chats yet. Type below and we’ll start one.');
-  for (const c of recent) chatItem(list, c, false);
+  if (chatsSorted().length || Object.keys(DB.projects).length) {
+    const hint = el('button', 'link homehint', box, 'Your chats and projects are in the ☰ menu');
+    hint.type = 'button'; hint.onclick = () => openDrawer();
+  }
 }
 function projRow(parent, p) {
 // 11-28 (Butch: "projects needs the same swipe... as the chats have and 3 dots"): the same
@@ -1911,9 +1907,9 @@ function paintStrip() {
   const hp = $('#home-h1');
   if (hp && Date.now() > heroQuoteUntil) {
     const setting = WK.started && !isOnline();
-    const h = setting ? 'While I set up your device, tell me what you want to do today.' : 'Hey friend! Let me gather some information about what you want to do today.';
-    const p = setting ? 'The first setup takes a few minutes; after that it’s quick. Quick questions I can answer right away, and we can build a prompt for the crew while your device finishes joining.'
-                      : 'Type it below. Quick things I’ll answer myself. For big jobs I’ll ask a couple of questions and build a prompt for the crew.';
+    const h = setting ? 'While I set up your device, tell me what you want to do today.' : 'Hey friend! What do you want to do today?';
+    const p = setting ? 'The first setup takes a few minutes; after that it’s quick. Quick questions I can answer right away.'
+                      : 'Type it below. Quick questions I answer myself; bigger ones go to the crew, friends’ devices working together. Flip on Deep for a full brief.';
     if (hp.textContent !== h) hp.textContent = h;
     if ($('#home-p').textContent !== p) $('#home-p').textContent = p;
   }
@@ -2307,7 +2303,6 @@ APP_PAGE = (r"""<!doctype html>
   <button class="why-btn" id="why-btn" onclick="toggleWhy()" aria-expanded="false" aria-controls="why-pop">why?</button></div></div>
   <div class="spacer"></div>
   <span class="pulse" id="pulse" aria-live="polite" role="button" tabindex="0" title="See the devices in the crew" onclick="go('gear')" onkeydown="if(event.key==='Enter')go('gear')"><i></i>…</span>
-  <button class="btn small" id="new-btn" onclick="go('chat/' + newChat().id)" aria-label="New chat">+ New</button>
   <nav class="tabs" aria-label="Sections">
     <button data-tab="home" onclick="go('home')" aria-selected="true">Home</button>
     <button data-tab="chats" onclick="go('chats')" aria-selected="false">Chats</button>
@@ -2346,8 +2341,8 @@ APP_PAGE = (r"""<!doctype html>
 <main class="view wrap" id="v-home" hidden>
   <a class="decen" href="/about"><b>DECENTRALIZED AI</b><span>run by friends’ devices, not data centers · how it works →</span></a>
   <section class="hero"><img class="fox" id="hero-fox" src="/static/fox/hero_1.webp" alt="Scout the fox tipping his hat">
-    <div class="say big"><h1 id="home-h1">Hey friend! Let me gather some information about what you want to do today.</h1>
-      <p id="home-p">Type it below. Quick things I’ll answer myself. For big jobs I’ll ask a couple of questions and build a prompt for the crew.</p></div></section>
+    <div class="say big"><h1 id="home-h1">Hey friend! What do you want to do today?</h1>
+      <p id="home-p">Type it below. Quick questions I answer myself; bigger ones go to the crew, friends’ devices working together. Flip on Deep for a full brief.</p></div></section>
   <div id="crewcard" class="crewcard" role="status" aria-live="polite" hidden></div>
   <button class="modelbtn" id="model-btn" type="button" onclick="openModels()" aria-haspopup="dialog">Crew model: <b>Qwen3 30B</b> <span>· see what unlocks next ▾</span></button>
   <div id="homebox"></div>
