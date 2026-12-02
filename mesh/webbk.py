@@ -2293,6 +2293,40 @@ export async function createEngine(shardUrl, opts = {}) {
                        end: manifest.end, hidden: H, sessions: kvSets.size }; },
     // n rows (input = n*H floats) from startPos; chunks of up to 8 rows, each
     // chunk one command encoder, one submit, one read-back.
+    // 12-02 (live: an RTX PC read prompts slower per layer than a Mac): one real word's pass vs the same
+    // number of empty jobs launched the same way. Close = the time is the cost of each job (fewer,
+    // bigger jobs help); far apart = the work itself (faster kernels help). Run once, idle, ~ms.
+    async profilePass() {
+      const PE = GPUComputePassEncoder.prototype, CE = GPUCommandEncoder.prototype;
+      const d0 = PE.dispatchWorkgroups, b0 = CE.beginComputePass;
+      let passes = 0, jobs = 0;
+      const X = new Float32Array(H); for (let i = 0; i < H; i++) X[i] = Math.sin(i) * 0.01;
+      useSession('chat');
+      await this.forward(X, 0);                                   // warm
+      PE.dispatchWorkgroups = function (...a) { jobs++; return d0.apply(this, a); };
+      CE.beginComputePass = function (...a) { passes++; return b0.apply(this, a); };
+      let t = performance.now();
+      try { await this.forward(X, 1); } finally { PE.dispatchWorkgroups = d0; CE.beginComputePass = b0; }
+      const realMs = performance.now() - t;
+      position = 0;
+      const mod = device.createShaderModule({ code: '@group(0) @binding(0) var<storage, read_write> z: array<f32>;\n@compute @workgroup_size(64) fn noop(@builtin(global_invocation_id) g: vec3<u32>) { if (g.x == 4000000000u) { z[0] = 1.0; } }' });
+      const pl = device.createComputePipeline({ layout: 'auto', compute: { module: mod, entryPoint: 'noop' } });
+      const zb = device.createBuffer({ size: 256, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      const rb = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const bg = device.createBindGroup({ layout: pl.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: zb } }] });
+      const per = Math.max(1, Math.round(jobs / Math.max(1, passes)));
+      const empty = async () => {
+        const enc = device.createCommandEncoder();
+        for (let p = 0; p < passes; p++) { const pass = enc.beginComputePass(); pass.setPipeline(pl); pass.setBindGroup(0, bg); for (let k = 0; k < per; k++) pass.dispatchWorkgroups(1); pass.end(); }
+        enc.copyBufferToBuffer(zb, 0, rb, 0, 256);
+        device.queue.submit([enc.finish()]);
+        await rb.mapAsync(GPUMapMode.READ); rb.unmap();
+      };
+      await empty();
+      t = performance.now(); await empty(); const emptyMs = performance.now() - t;
+      zb.destroy(); rb.destroy();
+      return { realMs: +realMs.toFixed(1), emptyMs: +emptyMs.toFixed(1), passes, jobs, layers: manifest.end - manifest.start };
+    },
     async forwardBatch(input, n, startPos) {
       // 12-02: prompt reading speed on this device, said every 200 words
       const tRead = performance.now();
@@ -4648,6 +4682,19 @@ export function workerMain({ shardUrl, wsUrl, token, onStatus, getLocalEngine, c
                                 start: header.start, end: header.end,
                                 device: engine.kind || 'webgpu', hidden: engine.manifest.hidden,
                                 layers: engine.manifest.layers, multi: true, from }, new Uint8Array(0)));
+          // 12-02: once, a few seconds after loading and only while nothing else runs: where a word's
+          // time goes on this chip (diagnostics)
+          if (engine.profilePass && !engine.profiled) {
+            engine.profiled = true;
+            const E2 = engine;
+            setTimeout(async () => {
+              if (performance.now() - lastWork < 3000 || busy > 0) return;
+              try {
+                const r = await (E2.exclusive ? E2.exclusive(() => E2.profilePass()) : E2.profilePass());
+                reportDiag(`gpu profile, layers ${E2.manifest.start}-${E2.manifest.end}: one word ${r.realMs} ms in ${r.passes} passes / ${r.jobs} jobs; the same jobs empty ${r.emptyMs} ms (${Math.round(100 * r.emptyMs / Math.max(0.1, r.realMs))}% of the word is the cost of launching jobs)`);
+              } catch (e) { reportDiag('gpu profile failed: ' + String(e && e.message || e).slice(0, 120)); }
+            }, 5000);
+          }
           if (header.pool === 'scout') { scoutEngine = engine; engine = crewKeep; return; }
           if (engine.startWarm && header.warm !== false) {
             // only within 10 s of real work: warm during answers, idle between them

@@ -711,24 +711,32 @@ export class Contributor {
       }
     });
     try {
+      // 12-02 (live: a plan's answer started 16 s after it was asked, and the log couldn't say why):
+      // how long the host took to say go, and how the link to the first device came to be ready
+      const tBegin = performance.now(); let linkHow = 'none', tLink0 = 0, tLink1 = 0;
       link.send(JSON.stringify({ op: 'begin', id: beginId, session, direct: typeof RTCPeerConnection !== 'undefined' }));
       const g = await go;
+      const goMs = performance.now() - tBegin;
       alive = setInterval(() => { try { link.send(JSON.stringify({ op: 'alive', session })); } catch (e) {} }, Math.min(30000, (this.pvIdleMs || 120000) / 4));
       let whyNot = g && g.nodirect ? String(g.nodirect).slice(0, 120) : '';
       if (g && g.chain) {
         chain = g.chain;
         // 11-29: one link to the first device for all of this page's questions (it keeps one per asker)
+        tLink0 = performance.now();
         try {
           const cur = this._pvFirst;
           if (cur && cur.dev === chain.first) {
+            linkHow = 'reused';
             firstLink = await cur.p;
             if (firstLink.readyState !== 'open') { this._pvFirst = null; throw new Error('closed'); }
           } else {
+            linkHow = 'opened';
             const p = openTo(chain.first); this._pvFirst = { dev: chain.first, p };
             p.catch(() => { if (this._pvFirst && this._pvFirst.p === p) this._pvFirst = null; });
             firstLink = await p;
           }
         } catch (e) {
+          linkHow += '+retried(' + String(e && e.message || e).slice(0, 40) + ')';
           // 12-02 (live: 4 Deep Brief parts started together, the first link attempt failed, one part
           // opened a new one and the other three went the host's way "still opening"): every part
           // waits for the one link being opened, once
@@ -741,6 +749,7 @@ export class Contributor {
             if (firstLink.readyState !== 'open') throw new Error('closed');
           } catch (e2) { firstLink = null; chain = null; whyNot = 'no link to the first device: ' + String(e2 && e2.message || e2).slice(0, 80); }
         }
+        tLink1 = performance.now();
       }
       const step = async (pos, X, n) => {
         if (!firstLink) return fwd(pos, X, n);
@@ -804,7 +813,7 @@ export class Contributor {
       const pick = st.picks ? { pick_gpu_ms: Math.round((now.g - prev.g) / dp), pick_scan_ms: Math.round((now.s - prev.s) / dp), pick_exact_ms: Math.round((now.e - prev.e) / dp),
         // 12-02: of the graphics chip's time, its work vs getting the scores back; which shader
         ...(now.n > prev.n ? { gpu_work_ms: +((now.w - prev.w) / dn).toFixed(1), gpu_read_ms: +((now.r - prev.r) / dn).toFixed(1), gpu_wide: !!st.gpuWide } : {}) } : {};
-      this.log({ event: 'private_timing', words: n, prompt_words: ids.length, secs: +((Date.now() - tm.t0) / 1000).toFixed(1), open_s: +(tm.open / 1000).toFixed(1), open_embed_s: +((tm.embedOpen || 0) / 1000).toFixed(1), ...(tm.pieces ? { prompt_pieces: tm.pieces.n, prompt_crew_s: tm.pieces.s, pieces_together: tm.pieces.together } : {}),
+      this.log({ event: 'private_timing', words: n, prompt_words: ids.length, secs: +((Date.now() - tm.t0) / 1000).toFixed(1), go_s: +(goMs / 1000).toFixed(1), link_s: +(((tLink1 || tLink0) - tLink0) / 1000).toFixed(1), link_how: linkHow, open_s: +(tm.open / 1000).toFixed(1), open_embed_s: +((tm.embedOpen || 0) / 1000).toFixed(1), ...(tm.pieces ? { prompt_pieces: tm.pieces.n, prompt_crew_s: tm.pieces.s, pieces_together: tm.pieces.together } : {}),
                  own_ms_word: Math.round(tm.edge / Math.max(1, n)), crew_ms_word: Math.round(tm.crew / Math.max(1, n)), direct: !!firstLink, ...(firstLink ? {} : { why_not_direct: whyNot || (g && !g.chain ? 'the host offered no chain' : '') }),
                  ...pick, rare_looked_up: st.rare || 0, rare_4bit: (st.approx || 0) + (st.approxIn || 0), phone: !!edges.phone });
       return text;

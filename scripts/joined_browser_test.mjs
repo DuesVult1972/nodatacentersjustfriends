@@ -92,6 +92,7 @@ window.batchCmp = async (url, H, n, R) => {
   return { rows: n, worstCos: +worstCos.toFixed(6), worstRel: +worstRel.toExponential(2), old_ms: +res.old.ms.toFixed(1), grouped_ms: +res.grouped.ms.toFixed(1),
            old_ms_word: +(res.old.ms / n).toFixed(2), grouped_ms_word: +(res.grouped.ms / n).toFixed(2) };
 };
+window.profile = async (url) => { const E = await createEngine(url, { maxCtx: 64, maxSessions: 2, onStatus: () => {} }); const r = await E.profilePass(); if (E.dispose) E.dispose(); return r; };
 window.ready = true;
 </script>`;
 const srv = http.createServer((req, res) => {
@@ -148,6 +149,13 @@ try {
       if (!ok) fails++;
       console.log(`${ok ? 'ok  ' : 'FAIL'} the crew's 30B, 1 real layer, ${n} prompt words at once: grouped experts give the same numbers: ${JSON.stringify(r)}`);
     }
+  }
+  if (process.env.BATCH) {
+    const big = JSON.parse(readFileSync(ROOT + 'mesh/static/hostfiles/model.json', 'utf8'));
+    const r = await ev(`profile('/shard?model=${BIG}&start=0&end=1')`);
+    const ok = r && !r.error && r.realMs > 0 && r.emptyMs >= 0 && r.jobs > r.passes;
+    if (!ok) fails++;
+    console.log(`${ok ? 'ok  ' : 'FAIL'} where a word's time goes on this chip (1 real 30B layer): ${JSON.stringify(r)}`);
   }
   if (process.env.MOE) {
     const big = JSON.parse(readFileSync(ROOT + 'mesh/static/hostfiles/model.json', 'utf8'));
