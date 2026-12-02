@@ -259,6 +259,17 @@ try {
       `a prompt in many pieces goes out all at once, same words (${one.t.prompt_pieces} pieces; ${one.t.open_s} s one at a time -> ${all.t.open_s} s, ${one.t.prompt_words} words in pieces of 3)`);
     if (process.env.ONLY_PIECES) { console.log(fails ? `${fails} FAILED` : 'ONLY PIECES: PASS'); killMeet(); process.exit(fails ? 1 : 0); }
   }
+  // 12-02 (live: the first link attempt failed as 4 parts started; three went the host's way "still
+  // opening"): the first attempt fails, every part waits for the next one and goes direct
+  if (DIRECT && !process.env.ONLY_PIECES) {
+    const P = people.private; P._dropPrivate(); P.failNextOpen = 1;
+    const qs = Object.entries(ref), ev0 = events.length;
+    const rs = await Promise.all([0, 1, 2].map((i) => ask('private', qs[i][0])));
+    const ts = events.slice(ev0).filter((e) => e.event === 'private_timing' && e.who === 'private');
+    const directN = ts.filter((t) => t.direct).length;
+    check(rs.every((r, i) => r.text === qs[i][1]) && ts.length === 3 && directN >= 2,
+      `the first link attempt fails as 3 questions start together: the others wait for the next one and go direct (${directN} of ${ts.length} direct${ts.find((t) => !t.direct) ? ', why not: ' + ts.find((t) => !t.direct).why_not_direct : ''})`);
+  }
   // 11-29 (live: Deep Brief's 4 parts at once never finished on the private path): 4 private
   // questions at once, from one asker, all finish with the right words
   {

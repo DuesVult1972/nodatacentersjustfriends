@@ -657,6 +657,7 @@ export class Contributor {
       rtc({ to: m.from, kind: 'answer', sid: m.sid, sdp: pc.localDescription.sdp });
     };
     const openTo = async (dev) => {          // this page calls the first device
+      if (this.failNextOpen > 0) { this.failNextOpen--; await new Promise((r) => setTimeout(r, 300)); throw new Error('test: the first device did not answer'); }
       const pc = new RTCPeerConnection({ iceServers: this.ice || [] });
       (this._pvFirstPcs = this._pvFirstPcs || []).push(pc);   // shared by this page's questions
       const dc = pc.createDataChannel('relay', { ordered: true });
@@ -716,8 +717,17 @@ export class Contributor {
             firstLink = await p;
           }
         } catch (e) {
-          if (!this._pvFirst) { try { const p = openTo(chain.first); this._pvFirst = { dev: chain.first, p }; firstLink = await p; } catch (e2) { this._pvFirst = null; firstLink = null; chain = null; whyNot = 'no link to the first device: ' + String(e2 && e2.message || e2).slice(0, 80); } }
-          else { firstLink = null; chain = null; whyNot = 'the link to the first device was still opening'; }
+          // 12-02 (live: 4 Deep Brief parts started together, the first link attempt failed, one part
+          // opened a new one and the other three went the host's way "still opening"): every part
+          // waits for the one link being opened, once
+          try {
+            if (!this._pvFirst || this._pvFirst.dev !== chain.first) {
+              const p = openTo(chain.first); this._pvFirst = { dev: chain.first, p };
+              p.catch(() => { if (this._pvFirst && this._pvFirst.p === p) this._pvFirst = null; });
+            }
+            firstLink = await this._pvFirst.p;
+            if (firstLink.readyState !== 'open') throw new Error('closed');
+          } catch (e2) { firstLink = null; chain = null; whyNot = 'no link to the first device: ' + String(e2 && e2.message || e2).slice(0, 80); }
         }
       }
       const step = async (pos, X, n) => {
