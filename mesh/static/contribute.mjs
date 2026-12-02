@@ -749,9 +749,14 @@ export class Contributor {
         next = await timed('edge', () => edges.next(out));
       }
       const st = edges.stats || {};
+      // 12-02: this answer's share of the word-pick split (graphics chip / scan / exact check), ms a word
+      const sp0 = this._pickSplit || (this._pickSplit = new WeakMap()), prev = sp0.get(edges) || { g: 0, s: 0, e: 0, p: 0 };
+      const now = { g: st.gpuMs || 0, s: st.scanMs || 0, e: st.exactMs || 0, p: st.picks || 0 }; sp0.set(edges, now);
+      const dp = Math.max(1, now.p - prev.p);
+      const pick = st.picks ? { pick_gpu_ms: Math.round((now.g - prev.g) / dp), pick_scan_ms: Math.round((now.s - prev.s) / dp), pick_exact_ms: Math.round((now.e - prev.e) / dp) } : {};
       this.log({ event: 'private_timing', words: n, prompt_words: ids.length, secs: +((Date.now() - tm.t0) / 1000).toFixed(1), open_s: +(tm.open / 1000).toFixed(1),
                  own_ms_word: Math.round(tm.edge / Math.max(1, n)), crew_ms_word: Math.round(tm.crew / Math.max(1, n)), direct: !!firstLink, ...(firstLink ? {} : { why_not_direct: whyNot || (g && !g.chain ? 'the host offered no chain' : '') }),
-                 rare_looked_up: st.rare || 0, rare_4bit: (st.approx || 0) + (st.approxIn || 0), phone: !!edges.phone });
+                 ...pick, rare_looked_up: st.rare || 0, rare_4bit: (st.approx || 0) + (st.approxIn || 0), phone: !!edges.phone });
       return text;
     } finally {
       clearInterval(alive);

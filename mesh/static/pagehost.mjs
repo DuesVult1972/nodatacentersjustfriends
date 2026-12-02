@@ -554,7 +554,10 @@ export function makePhoneEdges({ head, embedKeep = null, embed4 = null, norm, ep
       // 4-bit pass: the likely words (on the graphics chip when there is one)
       const K = PHONE.finalists, topV = new Float64Array(K).fill(-Infinity), topI = new Int32Array(K);
       let floor = -Infinity, fi = 0;
+      // 12-02 (Butch: where the iPad's ~126 ms a word goes): graphics chip vs the scan vs the exact check
+      const tA = performance.now();
       const all = scorer ? await scorer(n) : null;
+      const tB = performance.now();
       for (let v = 0; v < vocab; v++) {
         let s = 0;
         if (all) s = all[v];
@@ -575,6 +578,7 @@ export function makePhoneEdges({ head, embedKeep = null, embed4 = null, norm, ep
       // exact pass: common finalists first (rows on hand); a rare finalist is fetched only if
       // its 4-bit score is close enough to the best exact one to beat it (the gap allowed is
       // 3x the biggest 4-bit error seen so far on this device, at least ERR_FLOOR)
+      const tC = performance.now();
       const approx = new Map(); for (let k = 0; k < K; k++) approx.set(topI[k], topV[k]);
       const exact = new Map();
       const score = (w) => { let sum = 0; for (let i = 0; i < H; i++) sum += n[i] * w[i]; return sum; };
@@ -604,6 +608,9 @@ export function makePhoneEdges({ head, embedKeep = null, embed4 = null, norm, ep
         }
       }
       this.stats.words += 1;
+      const tD = performance.now(), sp = this.stats;
+      sp.gpuMs = (sp.gpuMs || 0) + (all ? tB - tA : 0); sp.scanMs = (sp.scanMs || 0) + (tC - tB);
+      sp.exactMs = (sp.exactMs || 0) + (tD - tC); sp.picks = (sp.picks || 0) + 1;
       // the winner, in id order (lowest id wins a tie, like makeEdges)
       let best = -Infinity, arg = -1;
       for (const id of [...exact.keys()].sort((a, b) => a - b)) if (exact.get(id) > best) { best = exact.get(id); arg = id; }
