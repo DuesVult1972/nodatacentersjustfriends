@@ -298,6 +298,15 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .msg.user { align-self: flex-end; max-width: 86%; background: var(--sky); border: var(--bw) solid var(--ink);
   border-radius: 18px 18px 4px 18px; padding: 10px 14px; white-space: pre-wrap; font-weight: 500; }
 [data-theme="mono"] .msg.user { background: #f2f2f2; }
+/* 12-02 (Butch): edit a message after the answer finishes or is stopped */
+.msg.user .edit-msg { display: block; margin: 4px 0 -4px auto; background: none; border: 0; padding: 4px 0 4px 10px;
+  font: inherit; font-size: 12px; font-weight: 700; color: var(--ink); opacity: .55; cursor: pointer; white-space: nowrap; }
+.msg.user .edit-msg:hover { opacity: 1; text-decoration: underline; }
+.msg.user.editing { width: 86%; white-space: normal; }
+.msg.user textarea { width: 100%; box-sizing: border-box; min-height: 64px; resize: vertical; font: inherit; font-weight: 500;
+  border: var(--bw) solid var(--ink); border-radius: 10px; padding: 8px 10px; background: #fff; color: #202020; }
+.msg.user .edit-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+.msg.user .edit-note { font-size: 12px; opacity: .65; margin-top: 6px; }
 .msg.bot { display: flex; gap: 14px; align-items: flex-start; max-width: 100%; }
 /* answers use more of the screen (Butch 11-24): the chat runs wider on desktop, phones get a small
    fox and thin margins so the text takes nearly the full width */
@@ -1031,7 +1040,36 @@ function botShell(m, pose) {
 function setPose(p, pose) { if (p.pose !== pose) { p.pose = pose; p.img.src = fox(pose); p.img.alt = 'Scout the fox, ' + pose; } }
 const show = (e, on) => { e.style.display = on ? '' : 'none'; };
 const BUILD = {
-  user(m) { const p = { el: el('div', 'msg user') }; p.up = () => { if (p.el.textContent !== m.content) p.el.textContent = m.content; }; return p; },
+  // 12-02 (Butch: "prompts be able to be edited, either after scout or crew responds.. or if you
+  // stop either mid reply"): Edit shows once nothing after this message is still answering
+  user(m) {
+    const p = { el: el('div', 'msg user') };
+    let shown = null, editing = false;
+    p.up = () => {
+      if (editing) return;
+      const can = canEdit(CUR, m), key = m.content + '|' + can;
+      if (shown === key) return; shown = key;
+      p.el.classList.remove('editing'); p.el.innerHTML = '';
+      el('span', 'txt', p.el, m.content);
+      if (!can) return;
+      const b = el('button', 'edit-msg', p.el, 'Edit'); b.type = 'button'; b.setAttribute('aria-label', 'Edit this message');
+      b.onclick = () => {
+        editing = true; p.el.classList.add('editing'); p.el.innerHTML = '';
+        const ta = el('textarea', '', p.el); ta.value = m.content; ta.setAttribute('aria-label', 'Edit your message');
+        const later = CUR.msgs.indexOf(m) < CUR.msgs.length - 1;
+        if (later) el('div', 'edit-note', p.el, 'Sending replaces this message and everything after it.');
+        const row = el('div', 'edit-row', p.el);
+        const cx = el('button', 'btn alt small', row, 'Cancel'); cx.type = 'button';
+        const ok = el('button', 'btn small', row, 'Send'); ok.type = 'button';
+        const done = () => { editing = false; shown = null; p.up(); };
+        cx.onclick = done;
+        ok.onclick = () => { const t = ta.value.trim(); if (!t) return ta.focus(); editing = false; editResend(CUR, m, t); };
+        ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); ok.click(); } else if (e.key === 'Escape') done(); });
+        ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+      };
+    };
+    return p;
+  },
   fox(m) {   // Scout talking: a word bubble, maybe a question with choices
     const p = botShell(m, m.pose || 'front');
     p.say = el('div', 'say', p.col);
@@ -1188,6 +1226,26 @@ function liveAnswer(c) {
   if (!c) return null;
   return [...c.msgs].reverse().find((m) => (m.kind === 'scout' || m.kind === 'crew') &&
     (m.status === 'queued' || m.status === 'processing' || m.status === 'waiting')) || null;
+}
+// 12-02: a message can be edited when no answer after it is still running (finished or stopped)
+function canEdit(c, m) {
+  if (!c) return false;
+  const i = c.msgs.indexOf(m); if (i < 0) return false;
+  return !c.msgs.slice(i + 1).some((x) => ((x.kind === 'scout' || x.kind === 'crew') &&
+    (x.status === 'queued' || x.status === 'processing' || x.status === 'waiting')) || (x.kind === 'fox' && x.pending));
+}
+// the edited message and everything after it go; the new words are asked again the same way
+function editResend(c, m, text) {
+  const i = c.msgs.indexOf(m); if (i < 0) return;
+  const next = c.msgs[i + 1];
+  let changeOf = null;                          // it was a change to a finished Deep Brief: stay a change
+  if (next && next.kind === 'crew' && next.revOf) { const src = c.msgs.find((x) => x.job === next.revOf); if (src && c.msgs.indexOf(src) < i) changeOf = src.key; }
+  for (const x of c.msgs.slice(i)) if (x.stop) { try { x.stop(); } catch (e) {} }
+  c.msgs.splice(i);
+  c.change = changeOf;
+  if (i === 0) c.title = 'New chat';
+  touch(c); upd(c); render(true);
+  send(text);
 }
 function paintStop() { const b = $('#stop-btn'); if (b) b.hidden = !(VIEW === 'chat' && liveAnswer(CUR)); }
 window.stopAnswer = () => {
