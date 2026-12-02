@@ -759,7 +759,9 @@ export class PageFleet {
     await this.ready();
     if (!sess.co) { sess.co = this.coordinator; sess.crew = this._crewNow(); }
     const co = sess.co;
-    if (co !== this.coordinator) throw Object.assign(new Error('the crew changed: starting over'), { restart: true });
+    // 12-02: links turned back on mid-answer leave the same layers on the same devices, so an answer
+    // already going the host's way finishes there (co.sameAs) instead of starting over
+    if (co !== this.coordinator && co.sameAs !== this.coordinator) throw Object.assign(new Error('the crew changed: starting over'), { restart: true });
     try {
       const out = await co.run(sess.id, pos, X, n);
       this._credit(sess.crew, 1);                   // one word comes out of every step
@@ -791,7 +793,9 @@ export class PageFleet {
     clearTimeout(this.chainRetry);
     const retry = () => {
       if (!this.chain || this.closed) return;
-      if (this.inFlight > 0) { this.chainRetry = setTimeout(retry, 15000); return; }
+      // 12-02 (live: a Deep Brief keeps answers running the whole time, so links switched off as
+      // it started stayed off to the end): with answers running, the links are checked beside them
+      if (this.inFlight > 0) { this._relinkLive().then((r) => { if (r === 'later' && !this.closed) this.chainRetry = setTimeout(retry, 15000); }); return; }
       this.log({ event: 'chain_retry' });
       // the same plan again (same layers on the same devices: nothing reloads), only the links
       // are rebuilt; a crew that changed meanwhile plans afresh
@@ -801,6 +805,32 @@ export class PageFleet {
       } else this._schedule();
     };
     this.chainRetry = setTimeout(retry, this.chainOffMs + 500);
+  }
+
+  // 12-02: device-to-device links back on while answers run: the same stages as a chain, checked on
+  // the known question first; new answers take it, answers already running finish the host's way
+  async _relinkLive() {
+    // 'later': the crew is mid-change (no working setup to check beside); the retry comes back
+    const co0 = this.coordinator;
+    if (!this.chain || Date.now() >= this.chainOffUntil && co0 && co0.stages.some((st) => st instanceof ChainStage)) return 'done';
+    if (!co0 || co0.stages.some((st) => st instanceof ChainStage)) return 'later';
+    const remote = co0.stages.filter((st) => st instanceof RemoteStage);
+    if (!remote.length) return 'done';
+    this.log({ event: 'chain_retry', live: true, running: this.inFlight });
+    const co = new PageCoordinator(this.edges, [new ChainStage(remote), ...co0.stages.filter((st) => !(st instanceof RemoteStage))]);
+    let said = '', ok = !this.health;
+    if (this.health) {
+      try { const r = await co.generateIds(this.health.ids, 6, {}); said = this.health.text(r.ids || []); ok = this.health.check(said); }
+      catch (e) { said = 'error: ' + String(e && e.message || e).slice(0, 80); }
+    }
+    if (this.closed) return 'done';
+    if (this.coordinator !== co0) return 'later';                 // the crew changed meanwhile: check again on the new one
+    if (!ok) { this._chainOff('live relink: ' + said.slice(0, 70)); return 'done'; }
+    co0.sameAs = co;
+    this.coordinator = co;
+    this.chainOffUntil = 0; this.chainOkAt = Date.now();
+    this.log({ event: 'chain_on', devices: remote.map((st) => st.name), live: true });
+    return 'done';
   }
 
   // the chain an asker can talk to directly: only when every layer between the edges is on

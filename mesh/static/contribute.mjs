@@ -750,10 +750,12 @@ export class Contributor {
       }
       const st = edges.stats || {};
       // 12-02: this answer's share of the word-pick split (graphics chip / scan / exact check), ms a word
-      const sp0 = this._pickSplit || (this._pickSplit = new WeakMap()), prev = sp0.get(edges) || { g: 0, s: 0, e: 0, p: 0 };
-      const now = { g: st.gpuMs || 0, s: st.scanMs || 0, e: st.exactMs || 0, p: st.picks || 0 }; sp0.set(edges, now);
-      const dp = Math.max(1, now.p - prev.p);
-      const pick = st.picks ? { pick_gpu_ms: Math.round((now.g - prev.g) / dp), pick_scan_ms: Math.round((now.s - prev.s) / dp), pick_exact_ms: Math.round((now.e - prev.e) / dp) } : {};
+      const sp0 = this._pickSplit || (this._pickSplit = new WeakMap()), prev = sp0.get(edges) || { g: 0, s: 0, e: 0, p: 0, w: 0, r: 0, n: 0 };
+      const now = { g: st.gpuMs || 0, s: st.scanMs || 0, e: st.exactMs || 0, p: st.picks || 0, w: st.gpuWorkMs || 0, r: st.gpuReadMs || 0, n: st.gpuPasses || 0 }; sp0.set(edges, now);
+      const dp = Math.max(1, now.p - prev.p), dn = Math.max(1, now.n - prev.n);
+      const pick = st.picks ? { pick_gpu_ms: Math.round((now.g - prev.g) / dp), pick_scan_ms: Math.round((now.s - prev.s) / dp), pick_exact_ms: Math.round((now.e - prev.e) / dp),
+        // 12-02: of the graphics chip's time, its work vs getting the scores back; which shader
+        ...(now.n > prev.n ? { gpu_work_ms: +((now.w - prev.w) / dn).toFixed(1), gpu_read_ms: +((now.r - prev.r) / dn).toFixed(1), gpu_wide: !!st.gpuWide } : {}) } : {};
       this.log({ event: 'private_timing', words: n, prompt_words: ids.length, secs: +((Date.now() - tm.t0) / 1000).toFixed(1), open_s: +(tm.open / 1000).toFixed(1),
                  own_ms_word: Math.round(tm.edge / Math.max(1, n)), crew_ms_word: Math.round(tm.crew / Math.max(1, n)), direct: !!firstLink, ...(firstLink ? {} : { why_not_direct: whyNot || (g && !g.chain ? 'the host offered no chain' : '') }),
                  ...pick, rare_looked_up: st.rare || 0, rare_4bit: (st.approx || 0) + (st.approxIn || 0), phone: !!edges.phone });

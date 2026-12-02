@@ -360,7 +360,49 @@ fn matvec_q4(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
   for (var k = 32u; k > 0u; k >>= 1u) { if (lid.x < k) { part[lid.x] += part[lid.x + k]; } workgroupBarrier(); }
   if (lid.x == 0u) { out[r] = part[0]; }
 }`;
-export async function makeQ4Scorer(device, { q, scale, vocab, H }) {
+// 12-02 (measured live, iPad: the pass above took ~123 ms a word, nearly all of the phone's own
+// step): one 64-thread group per word meant 152k groups, each doing a few reads and then six
+// group-wide syncs, so the syncs cost more than reading the weights. Here a 256-thread group
+// scores 8 words (32 threads each, 4 codes words a read), so 8x fewer groups and syncs, and reads
+// are wide. Standard WebGPU only (no optional features), any hidden size that's a multiple of 32,
+// same numbers as the JS pass up to float rounding (the exact pass that follows decides the word).
+export const Q4_ROWS = 8, Q4_LANES = 32;
+export const Q4_TIMING = { work: 0, read: 0, n: 0, wide: null };
+const WGSL_Q4_WIDE = /* wgsl */`
+struct Dims { rows: u32, words: u32, groups: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> Q: array<vec4<u32>>;  // 32 four-bit codes per vec4, code+8
+@group(0) @binding(1) var<storage, read> S: array<f32>;        // one scale per 64 codes
+@group(0) @binding(2) var<storage, read> x: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> out: array<f32>;
+@group(0) @binding(4) var<uniform> d: Dims;
+var<workgroup> part: array<f32, 256>;
+fn dot8(w: u32, xa: vec4<f32>, xb: vec4<f32>) -> f32 {
+  let lo = vec4<f32>(f32(w & 15u), f32((w >> 4u) & 15u), f32((w >> 8u) & 15u), f32((w >> 12u) & 15u)) - vec4<f32>(8.0);
+  let hi = vec4<f32>(f32((w >> 16u) & 15u), f32((w >> 20u) & 15u), f32((w >> 24u) & 15u), f32(w >> 28u)) - vec4<f32>(8.0);
+  return dot(lo, xa) + dot(hi, xb);
+}
+@compute @workgroup_size(256)
+fn matvec_q4(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+  let lane = li & 31u;
+  let slot = li >> 5u;
+  let r = (wid.x + wid.y * 65535u) * 8u + slot;
+  var s = 0.0;
+  if (r < d.rows) {
+    let quads = d.words / 4u;                     // vec4<u32> reads per row (32 codes each)
+    for (var j = lane; j < quads; j += 32u) {
+      let w = Q[r * quads + j];
+      let e = j * 8u;                             // the row's x, in vec4s: 32 values = 8 vec4s
+      let t = dot8(w.x, x[e], x[e + 1u]) + dot8(w.y, x[e + 2u], x[e + 3u])
+            + dot8(w.z, x[e + 4u], x[e + 5u]) + dot8(w.w, x[e + 6u], x[e + 7u]);
+      s += t * S[r * d.groups + (j * 32u) / 64u];   // 32 codes sit inside one 64-code scale group
+    }
+  }
+  part[li] = s;
+  workgroupBarrier();
+  for (var k = 16u; k > 0u; k >>= 1u) { if (lane < k) { part[li] += part[li + k]; } workgroupBarrier(); }
+  if (lane == 0u && r < d.rows) { out[r] = part[li]; }
+}`;
+export async function makeQ4Scorer(device, { q, scale, vocab, H }, { wide = H % 32 === 0 && PHONE.group % 32 === 0 } = {}) {
   const words = H / 8, groups = H / PHONE.group;
   device.pushErrorScope('out-of-memory');
   const qb = device.createBuffer({ size: q.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -374,7 +416,13 @@ export async function makeQ4Scorer(device, { q, scale, vocab, H }) {
   device.queue.writeBuffer(ub, 0, new Uint32Array([vocab, words, groups, 0]));
   await device.queue.onSubmittedWorkDone();
   if (await device.popErrorScope()) throw new Error('no room on the graphics chip for the 4-bit output layer');
-  const pl = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code: WGSL_Q4 }), entryPoint: 'matvec_q4' } });
+  Q4_TIMING.wide = !!wide;
+  const mod = device.createShaderModule({ code: wide ? WGSL_Q4_WIDE : WGSL_Q4 });
+  if (mod.getCompilationInfo) { const info = await mod.getCompilationInfo(); const bad = info.messages.filter((m) => m.type === 'error');
+    if (bad.length) throw new Error('graphics-chip pass did not compile: ' + bad.map((m) => m.lineNum + ': ' + m.message).join('; ').slice(0, 300)); }
+  device.pushErrorScope('validation');
+  const pl = device.createComputePipeline({ layout: 'auto', compute: { module: mod, entryPoint: 'matvec_q4' } });
+  const plErr = await device.popErrorScope(); if (plErr) throw new Error('graphics-chip pass not accepted: ' + plErr.message.slice(0, 300));
   const bg = device.createBindGroup({ layout: pl.getBindGroupLayout(0), entries: [
     { binding: 0, resource: { buffer: qb } }, { binding: 1, resource: { buffer: sb } }, { binding: 2, resource: { buffer: xb } },
     { binding: 3, resource: { buffer: ob } }, { binding: 4, resource: { buffer: ub } }] });
@@ -382,12 +430,18 @@ export async function makeQ4Scorer(device, { q, scale, vocab, H }) {
   const run = async (n) => {
     device.queue.writeBuffer(xb, 0, n);
     const enc = device.createCommandEncoder(), p = enc.beginComputePass();
-    p.setPipeline(pl); p.setBindGroup(0, bg); p.dispatchWorkgroups(Math.min(vocab, 65535), Math.ceil(vocab / 65535)); p.end();
+    const groupsN = wide ? Math.ceil(vocab / Q4_ROWS) : vocab;
+    p.setPipeline(pl); p.setBindGroup(0, bg); p.dispatchWorkgroups(Math.min(groupsN, 65535), Math.ceil(groupsN / 65535)); p.end();
     enc.copyBufferToBuffer(ob, 0, rb, 0, vocab * 4);
+    const t0 = performance.now();
     device.queue.submit([enc.finish()]);
+    // 12-02: the chip's work vs getting the scores back (a Mac takes ~4 ms in all; the iPad ~123)
+    await device.queue.onSubmittedWorkDone();
+    const t1 = performance.now();
     await rb.mapAsync(GPUMapMode.READ);
     const out = new Float32Array(rb.getMappedRange().slice(0));
     rb.unmap();
+    Q4_TIMING.work += t1 - t0; Q4_TIMING.read += performance.now() - t1; Q4_TIMING.n += 1;
     return out;
   };
   return (n) => { const r = turn.then(() => run(n)); turn = r.catch(() => {}); return r; };
@@ -611,6 +665,7 @@ export function makePhoneEdges({ head, embedKeep = null, embed4 = null, norm, ep
       const tD = performance.now(), sp = this.stats;
       sp.gpuMs = (sp.gpuMs || 0) + (all ? tB - tA : 0); sp.scanMs = (sp.scanMs || 0) + (tC - tB);
       sp.exactMs = (sp.exactMs || 0) + (tD - tC); sp.picks = (sp.picks || 0) + 1;
+      sp.gpuWorkMs = Q4_TIMING.work; sp.gpuReadMs = Q4_TIMING.read; sp.gpuPasses = Q4_TIMING.n; sp.gpuWide = Q4_TIMING.wide;
       // the winner, in id order (lowest id wins a tie, like makeEdges)
       let best = -Infinity, arg = -1;
       for (const id of [...exact.keys()].sort((a, b) => a - b)) if (exact.get(id) > best) { best = exact.get(id); arg = id; }

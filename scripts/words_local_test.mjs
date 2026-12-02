@@ -182,6 +182,35 @@ try {
     const t4 = events.filter((e) => e.event === 'private_timing' && e.who === 'private').pop() || {};
     check(events.slice(ev0).some((e) => e.event === 'chain_retry') && r4.text === want2 && t4.direct === true,
       `device-to-device links that were turned off come back by themselves (retried ${events.slice(ev0).some((e) => e.event === 'chain_retry')}, next answer direct ${t4.direct})`);
+    // 12-02 (live: a Deep Brief keeps answers running the whole time, so links switched off as it
+    // started stayed off to the end): links come back while an answer runs; that answer finishes
+    // word for word the host's way, and the next one is direct
+    {
+      fl.chainRetryMs = 600000; fl.chainOffMs = 0; fl.chainOkAt = 0;    // off for 10 minutes: only the live retry turns it back on
+      fl._chainOff('test: two devices could not link');
+      const ev1 = events.length;
+      fl.coordinator = null; fl._schedule();
+      // the crew re-formed the host's way: a check without the chain, then ready
+      const starReady = () => { const l = events.slice(ev1); const h = l.findIndex((e) => e.event === 'health_ok' && e.chain === false); return h >= 0 && l.slice(h).some((e) => e.event === 'chat_ready'); };
+      for (let i = 0; i < 240 && !starReady(); i++) await sleep(250);
+      const [pa, wantA] = Object.entries(ref)[0];
+      const A = ask('private', pa);
+      for (let i = 0; i < 200 && fl.inFlight === 0; i++) await sleep(25);
+      const ev2 = events.length;
+      fl.chainOffMs = 0; fl.chainRetryMs = 500;
+      fl._chainOff('test: two devices could not link');
+      let liveOn = false;
+      let runningWhenOn = false;
+      for (let i = 0; i < 200 && !(liveOn = events.slice(ev2).some((e) => e.event === 'chain_on' && e.live)); i++) { runningWhenOn = fl.inFlight > 0; await sleep(100); }
+      if (process.env.DEBUG_RELINK) for (const e of events.slice(ev1)) if (/chain|chat_ready|health|plan/.test(e.event)) console.log('      ev', e.who, JSON.stringify(e).slice(0, 200));
+      if (process.env.DEBUG_RELINK) console.log('      inFlight', fl.inFlight, 'co chain', !!(fl.coordinator && fl.coordinator.stages.some((st) => st.constructor.name === 'ChainStage')), 'fl.chain', fl.chain);
+      const B = await ask('private', p2);
+      const tB = events.filter((e) => e.event === 'private_timing' && e.who === 'private').pop() || {};
+      const rA = await A;
+      check(liveOn && runningWhenOn && rA.text === wantA && B.text === want2 && tB.direct === true,
+        `links come back while an answer runs: it finishes whole, the next answer is direct (back on mid-answer ${liveOn && runningWhenOn}, first right ${rA.text === wantA}, next direct ${tB.direct})`);
+      fl.chainRetryMs = 3000;
+    }
     hostSteps = before;
   }
   // 12-01 (phones keep their words by default now): a phone whose kit can't load still gets its
