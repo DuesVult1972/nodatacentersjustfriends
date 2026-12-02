@@ -1586,7 +1586,9 @@ async function answerHere(c, m, history) {
   } catch (e) { m.status = 'failed'; m.error = 'Scout on this device had a problem: ' + e.message; }
   delete m.stop; touch(c); upd(c);
 }
-let DEEP = store.get('ndc_deep', true);
+// 12-02 (Butch: a normal answer on the iPad "was actually pretty quick"): normal is the default;
+// Deep Brief is one tap on the switch, and a device that turned it on keeps it on
+let DEEP = store.get('ndc_deep', false);
 let EFFORT = store.get('ndc_effort', 'short') === 'full' ? 'full' : 'short';
 // 12-01 (Butch: Effort is a sub-setting of the Deep switch, in the chat): the ▾ menu beside it
 function paintEffort() { for (const b of document.querySelectorAll('[data-effort]')) b.setAttribute('aria-pressed', b.dataset.effort === EFFORT ? 'true' : 'false'); }
