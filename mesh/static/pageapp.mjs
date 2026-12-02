@@ -74,7 +74,12 @@ export async function startApp({ code = '', page: pageIn = null, makeContributor
     const kit = await savedPhoneKit(model.model_id, { onProgress: (g, t) => { fetched = true; say(`getting ready to keep your words on this device: ${Math.round(100 * g / t)}% (once)`); } });
     // 11-29: the 4-bit pass on the graphics chip when there is one (~15 ms a word vs ~230 ms in JS)
     let scorer = null;
-    try { const dev = await gpuDevice(); if (dev) scorer = await makeQ4Scorer(dev, kit.head); } catch (e) { scorer = null; }
+    // 12-01 (Butch: the iPad's home screen froze; its log showed this WebGPU pass, not WebGL):
+    // phones and tablets pick words on the processor until a real older iPhone/iPad is measured
+    // with no stalls; ndc_gl=force turns the graphics passes back on for that test
+    if (!mobile || ls.get('ndc_gl') === 'force') {
+      try { const dev = await gpuDevice(); if (dev) scorer = await makeQ4Scorer(dev, kit.head); } catch (e) { scorer = null; }
+    }
     // 12-01: no WebGPU (Safari before iOS 26): the same pass in WebGL2 (measured live: the iPad spent
     // 130-240 ms a word on this step on its processor)
     // a page the browser closed while this was setting up (memory) skips it from then on, like the kit
