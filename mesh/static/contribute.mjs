@@ -114,8 +114,15 @@ export async function browserMeasure() {
 // fills the crew).
 export class FairQueue {
   // 11-27: per person 5 = a Deep Brief's wave of 4 parts + 1 waiting (the crew runs 4 at once anyway)
-  constructor(slots = 4, perAsker = 5) { this.slots = slots; this.perAsker = perAsker; this.running = 0; this.waiting = []; this.mine = new Map(); }
+  // 12-02 (Butch, alpha: one person's Deep Brief held every slot while others waited): a free slot goes
+  // to whoever has the fewest answers running (then contributors, then who asked first), so a newcomer
+  // gets the next slot that frees instead of waiting out a whole wave. Alone, a brief still uses all 4.
+  constructor(slots = 4, perAsker = 5) { this.slots = slots; this.perAsker = perAsker; this.running = 0; this.waiting = []; this.mine = new Map(); this.runningBy = new Map(); }
   get queued() { return this.waiting.length; }
+  _order() {
+    const r = (w) => this.runningBy.get(w.asker) || 0;
+    this.waiting.sort((a, b) => r(a) - r(b) || b.priority - a.priority || a.seq - b.seq);
+  }
   async run(asker, priority, fn, onWait) {
     const n = this.mine.get(asker) || 0;
     if (n >= this.perAsker) throw new Error('your earlier question is still being answered; one at a time, please');
@@ -124,18 +131,24 @@ export class FairQueue {
       if (this.running < this.slots && !this.waiting.length) this.running++;
       else {
         await new Promise((ok) => {
-          this.waiting.push({ priority, ok, at: Date.now(), seq: (this.seq = (this.seq || 0) + 1) });
-          this.waiting.sort((a, b) => b.priority - a.priority || a.seq - b.seq);
+          this.waiting.push({ asker, priority, ok, at: Date.now(), seq: (this.seq = (this.seq || 0) + 1) });
+          this._order();
           if (onWait) onWait(this.waiting.findIndex((w) => w.ok === ok) + 1);
         });
       }
-      try { return await fn(); } finally { this.running--; this._next(); }
+      this.runningBy.set(asker, (this.runningBy.get(asker) || 0) + 1);
+      try { return await fn(); }
+      finally {
+        const k = (this.runningBy.get(asker) || 1) - 1;
+        if (k) this.runningBy.set(asker, k); else this.runningBy.delete(asker);
+        this.running--; this._next();
+      }
     } finally {
       const m = (this.mine.get(asker) || 1) - 1;
       if (m) this.mine.set(asker, m); else this.mine.delete(asker);
     }
   }
-  _next() { while (this.running < this.slots && this.waiting.length) { this.running++; this.waiting.shift().ok(); } }
+  _next() { this._order(); while (this.running < this.slots && this.waiting.length) { this.running++; this.waiting.shift().ok(); } }
 }
 
 export class Contributor {
