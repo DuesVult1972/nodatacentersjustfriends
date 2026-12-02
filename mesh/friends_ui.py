@@ -650,7 +650,7 @@ function clip(text, pose = 'front', ms = 7000, force) {
 // 12-02 (Butch: "besides quotes have scout give some tips... we do have a lot going in here"): what
 // the app does today, in order (each idle turn shows the next one, alternating with a quote)
 // 12-02 (Butch: a working donate button): the page's Ko-fi link; empty = no button anywhere
-const DONATE_URL = '';
+const DONATE_URL = 'https://ko-fi.com/nodatacentersjustfriends';
 const TIPS = [
   'Quick questions I answer myself. Bigger ones go to the crew: friends’ devices pooled together, no data center anywhere.',
   'Flip on Deep, next to Send, for big questions. The crew splits them into parts it answers at once, then writes one brief.',
