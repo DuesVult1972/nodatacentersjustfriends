@@ -56,9 +56,16 @@ html[data-theme="frontier"][data-bg="sky"] body, html[data-theme="frontier"][dat
 #models-back[hidden], #models-pop[hidden] { display: none; }
 /* 12-01 (Butch: "deep brief should be default but a toggle for normal prompt interaction, with a popup
    that it's slower and why"): the switch beside Send, and its popup */
-.mode-btn { flex: none; align-self: center; font: 800 12px/1.1 var(--sans); border: 2px solid var(--ink); border-radius: 999px; padding: 6px 10px;
-  background: var(--white); box-shadow: 2px 2px 0 var(--ink); white-space: nowrap; }
-.mode-btn[aria-pressed="true"] { background: var(--mustard); }
+/* 12-01 (Butch: "not really clear deep brief is a toggle, make it look like a slider"): a real switch */
+.mode-btn { flex: none; align-self: center; display: flex; flex-direction: column; align-items: center; gap: 3px;
+  background: none; border: 0; padding: 2px; cursor: pointer; font: 800 10px/1 var(--sans); color: var(--ink); white-space: nowrap; }
+.mode-btn .trk { position: relative; width: 38px; height: 22px; border: 2px solid var(--ink); border-radius: 999px;
+  background: var(--white); box-shadow: 2px 2px 0 var(--ink); transition: background .15s; }
+.mode-btn .trk i { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--ink); transition: transform .15s; }
+.mode-btn[aria-checked="true"] .trk { background: var(--mustard); }
+.mode-btn[aria-checked="true"] .trk i { transform: translateX(16px); }
+.mode-btn:focus-visible .trk { outline: 3px solid var(--ink); outline-offset: 2px; }
 #mode-back { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 30; }
 #mode-back[hidden], #mode-pop[hidden] { display: none; }
 #mode-pop { position: fixed; z-index: 31; left: 50%; top: 18vh; transform: translateX(-50%); width: min(460px, 92vw);
@@ -1511,7 +1518,7 @@ async function answerHere(c, m, history) {
   delete m.stop; touch(c); upd(c);
 }
 let DEEP = store.get('ndc_deep', true);
-function paintMode() { const b = $('#mode-btn'); if (!b) return; b.setAttribute('aria-pressed', DEEP ? 'true' : 'false'); b.textContent = DEEP ? 'Deep Brief' : 'Normal'; }
+function paintMode() { const b = $('#mode-btn'); if (!b) return; b.setAttribute('aria-checked', DEEP ? 'true' : 'false'); b.title = DEEP ? 'Deep Brief is on: the crew splits big questions into parts it answers at once. Tap for a normal answer.' : 'Deep Brief is off: normal answers. Tap to turn it on.'; }
 window.toggleDeep = () => {
   if (DEEP) { $('#mode-back').hidden = false; $('#mode-pop').hidden = false; return; }   // turning it off: say why first
   DEEP = true; store.set('ndc_deep', true); paintMode(); clip('Deep Brief is on: big questions get split into parts the crew answers at once.', 'happy', 5000);
@@ -2269,7 +2276,7 @@ APP_PAGE = (r"""<!doctype html>
   <form class="ask" id="ask" autocomplete="off">
     <label class="sr" for="prompt">Message Scout</label>
     <textarea id="prompt" rows="1" placeholder="Tell Scout what you want to do today" enterkeyhint="send"></textarea>
-    <button class="mode-btn" id="mode-btn" type="button" onclick="toggleDeep()" aria-pressed="true" title="Deep Brief: the crew splits big questions into parts it answers at once">Deep Brief</button>
+    <button class="mode-btn" id="mode-btn" type="button" role="switch" onclick="toggleDeep()" aria-checked="true" aria-label="Deep Brief" title="Deep Brief: the crew splits big questions into parts it answers at once"><span class="trk"><i></i></span><span class="lbl">Deep Brief</span></button>
     <button class="stop-btn" id="stop-btn" type="button" onclick="stopAnswer()" aria-label="Stop the answer" title="Stop" hidden><i></i></button>
     <button class="btn" type="submit">Send</button>
   </form>
