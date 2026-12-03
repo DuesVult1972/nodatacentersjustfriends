@@ -667,6 +667,7 @@ const TIPS = [
   'Tap “Crew model” to see what the crew runs now and the bigger models that unlock as more friends join.',
   'On a quick enough device I run right here, so quick answers never leave it.',
   'Contribute my device lends a little of its power while this page is open. That’s what opens the crew to you.',
+  'Helping only counts while this page is open. On a computer, leaving the tab in the background is fine.',
   'Your chats live on this device only. Projects keep related chats together.',
   'Tired of my tips and quotes? There’s a switch for them under Gear.',
 ].concat(DONATE_URL ? ['No company pays for this. If it helps you, you can buy the crew a coffee under Gear.'] : []);
@@ -1819,6 +1820,13 @@ function say(s) {
 }
 // phone or computer, for Scout on the device (Decision #178: phones only). iPadOS reports
 // itself as a Mac, so a touch screen on "Macintosh" counts as a tablet (phone class).
+// 12-02 (Fastlane alpha: visitors contributed for a few minutes, then closed the page): a device helps
+// only while its page is open; a phone also pauses when it switches apps or locks
+function keepOpenTip() {
+  return deviceKind() === 'phone'
+    ? 'Keep this page open on screen while you can: a phone pauses helping when you switch apps or lock it.'
+    : 'Leave this tab open, in the background is fine: your computer helps only while the page is open.';
+}
 function deviceKind() {
   const ua = navigator.userAgent || '';
   return /iPhone|iPad|iPod|Android/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'phone' : 'computer';
@@ -1993,7 +2001,7 @@ function paintWelcome() {
   if (isHost) { pose = 'rally'; h1 = 'This Mac is the host.'; p = 'It coordinates the crew, so it doesn’t join as a device. Here’s how the network looks right now.'; }
   else if (err) { pose = 'surprised'; h1 = 'Hmm, a bump on the trail.'; p = WK.now; }
   else if (ready) { pose = 'complete'; h1 = 'Hooray! You’re online and contributing!';
-    p = 'Thanks for pitching in. The crew is stronger with you in it.' + (WK.scoutLocal && WK.scoutLocal.ok ? ' This device is quick enough to run Scout itself too, so quick answers will stay right here.' : '') + ' Taking you home…'; }
+    p = 'Thanks for pitching in. The crew is stronger with you in it.' + (WK.scoutLocal && WK.scoutLocal.ok ? ' This device is quick enough to run Scout itself too, so quick answers will stay right here.' : '') + ' ' + keepOpenTip() + ' Taking you home…'; }
   else if (WK.started) {
     const nm = id && id.confidence !== 'unknown' ? (id.confidence === 'narrowed' ? 'one of: ' + id.label : a_an(id.label)) : 'this device';
     ({ identify: () => { pose = 'thinking'; h1 = 'Identifying your device…'; p = 'Reading what this device says about itself.'; },
@@ -2057,7 +2065,12 @@ window.renameDev = () => {
   $('#renameform').onsubmit = (ev) => { ev.preventDefault(); const v = inp.value.trim().slice(0, 32); if (!v) return;
     try { localStorage.setItem('qm_name', v); } catch (e) {} if (WK.started && !isOnline()) selfReload(); else { $('#renamebox').innerHTML = ''; paintWelcome(); } };
 };
-window.finishWelcome = () => { clearTimeout(cheer.h); store.set('ndc_seen', true); go('home'); if (!store.get('ndc_greeted', false)) { store.set('ndc_greeted', true); setTimeout(() => clip(TIPS[0], 'happy', 9000), 600); } };
+window.finishWelcome = () => {
+  clearTimeout(cheer.h); store.set('ndc_seen', true); go('home');
+  // 12-02: right after contributing, once: keep the page open (then the usual first tip)
+  if (WK.started && !store.get('ndc_tab_tip', false)) { store.set('ndc_tab_tip', true); setTimeout(() => clip(keepOpenTip(), 'happy', 11000, true), 600); }
+  else if (!store.get('ndc_greeted', false)) { store.set('ndc_greeted', true); setTimeout(() => clip(TIPS[0], 'happy', 9000), 600); }
+};
 // ---- map --------------------------------------------------------------------------------
 const SPOTS = { 'na-west': [170, 135], 'na-east': [292, 205], 'sa': [292, 370], 'europe': [500, 115], 'africa': [520, 260], 'asia': [720, 150], 'oceania': [840, 360] };
 function paintMap() {
