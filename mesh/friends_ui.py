@@ -377,6 +377,9 @@ form.ask textarea { flex: 1; border: 0; background: transparent; resize: none; f
 #clippy { position: fixed; right: 14px; bottom: 96px; z-index: 8; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: none; }
 #clippy.low { bottom: 16px; }
 body.on-home #clippy:not(.talking) { display: none !important; }
+.homejoin { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: center; max-width: 560px; margin: 4px auto 10px; padding: 10px 14px; border-radius: 14px; background: rgba(46,160,90,.08); border: 1px solid rgba(46,160,90,.25); }
+.homejoin .hj-t { flex: 1 1 260px; font-size: 14px; opacity: .85; }
+.homejoin .btn { white-space: nowrap; }
 .homehint { display: block; margin: 6px auto 0; opacity: .7; font-size: 14px; }
 #clippy .fox { width: 74px; pointer-events: auto; cursor: pointer; background: none; border: 0; padding: 0; }
 #clippy .fox img { width: 74px; display: block; }
@@ -781,6 +784,15 @@ function paintHome() {
   // 12-02 (Butch: "clean up home page a bit visually too, we do have that sidebar"): projects and
   // chats live in the ☰ sidebar; home is Scout, the crew model and the box
   box.innerHTML = '';
+  // 12-03 (Fastlane: 9 visitors, 1 contributor): anyone who skipped Contribute on the welcome screen
+  // gets a second, visible chance here; it goes away the moment the device starts helping
+  const jb = $('#homejoinbox'); if (jb) jb.innerHTML = '';
+  if (jb && !WK.started && token() && !(ST && ST.me && ST.me.host)) {
+    const c = el('div', 'homejoin', jb);
+    el('div', 'hj-t', c, 'Lend this device to the crew while the page is open. That’s what makes the big model work for everyone.');
+    const b = el('button', 'btn green', c, 'Contribute this device'); b.type = 'button'; b.id = 'home-join';
+    b.onclick = () => window.startHelping();
+  }
   if (chatsSorted().length || Object.keys(DB.projects).length) {
     const hint = el('button', 'link homehint', box, 'Your chats and projects are in the ☰ menu');
     hint.type = 'button'; hint.onclick = () => openDrawer();
@@ -1749,6 +1761,8 @@ function loadShader() {
 }
 function wstep(k, cls) { if (WK.phase !== k) WK.stepAt = Date.now(); WK.phase = k; WK.cls = cls || 'now'; }
 // 11-27: while a step runs, its ring spins and its time counts up, so it never looks stuck
+// the home Contribute strip follows the device: gone once it starts, or once status says it's the host
+setInterval(() => { if (VIEW === 'home' && !!$('#home-join') !== (!WK.started && !!token() && !(ST && ST.me && ST.me.host))) paintHome(); }, 1000);
 setInterval(() => { if (WK.started && !isOnline() && WK.cls !== 'err') { if (VIEW === 'welcome') paintWelcome(); if (VIEW === 'gear') paintGear(); } }, 1000);
 function say(s) {
   const plain = String(s).replace(/<[^>]+>/g, '');
@@ -2353,6 +2367,7 @@ APP_PAGE = (r"""<!doctype html>
 <main class="view wrap" id="v-welcome" hidden><div id="welcomebox"></div></main>
 <main class="view wrap" id="v-home" hidden>
   <a class="decen" href="/about"><b>DECENTRALIZED AI</b><span>run by friends’ devices, not data centers · how it works →</span></a>
+  <div id="homejoinbox"></div>
   <section class="hero"><img class="fox" id="hero-fox" src="/static/fox/hero_1.webp" alt="Scout the fox tipping his hat">
     <div class="say big"><h1 id="home-h1">Hey friend! What do you want to do today?</h1>
       <p id="home-p">Type it below. Quick questions I answer myself; bigger ones go to the crew, friends’ devices working together. Flip on Deep for a full brief.</p></div></section>

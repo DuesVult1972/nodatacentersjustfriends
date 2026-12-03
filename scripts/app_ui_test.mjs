@@ -61,6 +61,12 @@ try {
   console.log('      job:', JSON.stringify(poll).slice(0, 200));
   check(poll && ['queued', 'processing', 'failed'].includes(poll.status), 'the job can be polled (no crew here: it waits or fails plainly)');
   check(await ev("typeof window.startHelping === 'function' && !!window.NDC_PAGEHOST"), 'Contribute is wired to the page host');
+  await ev("go('home'), true"); await sleep(1500);
+  check(await ev("!!document.querySelector('#home-join') && document.querySelector('#home-join').offsetParent !== null"), 'home shows "Contribute this device" while the device is not helping');
+  if (process.env.SHOT) { const sh = await send('Page.captureScreenshot', { format: 'png' }); (await import('node:fs')).writeFileSync(process.env.SHOT, Buffer.from(sh.result.data, 'base64')); }
+  await ev("WK.started = true, true"); await sleep(1500);
+  check(await ev("!document.querySelector('#home-join')"), 'the home Contribute strip goes away once the device starts');
+  await ev("WK.started = false, true");
   const bad = logs.filter((l) => !/favicon|404|Failed to load resource/.test(l));
   if (bad.length) console.log('      ' + bad.slice(0, 5).join('\n      '));
   check(!bad.length, 'no script errors');

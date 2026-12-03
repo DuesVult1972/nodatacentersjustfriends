@@ -2,7 +2,28 @@
 <html lang="en" data-theme="frontier" data-bg="mint"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#dcf2e8">
-<link rel="icon" type="image/png" sizes="32x32" href="/static/fox/icon-32.png"><link rel="apple-touch-icon" href="/static/fox/icon-180.png"><meta property="og:type" content="website"><meta property="og:site_name" content="No Data Centers, Just Friends"><meta property="og:title" content="No Data Centers, Just Friends"><meta property="og:description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><meta property="og:image" content="https://nodatacentersjustfriends.com/static/fox/share.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><title>No Data Centers, Just Friends</title><style>
+<link rel="icon" type="image/png" sizes="32x32" href="/static/fox/icon-32.png"><link rel="apple-touch-icon" href="/static/fox/icon-180.png"><meta property="og:type" content="website"><meta property="og:site_name" content="No Data Centers, Just Friends"><meta property="og:title" content="No Data Centers, Just Friends"><meta property="og:description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><meta property="og:image" content="https://nodatacentersjustfriends.com/static/fox/share.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="description" content="Crowd-computed AI, as capable as it’s cute. Old phones and computers, pooled with friends."><title>No Data Centers, Just Friends</title><script>
+window.NDC_WORKER = true;
+(function () {
+  var orig = window.fetch.bind(window), res, resHost;
+  window.__ndcFetch = orig;
+  window.NDC_READY = new Promise(function (r) { res = r; });
+  window.NDC_PAGEHOST_P = new Promise(function (r) { resHost = r; });
+  window.__ndcReadyResolve = function (api) { res(api); resHost(window.NDC_PAGEHOST); };
+  try {   // the invite this browser came in with (the Worker's cookie is readable; the app wants it saved)
+    var m = /(?:^|;\s*)ndc_token=([^;]+)/.exec(document.cookie);
+    if (m && !localStorage.getItem('ndc_token')) localStorage.setItem('ndc_token', JSON.stringify(decodeURIComponent(m[1])));
+  } catch (e) {}
+  var ROUTES = /^\/(jobs(\/|$)|friends\/status|scout\/plan|scout\/local\/info|device\/identify|probe\/report)/;
+  window.fetch = function (u, o) {
+    try {
+      var url = new URL(typeof u === 'string' ? u : u.url, location.href);
+      if (url.origin === location.origin && ROUTES.test(url.pathname)) return window.NDC_READY.then(function (api) { return api.handle(url, o || {}); });
+    } catch (e) {}
+    return orig(u, o);
+  };
+})();
+</script><script>/* 12-02 (Butch: an iPad on iOS 12 showed nothing): browsers too old for the site's code get a plain note instead of a broken page; this check is old-style JavaScript on purpose */(function(){var ok=true;try{new Function('var a={};a?.b;a.c??=1;a.d||=2;return class{}')();}catch(e){ok=false;}if(typeof Promise==='undefined'||typeof fetch==='undefined'||typeof WebAssembly==='undefined')ok=false;if(!ok){document.addEventListener('DOMContentLoaded',function(){document.body.innerHTML='<div style="font:18px/1.5 -apple-system,Segoe UI,sans-serif;max-width:520px;margin:12vh auto;padding:0 20px;color:#202020"><h2 style="margin:0 0 10px">This browser is too old for the crew</h2><p>The site needs iOS or iPadOS 15 or newer, or a recent Chrome, Edge, Firefox or Safari. Thanks for stopping by, and try it from a newer phone or computer.</p></div>';});}})();</script><style>
 :root, [data-theme="frontier"] {
   --cream: #fff1d4; --paper: #fff8e8; --orange: #f47a27; --green: #2d7b4c; --mustard: #f6c84a;
   --sky: #63b9e7; --coral: #f58e89; --ink: #202020; --muted: #5d5346; --white: #fff;
@@ -42,9 +63,26 @@ html[data-theme="frontier"][data-bg="sky"] body, html[data-theme="frontier"][dat
 #models-back[hidden], #models-pop[hidden] { display: none; }
 /* 12-01 (Butch: "deep brief should be default but a toggle for normal prompt interaction, with a popup
    that it's slower and why"): the switch beside Send, and its popup */
-.mode-btn { flex: none; align-self: center; font: 800 12px/1.1 var(--sans); border: 2px solid var(--ink); border-radius: 999px; padding: 6px 10px;
-  background: var(--white); box-shadow: 2px 2px 0 var(--ink); white-space: nowrap; }
-.mode-btn[aria-pressed="true"] { background: var(--mustard); }
+/* 12-01 (Butch: "not really clear deep brief is a toggle, make it look like a slider"): a real switch */
+.mode-btn { flex: none; align-self: center; display: flex; flex-direction: column; align-items: center; gap: 3px;
+  background: none; border: 0; padding: 2px; cursor: pointer; font: 800 10px/1 var(--sans); color: var(--ink); white-space: nowrap; }
+.mode-btn .trk { position: relative; width: 38px; height: 22px; border: 2px solid var(--ink); border-radius: 999px;
+  background: var(--white); box-shadow: 2px 2px 0 var(--ink); transition: background .15s; }
+.mode-btn .trk i { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--ink); transition: transform .15s; }
+.mode-btn[aria-checked="true"] .trk { background: var(--mustard); }
+.mode-btn[aria-checked="true"] .trk i { transform: translateX(16px); }
+/* 12-01 (Butch: "effort as a sub setting of the deep brief toggle, in the chat"): a small ▾ beside the switch opens it */
+.deep-grp { flex: none; align-self: center; display: flex; align-items: flex-start; gap: 1px; }
+.deep-more { border: 0; background: none; font: 800 16px/1 var(--sans); color: var(--ink); padding: 6px 6px; min-width: 28px; min-height: 32px; cursor: pointer; }
+.deep-more[hidden] { display: none; }
+.deep-more[aria-expanded="true"] { transform: rotate(180deg); }
+#deep-menu { position: fixed; z-index: 32; width: 230px; background: var(--white); border: var(--bw, 2px) solid var(--ink); border-radius: 14px;
+  box-shadow: 3px 3px 0 var(--ink); padding: 10px 12px; font-size: 14px; }
+#deep-menu[hidden] { display: none; }
+#deep-menu .row { display: flex; gap: 8px; margin: 8px 0 6px; }
+#deep-menu .hint { font-size: 12px; opacity: .75; }
+.mode-btn:focus-visible .trk { outline: 3px solid var(--ink); outline-offset: 2px; }
 #mode-back { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 30; }
 #mode-back[hidden], #mode-pop[hidden] { display: none; }
 #mode-pop { position: fixed; z-index: 31; left: 50%; top: 18vh; transform: translateX(-50%); width: min(460px, 92vw);
@@ -195,6 +233,7 @@ html.calm *, html.calm *::before, html.calm *::after { animation: none !importan
 .chip { border: var(--bw) solid var(--ink); background: var(--white); border-radius: 99px; padding: 6px 14px;
   font-weight: 700; font-size: 14px; cursor: pointer; transition: transform .08s, background .15s; min-height: 36px; }
 .chip:hover { background: var(--mustard); }
+.chip[aria-pressed="true"] { background: var(--mustard); }   /* 12-01: the picked one shows (effort, background) */
 .chip:active { transform: translate(2px, 2px); }
 .chip.picked { background: var(--mustard); }
 .chip:disabled { opacity: .55; cursor: default; }
@@ -266,6 +305,17 @@ h2.sec { font-size: 20px; margin: 22px 0 8px; display: flex; align-items: center
 .msg.user { align-self: flex-end; max-width: 86%; background: var(--sky); border: var(--bw) solid var(--ink);
   border-radius: 18px 18px 4px 18px; padding: 10px 14px; white-space: pre-wrap; font-weight: 500; }
 [data-theme="mono"] .msg.user { background: #f2f2f2; }
+.kitbar { height: 6px; margin: 0 14px 10px; border-radius: 3px; background: rgba(0,0,0,.12); overflow: hidden; }
+.kitbar i { display: block; height: 100%; width: 3%; background: var(--mustard, #e8b931); transition: width .4s; }
+/* 12-02 (Butch): edit a message after the answer finishes or is stopped */
+.msg.user .edit-msg { display: block; margin: 4px 0 -4px auto; background: none; border: 0; padding: 4px 0 4px 10px;
+  font: inherit; font-size: 12px; font-weight: 700; color: var(--ink); opacity: .55; cursor: pointer; white-space: nowrap; }
+.msg.user .edit-msg:hover { opacity: 1; text-decoration: underline; }
+.msg.user.editing { width: 86%; white-space: normal; }
+.msg.user textarea { width: 100%; box-sizing: border-box; min-height: 64px; resize: vertical; font: inherit; font-weight: 500;
+  border: var(--bw) solid var(--ink); border-radius: 10px; padding: 8px 10px; background: #fff; color: #202020; }
+.msg.user .edit-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+.msg.user .edit-note { font-size: 12px; opacity: .65; margin-top: 6px; }
 .msg.bot { display: flex; gap: 14px; align-items: flex-start; max-width: 100%; }
 /* answers use more of the screen (Butch 11-24): the chat runs wider on desktop, phones get a small
    fox and thin margins so the text takes nearly the full width */
@@ -333,6 +383,11 @@ form.ask textarea { flex: 1; border: 0; background: transparent; resize: none; f
 /* ---- Scout in the corner ------------------------------------------------ */
 #clippy { position: fixed; right: 14px; bottom: 96px; z-index: 8; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: none; }
 #clippy.low { bottom: 16px; }
+body.on-home #clippy:not(.talking) { display: none !important; }
+.homejoin { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: center; max-width: 560px; margin: 4px auto 10px; padding: 10px 14px; border-radius: 14px; background: rgba(46,160,90,.08); border: 1px solid rgba(46,160,90,.25); }
+.homejoin .hj-t { flex: 1 1 260px; font-size: 14px; opacity: .85; }
+.homejoin .btn { white-space: nowrap; }
+.homehint { display: block; margin: 6px auto 0; opacity: .7; font-size: 14px; }
 #clippy .fox { width: 74px; pointer-events: auto; cursor: pointer; background: none; border: 0; padding: 0; }
 #clippy .fox img { width: 74px; display: block; }
 #clip-b { pointer-events: auto; max-width: min(260px, calc(100vw - 28px)); background: var(--white); border: var(--bw) solid var(--ink);
@@ -441,7 +496,6 @@ details.fold > .inner { margin-top: 10px; }
   <button class="why-btn" id="why-btn" onclick="toggleWhy()" aria-expanded="false" aria-controls="why-pop">why?</button></div></div>
   <div class="spacer"></div>
   <span class="pulse" id="pulse" aria-live="polite" role="button" tabindex="0" title="See the devices in the crew" onclick="go('gear')" onkeydown="if(event.key==='Enter')go('gear')"><i></i>…</span>
-  <button class="btn small" id="new-btn" onclick="go('chat/' + newChat().id)" aria-label="New chat">+ New</button>
   <nav class="tabs" aria-label="Sections">
     <button data-tab="home" onclick="go('home')" aria-selected="true">Home</button>
     <button data-tab="chats" onclick="go('chats')" aria-selected="false">Chats</button>
@@ -479,9 +533,10 @@ details.fold > .inner { margin-top: 10px; }
 <main class="view wrap" id="v-welcome" hidden><div id="welcomebox"></div></main>
 <main class="view wrap" id="v-home" hidden>
   <a class="decen" href="/about"><b>DECENTRALIZED AI</b><span>run by friends’ devices, not data centers · how it works →</span></a>
+  <div id="homejoinbox"></div>
   <section class="hero"><img class="fox" id="hero-fox" src="/static/fox/hero_1.webp" alt="Scout the fox tipping his hat">
-    <div class="say big"><h1 id="home-h1">Hey friend! Let me gather some information about what you want to do today.</h1>
-      <p id="home-p">Type it below. Quick things I’ll answer myself. For big jobs I’ll ask a couple of questions and build a prompt for the crew.</p></div></section>
+    <div class="say big"><h1 id="home-h1">Hey friend! What do you want to do today?</h1>
+      <p id="home-p">Type it below. Quick questions I answer myself; bigger ones go to the crew, friends’ devices working together. Flip on Deep for a full brief.</p></div></section>
   <div id="crewcard" class="crewcard" role="status" aria-live="polite" hidden></div>
   <button class="modelbtn" id="model-btn" type="button" onclick="openModels()" aria-haspopup="dialog">Crew model: <b>Qwen3 30B</b> <span>· see what unlocks next ▾</span></button>
   <div id="homebox"></div>
@@ -512,7 +567,10 @@ details.fold > .inner { margin-top: 10px; }
   <form class="ask" id="ask" autocomplete="off">
     <label class="sr" for="prompt">Message Scout</label>
     <textarea id="prompt" rows="1" placeholder="Tell Scout what you want to do today" enterkeyhint="send"></textarea>
-    <button class="mode-btn" id="mode-btn" type="button" onclick="toggleDeep()" aria-pressed="true" title="Deep Brief: the crew splits big questions into parts it answers at once">Deep Brief</button>
+    <div class="deep-grp"><button class="mode-btn" id="mode-btn" type="button" role="switch" onclick="toggleDeep()" aria-checked="true" aria-label="Deep Brief" title="Deep Brief: the crew splits big questions into parts it answers at once"><span class="trk"><i></i></span><span class="lbl">Deep</span></button><button class="deep-more" id="deep-more" type="button" onclick="toggleDeepMenu()" aria-label="Deep Brief options" aria-haspopup="true" aria-expanded="false">▾</button></div>
+    <div id="deep-menu" role="menu" hidden><b>Deep Brief effort</b>
+      <div class="row"><button class="chip" data-effort="short" onclick="setEffort('short')" aria-pressed="false">Short</button><button class="chip" data-effort="full" onclick="setEffort('full')" aria-pressed="false">Full</button></div>
+      <div class="hint">Short comes back sooner. Full writes a longer, more detailed brief.</div></div>
     <button class="stop-btn" id="stop-btn" type="button" onclick="stopAnswer()" aria-label="Stop the answer" title="Stop" hidden><i></i></button>
     <button class="btn" type="submit">Send</button>
   </form>
@@ -520,27 +578,6 @@ details.fold > .inner { margin-top: 10px; }
 <div id="clippy"><div id="clip-b" role="status" aria-live="polite" hidden><span id="clip-t"></span><button id="clip-x" aria-label="Hide Scout's tip">×</button></div>
   <button class="fox" id="clip-fox" aria-label="Scout: tap for a tip"><img id="clip-img" src="/static/fox/front.webp" alt=""></button></div>
 <script>
-window.NDC_WORKER = true;
-(function () {
-  var orig = window.fetch.bind(window), res, resHost;
-  window.__ndcFetch = orig;
-  window.NDC_READY = new Promise(function (r) { res = r; });
-  window.NDC_PAGEHOST_P = new Promise(function (r) { resHost = r; });
-  window.__ndcReadyResolve = function (api) { res(api); resHost(window.NDC_PAGEHOST); };
-  try {   // the invite this browser came in with (the Worker's cookie is readable; the app wants it saved)
-    var m = /(?:^|;\s*)ndc_token=([^;]+)/.exec(document.cookie);
-    if (m && !localStorage.getItem('ndc_token')) localStorage.setItem('ndc_token', JSON.stringify(decodeURIComponent(m[1])));
-  } catch (e) {}
-  var ROUTES = /^\/(jobs(\/|$)|friends\/status|scout\/plan|scout\/local\/info|device\/identify|probe\/report)/;
-  window.fetch = function (u, o) {
-    try {
-      var url = new URL(typeof u === 'string' ? u : u.url, location.href);
-      if (url.origin === location.origin && ROUTES.test(url.pathname)) return window.NDC_READY.then(function (api) { return api.handle(url, o || {}); });
-    } catch (e) {}
-    return orig(u, o);
-  };
-})();
-</script><script>
 const $ = (s) => document.querySelector(s);
 const fox = (pose) => '/static/fox/' + pose + '.webp';
 const store = {
@@ -589,7 +626,7 @@ function applyLook() {
   for (const b of document.querySelectorAll('#bg-pick button')) b.setAttribute('aria-pressed', String(b.dataset.bg === store.get('ndc_bg', 'mint')));
   const t = $('#set-theme'); if (t) t.textContent = store.get('ndc_theme', 'frontier') === 'frontier' ? 'Switch to monochrome' : 'Switch to full color';
   const m = $('#set-motion'); if (m) m.textContent = store.get('ndc_calm', false) ? 'Turn animations on' : 'Calm mode (no animations)';
-  const q = $('#set-quotes'); if (q) q.textContent = store.get('ndc_quotes', true) ? 'Turn off Scout’s idle quotes' : 'Turn on Scout’s idle quotes';
+  const q = $('#set-quotes'); if (q) q.textContent = store.get('ndc_quotes', true) ? 'Turn off Scout’s tips and quotes' : 'Turn on Scout’s tips and quotes';
 }
 window.toggleTheme = () => { store.set('ndc_theme', store.get('ndc_theme', 'frontier') === 'frontier' ? 'mono' : 'frontier'); applyLook(); };
 window.toggleWhy = (on) => {
@@ -712,22 +749,38 @@ function clip(text, pose = 'front', ms = 7000, force) {
   if (!img.src.endsWith('/' + pose + '.webp')) img.src = fox(pose);
   clearTimeout(clip.h); if (ms) clip.h = setTimeout(() => { b.hidden = true; $('#clippy').classList.remove('talking'); }, ms);
 }
+// 12-02 (Butch: "besides quotes have scout give some tips... we do have a lot going in here"): what
+// the app does today, in order (each idle turn shows the next one, alternating with a quote)
+// 12-02 (Butch: a working donate button): the page's Ko-fi link; empty = no button anywhere
+const DONATE_URL = 'https://ko-fi.com/nodatacentersjustfriends';
 const TIPS = [
-  'Quick questions I answer myself. Big jobs go to the crew, and I’ll help you build the prompt first.',
-  'Say “ask the crew” to send something to the crew, or “just you, Scout” for a quick answer.',
-  'The crew is friends’ devices pooled together. No data center anywhere.',
+  'Quick questions I answer myself. Bigger ones go to the crew: friends’ devices pooled together, no data center anywhere.',
+  'Flip on Deep, next to Send, for big questions. The crew splits them into parts it answers at once, then writes one brief.',
+  'Deep Brief has two efforts: tap ▾ next to Deep. Short is quicker; Full writes longer parts.',
+  'Say “ask the crew” to send something to the crew, or “just you, Scout” for a quick answer from me.',
+  'Tap Edit under any of your messages to change it and ask again, once the answer finishes or after you stop it.',
+  'The square button next to Send stops an answer partway.',
+  'Follow-ups keep the whole chat in mind, so you can just say “shorter” or “now for a family of four”.',
+  'Ask for a plan “as a table”, then tap Download .csv under the answer to open it in a spreadsheet.',
+  'Tap “Crew model” to see what the crew runs now and the bigger models that unlock as more friends join.',
+  'On a quick enough device I run right here, so quick answers never leave it.',
+  'Contribute my device lends a little of its power while this page is open. That’s what opens the crew to you.',
+  'Helping only counts while this page is open. On a computer, leaving the tab in the background is fine.',
   'Your chats live on this device only. Projects keep related chats together.',
-];
+  'Tired of my tips and quotes? There’s a switch for them under Gear.',
+].concat(DONATE_URL ? ['No company pays for this. If it helps you, you can buy the crew a coffee under Gear.'] : []);
+
 // Idle quotes (Butch 11-21): after 30 s with no taps, typing or scrolling, Scout
 // shares a line on liberty and authority. Only quotes whose wording and author
 // are well documented (famous misattributions are left out on purpose).
 const QUOTES = [
+  // 12-02: Butch's reviewed list (took four out, added one)
   ['Society in every state is a blessing, but government even in its best state is but a necessary evil.', 'Thomas Paine, Common Sense (1776)'],
   ['I hold it that a little rebellion now and then is a good thing.', 'Thomas Jefferson, letter to James Madison (1787)'],
   ['The tree of liberty must be refreshed from time to time with the blood of patriots and tyrants.', 'Thomas Jefferson, letter to William Stephens Smith (1787)'],
   ['Whenever any Form of Government becomes destructive of these ends, it is the Right of the People to alter or to abolish it.', 'Declaration of Independence (1776)'],
   ['Those who would give up essential Liberty, to purchase a little temporary Safety, deserve neither Liberty nor Safety.', 'Benjamin Franklin (1755)'],
-  ['I heartily accept the motto, “That government is best which governs least.”', 'Henry David Thoreau, Civil Disobedience (1849)'],
+  ['I heartily accept the motto, “That government is best which governs least.', 'Henry David Thoreau, Civil Disobedience (1849)'],
   ['Under a government which imprisons any unjustly, the true place for a just man is also a prison.', 'Henry David Thoreau, Civil Disobedience (1849)'],
   ['Power tends to corrupt, and absolute power corrupts absolutely.', 'Lord Acton, letter to Bishop Creighton (1887)'],
   ['Government is the great fiction through which everybody endeavors to live at the expense of everybody else.', 'Frédéric Bastiat, “The State” (1848)'],
@@ -741,30 +794,25 @@ const QUOTES = [
   ['He will take your sons, and appoint them for himself… and ye shall cry out in that day because of your king.', '1 Samuel 8, Samuel’s warning about kings'],
   ['Every man has a property in his own person: this nobody has any right to but himself.', 'John Locke, Second Treatise of Government (1689)'],
   ['The natural progress of things is for liberty to yield, and government to gain ground.', 'Thomas Jefferson, letter to Edward Carrington (1788)'],
-  ['If men were angels, no government would be necessary.', 'James Madison, Federalist No. 51 (1788)'],
-  // 12-01 (Butch: "George Orwell 1984 or similar quotes too"): short lines, word for word
   ['War is peace. Freedom is slavery. Ignorance is strength.', 'George Orwell, 1984 (1949)'],
   ['Who controls the past controls the future: who controls the present controls the past.', 'George Orwell, 1984 (1949)'],
   ['Freedom is the freedom to say that two plus two make four. If that is granted, all else follows.', 'George Orwell, 1984 (1949)'],
   ['If you want a picture of the future, imagine a boot stamping on a human face — for ever.', 'George Orwell, 1984 (1949)'],
-  ['Big Brother is watching you.', 'George Orwell, 1984 (1949)'],
-  ['All animals are equal, but some animals are more equal than others.', 'George Orwell, Animal Farm (1945)'],
   ['Political language… is designed to make lies sound truthful and murder respectable, and to give an appearance of solidity to pure wind.', 'George Orwell, “Politics and the English Language” (1946)'],
-  ['Tradition means giving votes to the most obscure of all classes, our ancestors. It is the democracy of the dead.', 'G.K. Chesterton, Orthodoxy (1908)'],
   ['The madman is not the man who has lost his reason. The madman is the man who has lost everything except his reason.', 'G.K. Chesterton, Orthodoxy (1908)'],
-  // 12-01 (Butch: "that book, pull notable quotes from it"): as the book's Goodreads quote page
-  // gives them (the book's text itself wasn't reachable to check against)
-  ['How is the Orthodox Christian prepared to withstand deception?', 'Seraphim Rose, Orthodoxy and the Religion of the Future (1975)'],
+  ['Let us be warned from this: the religion of the future will not be a mere cult or sect, but a powerful and profound religion thats absolutely convincing to the mind and heart of modern man.', 'Seraphim Rose, Orthodoxy and the Religion of the Future'],
   ['If you give up on the Living God, the throne is not going to remain empty.', 'Orthodoxy and the Religion of the Future (Seraphim Rose)'],
+  ['A simple man with Scripture has more authority than the Pope or a council.', 'Martin Luther'],
+  ['No government can guarantee security. It can only tax production and gradually crush the power to pay taxes. It only uses up the gains of the past and postpones the developments of the future.', 'Henry Ford'],
   ['No data centers. Just friends.', 'Scout'],
 ];
 let idleT = null, lastQuote = -1, heroQuoteUntil = 0;
 // on a phone the corner Scout stays out of the way on Home, so the big Scout says
 // the quote in his own bubble for a while, then goes back to his usual line (Butch 11-21)
-function heroQuote(q, who) {
+function heroQuote(q, who, tip = false) {
   const h = $('#home-h1'), p = $('#home-p'), sec = h && h.closest('.hero'); if (!h) return;
   heroQuoteUntil = Date.now() + 11000;
-  h.textContent = '“' + q + '”'; p.textContent = '— ' + who; sec.classList.add('quoting');
+  h.textContent = tip ? q : '“' + q + '”'; p.textContent = tip ? who : '— ' + who; sec.classList.add('quoting');
   heroFrame(2, 1100);
   setTimeout(() => { heroQuoteUntil = 0; sec.classList.remove('quoting'); paintStrip(); }, 11000);
 }
@@ -775,10 +823,19 @@ function idleQuote() {
     const busy = document.body.classList.contains('typing') || !$('#clip-b').hidden || document.hidden ||
                  VIEW === 'welcome' || (VIEW === 'chat' && innerWidth < 1200) || !store.get('ndc_quotes', true);
     if (!busy) {
-      let i; do { i = Math.floor(Math.random() * QUOTES.length); } while (i === lastQuote && QUOTES.length > 1);
-      lastQuote = i;
-      if (VIEW === 'home' && innerWidth < 700 && $('#home-h1')) heroQuote(QUOTES[i][0], QUOTES[i][1]);
-      else clip('“' + QUOTES[i][0] + '” — ' + QUOTES[i][1], 'clever', 11000, true);
+      // 12-02: a tip, then a quote, then the next tip (tips in order, remembered across visits)
+      idleQuote.n = (idleQuote.n || 0) + 1;
+      const tipTurn = idleQuote.n % 2 === 1;
+      if (tipTurn) {
+        const t = store.get('ndc_tip_i', 0) % TIPS.length; store.set('ndc_tip_i', t + 1);
+        if (VIEW === 'home' && $('#home-h1')) heroQuote(TIPS[t], 'Scout’s tip', true);
+        else clip(TIPS[t], 'happy', 11000, true);
+      } else {
+        let i; do { i = Math.floor(Math.random() * QUOTES.length); } while (i === lastQuote && QUOTES.length > 1);
+        lastQuote = i;
+        if (VIEW === 'home' && $('#home-h1')) heroQuote(QUOTES[i][0], QUOTES[i][1]);
+        else clip('“' + QUOTES[i][0] + '” — ' + QUOTES[i][1], 'clever', 11000, true);
+      }
     }
     idleQuote();
   }, 30000);   // after 30 s of nothing (Butch 11-21)
@@ -795,6 +852,7 @@ function route() {
   if (h.startsWith('chat/')) { const c = DB.chats[h.slice(5)]; if (c) { CUR = c; h = 'chat'; } else h = 'home'; }
   if (!['welcome', 'home', 'chats', 'chat', 'map', 'gear'].includes(h)) h = 'home';
   const changed = VIEW !== h; VIEW = h;
+  document.body.classList.toggle('on-home', h === 'home');   // 12-02: one Scout on home (the big one)
   document.body.dataset.view = h; closeDrawer();
   // a tip belongs to the screen it was said on: clear it when the screen changes
   if (changed || (h === 'chat' && innerWidth < 1200)) { $('#clip-b').hidden = true; $('#clippy').classList.remove('talking'); clearTimeout(clip.h); }
@@ -818,20 +876,22 @@ window.addEventListener('hashchange', route);
 // ---- home ---------------------------------------------------------------------
 function paintHome() {
   const box = $('#homebox'); if (!box || VIEW !== 'home') return;
-  // 11-28 (Butch: projects were pushed down behind the "Tell Scout" box by older chats):
-  // projects first, then the 4 newest chats; the page keeps room below for the box
-  const recent = chatsSorted().slice(0, 4), projs = Object.values(DB.projects).sort((a, b) => b.created - a.created);
+  // 12-02 (Butch: "clean up home page a bit visually too, we do have that sidebar"): projects and
+  // chats live in the ☰ sidebar; home is Scout, the crew model and the box
   box.innerHTML = '';
-  const hp = el('h2', 'sec', box, 'Projects');
-  const np = el('button', 'btn alt small', hp, '+ New project'); np.id = 'home-newproj'; np.onclick = () => { go('chats'); setTimeout(() => startNewProject(), 50); };
-  const pl = el('div', 'list', box);
-  if (!projs.length) el('div', 'empty', pl, 'Projects keep related chats together, with notes Scout passes to the crew.');
-  for (const p of projs) projRow(pl, p);
-  const h = el('h2', 'sec', box, 'Recent chats');
-  const all = el('button', 'link', h, recent.length ? 'see all' : ''); all.onclick = () => go('chats');
-  const list = el('div', 'list', box);
-  if (!recent.length) el('div', 'empty', list, 'No chats yet. Type below and we’ll start one.');
-  for (const c of recent) chatItem(list, c, false);
+  // 12-03 (Fastlane: 9 visitors, 1 contributor): anyone who skipped Contribute on the welcome screen
+  // gets a second, visible chance here; it goes away the moment the device starts helping
+  const jb = $('#homejoinbox'); if (jb) jb.innerHTML = '';
+  if (jb && !WK.started && token() && !(ST && ST.me && ST.me.host)) {
+    const c = el('div', 'homejoin', jb);
+    el('div', 'hj-t', c, 'Lend this device to the crew while the page is open. That’s what makes the big model work for everyone.');
+    const b = el('button', 'btn green', c, 'Contribute this device'); b.type = 'button'; b.id = 'home-join';
+    b.onclick = () => window.startHelping();
+  }
+  if (chatsSorted().length || Object.keys(DB.projects).length) {
+    const hint = el('button', 'link homehint', box, 'Your chats and projects are in the ☰ menu');
+    hint.type = 'button'; hint.onclick = () => openDrawer();
+  }
 }
 function projRow(parent, p) {
 // 11-28 (Butch: "projects needs the same swipe... as the chats have and 3 dots"): the same
@@ -1105,7 +1165,36 @@ function botShell(m, pose) {
 function setPose(p, pose) { if (p.pose !== pose) { p.pose = pose; p.img.src = fox(pose); p.img.alt = 'Scout the fox, ' + pose; } }
 const show = (e, on) => { e.style.display = on ? '' : 'none'; };
 const BUILD = {
-  user(m) { const p = { el: el('div', 'msg user') }; p.up = () => { if (p.el.textContent !== m.content) p.el.textContent = m.content; }; return p; },
+  // 12-02 (Butch: "prompts be able to be edited, either after scout or crew responds.. or if you
+  // stop either mid reply"): Edit shows once nothing after this message is still answering
+  user(m) {
+    const p = { el: el('div', 'msg user') };
+    let shown = null, editing = false;
+    p.up = () => {
+      if (editing) return;
+      const can = canEdit(CUR, m), key = m.content + '|' + can;
+      if (shown === key) return; shown = key;
+      p.el.classList.remove('editing'); p.el.innerHTML = '';
+      el('span', 'txt', p.el, m.content);
+      if (!can) return;
+      const b = el('button', 'edit-msg', p.el, 'Edit'); b.type = 'button'; b.setAttribute('aria-label', 'Edit this message');
+      b.onclick = () => {
+        editing = true; p.el.classList.add('editing'); p.el.innerHTML = '';
+        const ta = el('textarea', '', p.el); ta.value = m.content; ta.setAttribute('aria-label', 'Edit your message');
+        const later = CUR.msgs.indexOf(m) < CUR.msgs.length - 1;
+        if (later) el('div', 'edit-note', p.el, 'Sending replaces this message and everything after it.');
+        const row = el('div', 'edit-row', p.el);
+        const cx = el('button', 'btn alt small', row, 'Cancel'); cx.type = 'button';
+        const ok = el('button', 'btn small', row, 'Send'); ok.type = 'button';
+        const done = () => { editing = false; shown = null; p.up(); };
+        cx.onclick = done;
+        ok.onclick = () => { const t = ta.value.trim(); if (!t) return ta.focus(); editing = false; editResend(CUR, m, t); };
+        ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); ok.click(); } else if (e.key === 'Escape') done(); });
+        ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+      };
+    };
+    return p;
+  },
   fox(m) {   // Scout talking: a word bubble, maybe a question with choices
     const p = botShell(m, m.pose || 'front');
     p.say = el('div', 'say', p.col);
@@ -1179,6 +1268,8 @@ const BUILD = {
     p.card = el('div', 'crew', p.col);
     p.band = el('div', 'band', p.card); p.st = el('span', 'st', p.band);
     p.dots = el('span', 'dots', p.band); p.dots.innerHTML = '<i></i><i></i><i></i>';
+    // 12-02: first run on a device: how far the kit download is
+    p.kitbar = el('div', 'kitbar', p.card); p.kitfill = el('i', '', p.kitbar);
     el('span', 'spacer', p.band);
     p.bell = el('button', 'btn alt small', p.band, '🔔 Ping me'); p.bell.dataset.act = 'ping';
     p.bell.onclick = () => askPing(m);
@@ -1189,9 +1280,7 @@ const BUILD = {
     p.body = el('div', 'body', p.inner);
     p.err = el('div', 'note', p.inner);
     p.retry = el('button', 'btn alt small retry', p.col, 'Try again'); p.retry.style.marginTop = '6px'; p.retry.onclick = () => retry(m);
-    // 11-25 Deep Brief: change one detail; only the parts it touches are redone
-    p.chg = el('button', 'btn alt small', p.col, '✏️ Change a detail'); p.chg.style.marginTop = '6px';
-    p.chg.onclick = () => startChange(m);
+    // 12-02 (Butch: "change a detail" was confusing next to a follow-up and editing the message): gone
     p.exp = exportBar(p.col, m);
     p.up = () => {
       p.exp();
@@ -1200,12 +1289,13 @@ const BUILD = {
       setPose(p, m.status === 'failed' ? 'surprised' : live && age < 2500 ? 'calling' : live ? 'map' : m.status === 'ready' ? 'complete' : 'clever');
       p.who.textContent = 'The crew' + (m.model ? ' · ' + niceModel(m.model) : '');
       p.band.className = 'band ' + (m.status || ''); p.st.textContent = crewText(m);
+      show(p.kitbar, live && m.kit_pct != null); if (m.kit_pct != null) p.kitfill.style.width = Math.max(3, m.kit_pct) + '%';
       show(p.dots, live || m.status === 'waiting');
       show(p.bell, live && 'Notification' in window && !m.ping);
       renderBody(p.body, m.content, live);
       show(p.body, !!m.content); show(p.inner, !!m.content || m.status === 'failed');
       p.err.textContent = m.status === 'failed' ? (m.error || '') : ''; show(p.err, m.status === 'failed');
-      show(p.chg, m.status === 'ready' && !!m.brief && !!m.job); show(p.retry, m.status === 'failed');
+      show(p.retry, m.status === 'failed');
     };
     return p;
   },
@@ -1262,6 +1352,26 @@ function liveAnswer(c) {
   if (!c) return null;
   return [...c.msgs].reverse().find((m) => (m.kind === 'scout' || m.kind === 'crew') &&
     (m.status === 'queued' || m.status === 'processing' || m.status === 'waiting')) || null;
+}
+// 12-02: a message can be edited when no answer after it is still running (finished or stopped)
+function canEdit(c, m) {
+  if (!c) return false;
+  const i = c.msgs.indexOf(m); if (i < 0) return false;
+  return !c.msgs.slice(i + 1).some((x) => ((x.kind === 'scout' || x.kind === 'crew') &&
+    (x.status === 'queued' || x.status === 'processing' || x.status === 'waiting')) || (x.kind === 'fox' && x.pending));
+}
+// the edited message and everything after it go; the new words are asked again the same way
+function editResend(c, m, text) {
+  const i = c.msgs.indexOf(m); if (i < 0) return;
+  const next = c.msgs[i + 1];
+  let changeOf = null;                          // it was a change to a finished Deep Brief: stay a change
+  if (next && next.kind === 'crew' && next.revOf) { const src = c.msgs.find((x) => x.job === next.revOf); if (src && c.msgs.indexOf(src) < i) changeOf = src.key; }
+  for (const x of c.msgs.slice(i)) if (x.stop) { try { x.stop(); } catch (e) {} }
+  c.msgs.splice(i);
+  c.change = changeOf;
+  if (i === 0) c.title = 'New chat';
+  touch(c); upd(c); render(true);
+  send(text);
 }
 function paintStop() { const b = $('#stop-btn'); if (b) b.hidden = !(VIEW === 'chat' && liveAnswer(CUR)); }
 window.stopAnswer = () => {
@@ -1332,7 +1442,7 @@ async function poll(c, m) {
       j = await r.json();
     } catch (e) { await sleep(2000); continue; }
     const was = m.status, wasPos = m.queue_position;
-    Object.assign(m, { status: j.status, content: j.text, model: j.model || m.model, error: j.error, queue_position: j.queue_position, progress: j.progress || '' });
+    Object.assign(m, { status: j.status, content: j.text, model: j.model || m.model, error: j.error, queue_position: j.queue_position, progress: j.progress || '', kit_pct: j.kit_pct == null ? null : j.kit_pct });
     if (m.kind === 'crew' && j.status === 'processing' && was === 'queued') clip('Your spot came up! The crew is working on it now.', 'map');
     else if (m.kind === 'crew' && j.status === 'queued' && wasPos && j.queue_position < wasPos) clip(`Moving up: you’re #${j.queue_position} in line.`, 'map');
     upd(c); if (m.kind === 'scout' && CUR === c && VIEW === 'chat') window.scrollTo(0, document.body.scrollHeight);
@@ -1374,7 +1484,7 @@ async function submit(c, m, mode, messages, prepared) {
   }
   for (let tries = 0; ; tries++) {
     try {
-      const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 900, split: mode === 'heavy' && !!m.brief && m.deep !== false });
+      const j = await post('/jobs', { mode, messages, conversation_id: c.id, context_version: c.version, max_tokens: mode === 'heavy' ? 600 : 900, split: mode === 'heavy' && !!m.brief && m.deep !== false, effort: m.effort || 'short' });
       Object.assign(m, { job: j.id, model: j.model, status: j.status, note: j.note || m.note, t0: Date.now(), queue_position: j.queue_position });
       upd(c); poll(c, m); return;
     } catch (e) {
@@ -1383,13 +1493,6 @@ async function submit(c, m, mode, messages, prepared) {
       m.status = 'failed'; m.error = e.message; upd(c); return;
     }
   }
-}
-function startChange(m) {
-  const c = CUR; if (!c) return;
-  c.change = m.key;
-  $('#prompt').placeholder = 'What changed? e.g. “budget is $2,000” or “we’re driving, not flying”';
-  grow(); $('#prompt').focus();
-  clip('Tell me what changed. I’ll redo only the parts it touches.', 'clever', 6000);
 }
 async function sendChange(c, m) {
   try {
@@ -1602,8 +1705,25 @@ async function answerHere(c, m, history) {
   } catch (e) { m.status = 'failed'; m.error = 'Scout on this device had a problem: ' + e.message; }
   delete m.stop; touch(c); upd(c);
 }
-let DEEP = store.get('ndc_deep', true);
-function paintMode() { const b = $('#mode-btn'); if (!b) return; b.setAttribute('aria-pressed', DEEP ? 'true' : 'false'); b.textContent = DEEP ? 'Deep Brief' : 'Normal'; }
+// 12-02 (Butch: a normal answer on the iPad "was actually pretty quick"): normal is the default;
+// Deep Brief is one tap on the switch, and a device that turned it on keeps it on
+let DEEP = store.get('ndc_deep', false);
+let EFFORT = store.get('ndc_effort', 'short') === 'full' ? 'full' : 'short';
+// 12-01 (Butch: Effort is a sub-setting of the Deep switch, in the chat): the ▾ menu beside it
+function paintEffort() { for (const b of document.querySelectorAll('[data-effort]')) b.setAttribute('aria-pressed', b.dataset.effort === EFFORT ? 'true' : 'false'); }
+window.setEffort = (e) => { EFFORT = e === 'full' ? 'full' : 'short'; store.set('ndc_effort', EFFORT); paintEffort(); setTimeout(() => closeDeepMenu(), 250); };
+function closeDeepMenu() { const m = $('#deep-menu'), b = $('#deep-more'); if (m) m.hidden = true; if (b) b.setAttribute('aria-expanded', 'false'); }
+window.toggleDeepMenu = () => {
+  const m = $('#deep-menu'), b = $('#deep-more'); if (!m || !b) return;
+  if (!m.hidden) return closeDeepMenu();
+  paintEffort(); m.hidden = false; b.setAttribute('aria-expanded', 'true');
+  const r = b.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w + 12)) + 'px';
+  m.style.top = Math.max(8, r.top - h - 10) + 'px';
+};
+document.addEventListener('click', (e) => { const m = $('#deep-menu'); if (m && !m.hidden && !e.target.closest('#deep-menu, #deep-more')) closeDeepMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDeepMenu(); });
+function paintMode() { paintEffort(); const more = $('#deep-more'); if (more) { more.hidden = !DEEP; if (!DEEP) closeDeepMenu(); } const b = $('#mode-btn'); if (!b) return; b.setAttribute('aria-checked', DEEP ? 'true' : 'false'); b.title = DEEP ? 'Deep Brief is on: the crew splits big questions into parts it answers at once. Tap for a normal answer.' : 'Deep Brief is off: normal answers. Tap to turn it on.'; }
 window.toggleDeep = () => {
   if (DEEP) { $('#mode-back').hidden = false; $('#mode-pop').hidden = false; return; }   // turning it off: say why first
   DEEP = true; store.set('ndc_deep', true); paintMode(); clip('Deep Brief is on: big questions get split into parts the crew answers at once.', 'happy', 5000);
@@ -1641,7 +1761,7 @@ function sendBrief(m) {
   const goalAt = c.msgs.findIndex((x) => x.key === m.key);
   const messages = pastMsgs(c, goalAt).concat([{ role: 'user', content: m.text }]);
   const joining = WK.started && !isOnline() && WK.cls !== 'err' && !(ST && ST.me && ST.me.eligible);
-  const job = pushMsg(c, { kind: 'crew', status: joining ? 'waiting' : 'queued', content: '', t0: Date.now(), messages, brief: m.key, deep: DEEP });
+  const job = pushMsg(c, { kind: 'crew', status: joining ? 'waiting' : 'queued', content: '', t0: Date.now(), messages, brief: m.key, deep: DEEP, effort: EFFORT });
   $('#prompt').placeholder = 'Message Scout'; grow();
   if (joining) { clip('Your device is still joining. The brief goes to the crew by itself the moment it’s in.', 'map', 8000); return; }
   clip('Firing up the crew! I’ll let you know when your answer is ready.', 'calling', 7000);
@@ -1736,6 +1856,8 @@ function loadShader() {
 }
 function wstep(k, cls) { if (WK.phase !== k) WK.stepAt = Date.now(); WK.phase = k; WK.cls = cls || 'now'; }
 // 11-27: while a step runs, its ring spins and its time counts up, so it never looks stuck
+// the home Contribute strip follows the device: gone once it starts, or once status says it's the host
+setInterval(() => { if (VIEW === 'home' && !!$('#home-join') !== (!WK.started && !!token() && !(ST && ST.me && ST.me.host))) paintHome(); }, 1000);
 setInterval(() => { if (WK.started && !isOnline() && WK.cls !== 'err') { if (VIEW === 'welcome') paintWelcome(); if (VIEW === 'gear') paintGear(); } }, 1000);
 function say(s) {
   const plain = String(s).replace(/<[^>]+>/g, '');
@@ -1807,6 +1929,13 @@ function say(s) {
 }
 // phone or computer, for Scout on the device (Decision #178: phones only). iPadOS reports
 // itself as a Mac, so a touch screen on "Macintosh" counts as a tablet (phone class).
+// 12-02 (Fastlane alpha: visitors contributed for a few minutes, then closed the page): a device helps
+// only while its page is open; a phone also pauses when it switches apps or locks
+function keepOpenTip() {
+  return deviceKind() === 'phone'
+    ? 'Keep this page open on screen while you can: a phone pauses helping when you switch apps or lock it.'
+    : 'Leave this tab open, in the background is fine: your computer helps only while the page is open.';
+}
 function deviceKind() {
   const ua = navigator.userAgent || '';
   return /iPhone|iPad|iPod|Android/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'phone' : 'computer';
@@ -1895,9 +2024,9 @@ function paintStrip() {
   const hp = $('#home-h1');
   if (hp && Date.now() > heroQuoteUntil) {
     const setting = WK.started && !isOnline();
-    const h = setting ? 'While I set up your device, tell me what you want to do today.' : 'Hey friend! Let me gather some information about what you want to do today.';
-    const p = setting ? 'The first setup takes a few minutes; after that it’s quick. Quick questions I can answer right away, and we can build a prompt for the crew while your device finishes joining.'
-                      : 'Type it below. Quick things I’ll answer myself. For big jobs I’ll ask a couple of questions and build a prompt for the crew.';
+    const h = setting ? 'While I set up your device, tell me what you want to do today.' : 'Hey friend! What do you want to do today?';
+    const p = setting ? 'The first setup takes a few minutes; after that it’s quick. Quick questions I can answer right away.'
+                      : 'Type it below. Quick questions I answer myself; bigger ones go to the crew, friends’ devices working together. Flip on Deep for a full brief.';
     if (hp.textContent !== h) hp.textContent = h;
     if ($('#home-p').textContent !== p) $('#home-p').textContent = p;
   }
@@ -1981,7 +2110,7 @@ function paintWelcome() {
   if (isHost) { pose = 'rally'; h1 = 'This Mac is the host.'; p = 'It coordinates the crew, so it doesn’t join as a device. Here’s how the network looks right now.'; }
   else if (err) { pose = 'surprised'; h1 = 'Hmm, a bump on the trail.'; p = WK.now; }
   else if (ready) { pose = 'complete'; h1 = 'Hooray! You’re online and contributing!';
-    p = 'Thanks for pitching in. The crew is stronger with you in it.' + (WK.scoutLocal && WK.scoutLocal.ok ? ' This device is quick enough to run Scout itself too, so quick answers will stay right here.' : '') + ' Taking you home…'; }
+    p = 'Thanks for pitching in. The crew is stronger with you in it.' + (WK.scoutLocal && WK.scoutLocal.ok ? ' This device is quick enough to run Scout itself too, so quick answers will stay right here.' : '') + ' ' + keepOpenTip() + ' Taking you home…'; }
   else if (WK.started) {
     const nm = id && id.confidence !== 'unknown' ? (id.confidence === 'narrowed' ? 'one of: ' + id.label : a_an(id.label)) : 'this device';
     ({ identify: () => { pose = 'thinking'; h1 = 'Identifying your device…'; p = 'Reading what this device says about itself.'; },
@@ -2045,7 +2174,12 @@ window.renameDev = () => {
   $('#renameform').onsubmit = (ev) => { ev.preventDefault(); const v = inp.value.trim().slice(0, 32); if (!v) return;
     try { localStorage.setItem('qm_name', v); } catch (e) {} if (WK.started && !isOnline()) selfReload(); else { $('#renamebox').innerHTML = ''; paintWelcome(); } };
 };
-window.finishWelcome = () => { clearTimeout(cheer.h); store.set('ndc_seen', true); go('home'); if (!store.get('ndc_greeted', false)) { store.set('ndc_greeted', true); setTimeout(() => clip(TIPS[0], 'happy', 9000), 600); } };
+window.finishWelcome = () => {
+  clearTimeout(cheer.h); store.set('ndc_seen', true); go('home');
+  // 12-02: right after contributing, once: keep the page open (then the usual first tip)
+  if (WK.started && !store.get('ndc_tab_tip', false)) { store.set('ndc_tab_tip', true); setTimeout(() => clip(keepOpenTip(), 'happy', 11000, true), 600); }
+  else if (!store.get('ndc_greeted', false)) { store.set('ndc_greeted', true); setTimeout(() => clip(TIPS[0], 'happy', 9000), 600); }
+};
 // ---- map --------------------------------------------------------------------------------
 const SPOTS = { 'na-west': [170, 135], 'na-east': [292, 205], 'sa': [292, 370], 'europe': [500, 115], 'africa': [520, 260], 'asia': [720, 150], 'oceania': [840, 360] };
 function paintMap() {
@@ -2251,12 +2385,13 @@ function paintGear() {
         <div class="row" id="bg-pick" style="flex-wrap:wrap;gap:8px;margin-top:6px">
           ${[['cream', 'Cream', '#fff1d4'], ['sage', 'Sage', '#e4efdc'], ['mint', 'Mint', '#dcf2e8'], ['sky', 'Sky', '#e0eef7'], ['fog', 'Fog', '#ebede7']]
             .map(([k, n, c]) => `<button class="chip" data-bg="${k}" onclick="setBg('${k}')" aria-pressed="false"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid var(--ink);background:${c};vertical-align:-2px;margin-right:6px"></span>${n}</button>`).join('')}
-        </div></div>${moveLayers}</div></details>
-    <div class="gear-foot"><a href="/about">How it works →</a></div>`;
+        </div></div>
+${moveLayers}</div></details>
+    <div class="gear-foot"><a href="/about">How it works →</a>${DONATE_URL ? ` · <a href="${esc(DONATE_URL)}" target="_blank" rel="noopener">☕ Buy the crew a coffee</a>` : ''}</div>`;
   const rest = $('#gear-rest');
   if (rest.dataset.html === html) return;   // unchanged: keep the buttons under the user's finger
   rest.dataset.html = html; rest.innerHTML = html;
-  applyLook();
+  applyLook(); paintEffort();
 }
 // ---- boot ---------------------------------------------------------------------------------
 (async () => {
@@ -2276,7 +2411,7 @@ function paintGear() {
   }
 })();
 </script><script type="module">
-import { startApp } from '/static/pageapp.mjs?v=deea47a60f8e';
-startApp({ code: 'deea47a60f8e' }).then((api) => window.__ndcReadyResolve(api))
+import { startApp } from '/static/pageapp.mjs?v=01fecebdf5ce';
+startApp({ code: '01fecebdf5ce' }).then((api) => window.__ndcReadyResolve(api))
   .catch((e) => { console.error(e); window.__ndcReadyResolve({ handle: async () => new Response(JSON.stringify({ error: 'the network did not start: ' + e.message }), { status: 503 }) }); });
 </script></body></html>
